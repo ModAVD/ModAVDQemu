@@ -301,6 +301,30 @@ const TargetInfo kTarget = {
 #endif
 };
 
+// MAS (#2): /data discard is safe only on a qcow2 v3 (compat 1.1) overlay. On a
+// v2 (compat 0.10) overlay with a backing file, a discarded cluster is fully
+// freed without being marked zero, so a trimmed-but-unrewritten read falls
+// through to the plaintext base image -- wrong under dm-default-key. Enable
+// discard only when the overlay is v3, or absent (QEMU then creates a v3 one).
+// Reads the 8-byte qcow2 header: magic "QFI\xfb" + big-endian version. A present
+// file that cannot be read or recognized is treated as unsafe (discard left off).
+static bool userdataOverlayAllowsDiscard(const char* qcow2Path) {
+    FILE* f = fopen(qcow2Path, "rb");
+    if (f == nullptr) {
+        return true;  // not created yet; QEMU creates a v3 overlay
+    }
+    unsigned char hdr[8];
+    size_t n = fread(hdr, 1, sizeof(hdr), f);
+    fclose(f);
+    static const unsigned char kMagic[4] = {'Q', 'F', 'I', 0xfb};
+    if (n < sizeof(hdr) || memcmp(hdr, kMagic, sizeof(kMagic)) != 0) {
+        return false;  // cannot confirm v3; leave discard off
+    }
+    const unsigned version = (unsigned(hdr[4]) << 24) | (unsigned(hdr[5]) << 16) |
+                             (unsigned(hdr[6]) << 8) | unsigned(hdr[7]);
+    return version >= 3;
+}
+
 static std::string getNthParentDir(const char* path, size_t n) {
     auto dirs = PathUtils::decompose(path);
     PathUtils::simplifyComponents(&dirs);
@@ -900,13 +924,21 @@ private:
                 // 64 MiB so a large FITRIM does not stall the main loop (no
                 // iothread on Windows). write-zeroes stays off: /data is on
                 // dm-default-key, so zeroes would hit the disk as ciphertext.
+                // Only on a qcow2 v3 overlay (see userdataOverlayAllowsDiscard).
                 // ANDROID_EMU_USERDATA_NO_DISCARD=1 restores the old behaviour.
                 if (System::get()->envGet("ANDROID_EMU_USERDATA_NO_DISCARD") !=
                     "1") {
-                    driveParam += ",discard=unmap";
-                    deviceParam +=
-                            ",discard=on,discard_granularity=65536"
-                            ",max-discard-sectors=131072";
+                    if (userdataOverlayAllowsDiscard(bufferString.c_str())) {
+                        driveParam += ",discard=unmap";
+                        deviceParam +=
+                                ",discard=on,discard_granularity=65536"
+                                ",max-discard-sectors=131072";
+                    } else {
+                        dwarning("MAS: /data overlay %s is qcow2 compat 0.10 "
+                                 "(v2); leaving discard off (needs v3 to free "
+                                 "clusters without exposing the backing image)",
+                                 bufferString.c_str());
+                    }
                 }
                 break;
             case IMAGE_TYPE_SD_CARD:
