@@ -892,6 +892,22 @@ private:
                     "1") {
                     deviceParam += ",write-cache=off,config-wce=off";
                 }
+                // MAS (#2): reclaim deleted space on /data only. discard=unmap
+                // sets BDRV_O_UNMAP so the qcow2/file layer actually frees host
+                // clusters; the device advertises VIRTIO_BLK_F_DISCARD (off by
+                // default on every other disk). 64 KiB granularity matches the
+                // qcow2 cluster, and max-discard-sectors caps one request at
+                // 64 MiB so a large FITRIM does not stall the main loop (no
+                // iothread on Windows). write-zeroes stays off: /data is on
+                // dm-default-key, so zeroes would hit the disk as ciphertext.
+                // ANDROID_EMU_USERDATA_NO_DISCARD=1 restores the old behaviour.
+                if (System::get()->envGet("ANDROID_EMU_USERDATA_NO_DISCARD") !=
+                    "1") {
+                    driveParam += ",discard=unmap";
+                    deviceParam +=
+                            ",discard=on,discard_granularity=65536"
+                            ",max-discard-sectors=131072";
+                }
                 break;
             case IMAGE_TYPE_SD_CARD:
                 if (m_hw->hw_sdCard_path != NULL &&
