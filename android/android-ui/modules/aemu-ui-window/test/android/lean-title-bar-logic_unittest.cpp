@@ -77,14 +77,20 @@ TEST(LeanTitleBarLogic, ShowVolumePanelArgs) {
 }
 
 TEST(LeanTitleBarLogic, RotateButtonTarget) {
-    // Landscape to a quarter turn clockwise and back.
-    EXPECT_EQ(tb::rotateButtonTarget(0), 1);
-    EXPECT_EQ(tb::rotateButtonTarget(1), 0);
-    // 180 / 270 (console rotate, full toolbar) go back to landscape.
-    EXPECT_EQ(tb::rotateButtonTarget(2), 0);
-    EXPECT_EQ(tb::rotateButtonTarget(3), 0);
+    // Started landscape (0): a quarter turn clockwise and back.
+    EXPECT_EQ(tb::rotateButtonTarget(0, 0), 1);
+    EXPECT_EQ(tb::rotateButtonTarget(1, 0), 0);
+    // 180 / 270 (console rotate) go back to the start.
+    EXPECT_EQ(tb::rotateButtonTarget(2, 0), 0);
+    EXPECT_EQ(tb::rotateButtonTarget(3, 0), 0);
+    // Started portrait on a landscape skin (1): landscape, then back.
+    EXPECT_EQ(tb::rotateButtonTarget(1, 1), 0);
+    EXPECT_EQ(tb::rotateButtonTarget(0, 1), 1);
+    EXPECT_EQ(tb::rotateButtonTarget(2, 1), 1);
+    // Started landscape on a portrait skin (3): portrait, then back.
+    EXPECT_EQ(tb::rotateButtonTarget(3, 3), 0);
+    EXPECT_EQ(tb::rotateButtonTarget(0, 3), 3);
 }
-
 TEST(LeanTitleBarLogic, GuestUserRotation) {
     // The window turned clockwise: Android turns its picture the other way.
     EXPECT_EQ(tb::guestUserRotation(0), 0);
@@ -108,11 +114,45 @@ TEST(LeanTitleBarLogic, SetUserRotationArgs) {
     EXPECT_EQ(tb::setUserRotationArgs(-1).back(), "3");
     // The button's two states, end to end.
     EXPECT_EQ(tb::setUserRotationArgs(
-                      tb::guestUserRotation(tb::rotateButtonTarget(0)))
+                      tb::guestUserRotation(tb::rotateButtonTarget(0, 0)))
                       .back(),
               "3");
     EXPECT_EQ(tb::setUserRotationArgs(
-                      tb::guestUserRotation(tb::rotateButtonTarget(1)))
+                      tb::guestUserRotation(tb::rotateButtonTarget(1, 0)))
                       .back(),
               "0");
+}
+
+TEST(LeanTitleBarLogic, ResetUserRotationWords) {
+    // The button never set it, or left it at the start's: nothing to do.
+    EXPECT_TRUE(tb::resetUserRotationWords(-1, 0).empty());
+    EXPECT_TRUE(tb::resetUserRotationWords(0, 0).empty());
+    EXPECT_TRUE(tb::resetUserRotationWords(3, 1).empty());
+    // Left portrait after a landscape start, and the other way round.
+    EXPECT_EQ(tb::resetUserRotationWords(3, 0),
+              (std::vector<std::string>{"settings", "put", "system",
+                                        "user_rotation", "0"}));
+    EXPECT_EQ(tb::resetUserRotationWords(0, 1),
+              (std::vector<std::string>{"settings", "put", "system",
+                                        "user_rotation", "3"}));
+}
+
+TEST(LeanTitleBarLogic, BootUserRotationArgs) {
+    const std::vector<std::string> args = tb::bootUserRotationArgs(0);
+    ASSERT_EQ(args.size(), 3u);
+    EXPECT_EQ(args[0], "wait-for-device");
+    EXPECT_EQ(args[1], "shell");
+    // One script: tries until the settings service answers, a minute at most.
+    EXPECT_EQ(args[2],
+              "i=0; while [ $i -lt 240 ]; do settings put system user_rotation "
+              "0 >/dev/null 2>&1 && exit 0; i=$((i+1)); sleep 0.25; done; "
+              "exit 1");
+    EXPECT_NE(tb::bootUserRotationArgs(3)[2].find("user_rotation 3 "),
+              std::string::npos);
+    EXPECT_NE(tb::bootUserRotationArgs(-1)[2].find("user_rotation 3 "),
+              std::string::npos);
+    // A portrait start on a landscape skin boots at ROTATION_270.
+    EXPECT_NE(tb::bootUserRotationArgs(tb::guestUserRotation(1))[2].find(
+                      "user_rotation 3 "),
+              std::string::npos);
 }

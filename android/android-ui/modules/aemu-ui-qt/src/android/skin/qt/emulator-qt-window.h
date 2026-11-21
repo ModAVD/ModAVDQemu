@@ -258,6 +258,15 @@ public:
     // when it no longer fits the screen and stays on it. A maximized or
     // snapped window keeps its place and has the guest screen fitted in.
     void prepareLeanRotation();
+    // The rotation the window shows now, and the one it started at (from
+    // hw.initialOrientation), for the rotate button.
+    SkinRotation skinRotation() const { return mOrientation; }
+    SkinRotation initialSkinRotation() const { return mInitialOrientation; }
+    // The rotate button set the guest's USER_ROTATION to |userRotation|: the
+    // safe shutdown puts it back to the start's before Android powers off.
+    void noteLeanGuestUserRotation(int userRotation) {
+        mLeanGuestUserRotation = userRotation;
+    }
     QSize guestAreaSize() const;
     bool isInZoomMode() const;
     bool isWindowMinimized() const { return mWindowIsMinimized; }
@@ -803,6 +812,10 @@ private:
     bool mHaveBeenFrameless;
     unsigned int mHardRefreshCountDown = 0;
     SkinRotation mOrientation;  // Rotation of the main window
+    // What mOrientation started at, from hw.initialOrientation (ModAVD#225).
+    SkinRotation mInitialOrientation = SKIN_ROTATION_0;
+    // The USER_ROTATION the rotate button last set in the guest; -1 for none.
+    int mLeanGuestUserRotation = -1;
     bool mWindowIsMinimized = false;
     bool mRelativeMouseCoordMode = true;
     QString mBaseWindowTitle;

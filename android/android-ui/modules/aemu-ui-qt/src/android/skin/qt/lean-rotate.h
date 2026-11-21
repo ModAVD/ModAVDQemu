@@ -16,11 +16,13 @@
 #include <QObject>
 
 #include <functional>
+#include <memory>
 
 class LeanTitleBar;
 
 namespace android {
 namespace emulation {
+class AdbCommand;
 class AdbInterface;
 }  // namespace emulation
 }  // namespace android
@@ -33,6 +35,11 @@ class AdbInterface;
 // thread and talks only to the adb server that ANDROID_ADB_SERVER_PORT names,
 // as the volume button's: without one, or without adb, the button is disabled
 // and says why.
+//
+// The button turns between the orientation the window started at
+// (hw.initialOrientation) and the other one. As the guest boots it also sets
+// the display rotation to the start's, which a turn left in Android's settings
+// may have changed (see bootUserRotationArgs()).
 class LeanRotateControl : public QObject {
     Q_OBJECT
 
@@ -41,14 +48,18 @@ public:
     // Turns the window and gives the SkinRotation it turns to, or -1 when it
     // does not turn.
     using WindowRotator = std::function<int()>;
+    // The SkinRotation the window started at.
+    using InitialRotation = std::function<int()>;
 
     LeanRotateControl(LeanTitleBar* titleBar,
                       AdbGetter adb,
-                      WindowRotator rotateWindow);
+                      WindowRotator rotateWindow,
+                      InitialRotation initialRotation);
 
     // Disables the button when there is no adb or no adb server of the
     // manager's to talk to; called once the window is up, as the volume
-    // control's.
+    // control's. When the button can be used, it starts setting the guest's
+    // display rotation to the start's.
     void checkAvailable();
 
 private:
@@ -57,4 +68,7 @@ private:
     LeanTitleBar* mTitleBar;
     AdbGetter mAdb;
     WindowRotator mRotateWindow;
+    InitialRotation mInitialRotation;
+    // The boot's setting of the display rotation, while it may run.
+    std::shared_ptr<android::emulation::AdbCommand> mBootSync;
 };

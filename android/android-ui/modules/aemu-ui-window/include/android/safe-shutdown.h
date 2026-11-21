@@ -17,6 +17,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace android {
 
@@ -81,6 +82,10 @@ public:
         // Makes the adb server know the instance again, in case the server
         // was restarted since boot.
         std::function<void()> registerWithAdbServer;
+        // Guest shell words to run just before the first sync, in the same
+        // shell (ModAVD#225: putting the display rotation back); none when
+        // empty or not set.
+        std::function<std::vector<std::string>()> beforeSync;
     };
 
     // |name| starts the log lines. |adb| is asked for the interface when the

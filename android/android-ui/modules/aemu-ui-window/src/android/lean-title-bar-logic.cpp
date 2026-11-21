@@ -78,8 +78,11 @@ std::vector<std::string> showVolumePanelArgs() {
             "--stream", kMusicStream, "--adj", "same"};
 }
 
-int rotateButtonTarget(int skinRotation) {
-    return skinRotation == 0 ? 1 : 0;
+int rotateButtonTarget(int current, int initial) {
+    if (current != initial) {
+        return initial;
+    }
+    return initial == 0 ? 1 : 0;
 }
 
 int guestUserRotation(int skinRotation) {
@@ -90,6 +93,27 @@ int guestUserRotation(int skinRotation) {
 std::vector<std::string> setUserRotationArgs(int userRotation) {
     return {"shell", "settings", "put", "system", "user_rotation",
             std::to_string(((userRotation % 4) + 4) % 4)};
+}
+
+std::vector<std::string> resetUserRotationWords(int lastSet, int initial) {
+    const int wanted = guestUserRotation(initial);
+    if (lastSet < 0 || lastSet == wanted) {
+        return {};
+    }
+    std::vector<std::string> words = setUserRotationArgs(wanted);
+    words.erase(words.begin());  // "shell"
+    return words;
+}
+
+// One argument, the whole guest script: adb shell hands it to the guest's sh
+// as it is. `settings` fails until the settings service is up.
+std::vector<std::string> bootUserRotationArgs(int userRotation) {
+    const std::string value = std::to_string(((userRotation % 4) + 4) % 4);
+    return {"wait-for-device", "shell",
+            "i=0; while [ $i -lt 240 ]; do settings put system user_rotation " +
+                    value +
+                    " >/dev/null 2>&1 && exit 0; i=$((i+1)); sleep 0.25; "
+                    "done; exit 1"};
 }
 
 }  // namespace lean_title_bar
