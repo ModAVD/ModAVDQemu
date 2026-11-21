@@ -285,6 +285,13 @@ bool emulator_initMinimalSkinConfig(int lcd_width,
     return true;
 }
 
+// See skin_configured_initial_orientation().
+static char* s_configuredInitialOrientation = NULL;
+
+const char* skin_configured_initial_orientation(void) {
+    return s_configuredInitialOrientation;
+}
+
 void parse_skin_files(const char* skinDirPath,
                       const char* skinName,
                       struct AndroidOptions* opts,
@@ -347,26 +354,32 @@ void parse_skin_files(const char* skinDirPath,
                 bpp = atoi(y + 1);
             }
 
-            // change initialOrientation to match magic skin
-            // b/307180733
-            // ... unless the magic skin is the AVD's own screen and
-            // config.ini gives an orientation (ModAVD#225).
+            // ModAVD#225: the AVD's own screen keeps the orientation
+            // config.ini asks for, for the lean window to turn to once the
+            // boot animation, drawn in the screen's own shape, is over.
             const char* given = hwConfig->hw_initialOrientation;
             const bool orientationGiven =
                     given && (!strcasecmp(given, "portrait") ||
                               !strcasecmp(given, "landscape"));
-            if (magic_skin_overrides_orientation(
+            free(s_configuredInitialOrientation);
+            s_configuredInitialOrientation = NULL;
+            if (magic_skin_keeps_configured_orientation(
                         width, height, hwConfig->hw_lcd_width,
                         hwConfig->hw_lcd_height, orientationGiven)) {
-                if (hwConfig->hw_initialOrientation) {
-                    free(hwConfig->hw_initialOrientation);
-                }
+                s_configuredInitialOrientation = strdup(given);
+            }
 
-                if (width > height) {
-                    hwConfig->hw_initialOrientation = strdup("landscape");
-                } else {
-                    hwConfig->hw_initialOrientation = strdup("portrait");
-                }
+            // change initialOrientation to match magic skin
+            // b/307180733
+
+            if (hwConfig->hw_initialOrientation) {
+                free(hwConfig->hw_initialOrientation);
+            }
+
+            if (width > height) {
+                hwConfig->hw_initialOrientation = strdup("landscape");
+            } else {
+                hwConfig->hw_initialOrientation = strdup("portrait");
             }
             snprintf(tmp, sizeof tmp,
                      "display {\n  width %d\n  height %d\n bpp %d}\n", width,

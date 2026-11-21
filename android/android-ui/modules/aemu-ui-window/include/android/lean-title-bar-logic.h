@@ -93,10 +93,11 @@ std::vector<std::string> resetUserRotationWords(int lastSet, int initial);
 // whatever the button set. So as the guest boots, the window sets
 // USER_ROTATION to |userRotation| (what goes with hw.initialOrientation) as
 // soon as Android's settings service answers, before the lock screen shows: it
-// waits for adbd, then tries every quarter second for up to a minute, then
-// waits for the boot to finish (the rotate button is usable from then). It turns
-// nothing: the window is at that orientation already, and so is Android
-// unless the button left it otherwise. The adb arguments.
+// waits for adbd, then tries every quarter second for up to a minute. Then it
+// waits for the boot animation to be over (init has stopped it, or the boot
+// has completed): the window, booted in the screen's own shape for it, turns
+// to hw.initialOrientation then, and the rotate button is usable from then.
+// The adb arguments.
 std::vector<std::string> bootUserRotationArgs(int userRotation);
 
 }  // namespace lean_title_bar

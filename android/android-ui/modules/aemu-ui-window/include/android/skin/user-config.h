@@ -47,4 +47,11 @@ void parse_skin_files(const char* skinDirPath,
                       AndroidHwConfig* hwConfig,
                       AConfig** skinConfig,
                       char** skinPath);
+
+/* ModAVD#225: the hw.initialOrientation config.ini asked for, when
+ * parse_skin_files() set it to the shape of the AVD's own magic skin (so the
+ * window boots that way, upright for the boot animation); NULL otherwise.
+ * The lean window turns to it once the boot animation is over.
+ */
+const char* skin_configured_initial_orientation(void);
 ANDROID_END_HEADER

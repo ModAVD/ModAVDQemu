@@ -144,12 +144,12 @@ TEST(LeanTitleBarLogic, BootUserRotationArgs) {
     EXPECT_EQ(args[0], "wait-for-device");
     EXPECT_EQ(args[1], "shell");
     // One script: tries until the settings service answers, a minute at most,
-    // then waits for the boot to finish.
+    // then waits for the boot animation to be over.
     EXPECT_EQ(args[2],
               "i=0; until settings put system user_rotation 0 >/dev/null 2>&1; "
               "do i=$((i+1)); [ $i -lt 240 ] || exit 1; sleep 0.25; done; "
-              "until [ x$(getprop sys.boot_completed) = x1 ]; do sleep 0.5; "
-              "done");
+              "until [ x$(getprop init.svc.bootanim) = xstopped ] || "
+              "[ x$(getprop sys.boot_completed) = x1 ]; do sleep 0.2; done");
     EXPECT_NE(tb::bootUserRotationArgs(3)[2].find("user_rotation 3 "),
               std::string::npos);
     EXPECT_NE(tb::bootUserRotationArgs(-1)[2].find("user_rotation 3 "),
@@ -160,14 +160,20 @@ TEST(LeanTitleBarLogic, BootUserRotationArgs) {
               std::string::npos);
 }
 
-TEST(LeanTitleBarLogic, MagicSkinOverridesOrientation) {
+TEST(LeanTitleBarLogic, MagicSkinKeepsConfiguredOrientation) {
     // No skin.name: the magic skin is the AVD's own screen, and config.ini's
-    // hw.initialOrientation stands (a portrait instance on 1280x720).
-    EXPECT_FALSE(magic_skin_overrides_orientation(1280, 720, 1280, 720, true));
-    EXPECT_FALSE(magic_skin_overrides_orientation(1920, 1080, 1920, 1080, true));
-    // Without an orientation it takes the skin's shape, as upstream.
-    EXPECT_TRUE(magic_skin_overrides_orientation(1280, 720, 1280, 720, false));
-    // -skin of another shape (b/307180733): the skin's shape wins.
-    EXPECT_TRUE(magic_skin_overrides_orientation(720, 1280, 1280, 720, true));
-    EXPECT_TRUE(magic_skin_overrides_orientation(1920, 1080, 1280, 720, true));
+    // hw.initialOrientation is kept for the window to turn to after the boot
+    // animation (a portrait instance on 1280x720).
+    EXPECT_TRUE(magic_skin_keeps_configured_orientation(1280, 720, 1280, 720,
+                                                        true));
+    EXPECT_TRUE(magic_skin_keeps_configured_orientation(1920, 1080, 1920,
+                                                        1080, true));
+    // Without an orientation there is nothing to keep.
+    EXPECT_FALSE(magic_skin_keeps_configured_orientation(1280, 720, 1280, 720,
+                                                         false));
+    // -skin of another shape (b/307180733): the skin's shape is all there is.
+    EXPECT_FALSE(magic_skin_keeps_configured_orientation(720, 1280, 1280, 720,
+                                                         true));
+    EXPECT_FALSE(magic_skin_keeps_configured_orientation(1920, 1080, 1280,
+                                                         720, true));
 }
