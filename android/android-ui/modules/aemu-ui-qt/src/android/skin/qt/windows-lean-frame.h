@@ -111,6 +111,8 @@ private:
     // Passes the maximize button's state on, if |clicked| or if it changed.
     void reportMaxButton(const android::lean_window::MaxButtonTracker& before,
                          bool clicked);
+    // Asks Windows for WM_NCMOUSELEAVE while the button is lit.
+    void watchForLeave(WId wid);
 
     std::function<Geometry()> mGeometry;
     std::function<void()> mSizeMoveDone;

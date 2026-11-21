@@ -432,6 +432,35 @@ TEST(LeanWindowFrame, MaxButtonTrackerPressLeavesTheButton) {
     EXPECT_FALSE(t.down);
 }
 
+TEST(LeanWindowFrame, MaxButtonTrackerLitWithoutMoveWantsLeave) {
+    // ModAVD#214: a press or a release over the button with no
+    // WM_NCMOUSEMOVE before it lights the button too, and the window has to
+    // ask for WM_NCMOUSELEAVE then as well, or the highlight stays.
+    lw::MaxButtonTracker t;
+    EXPECT_FALSE(lw::needsLeaveNotice(t));
+    EXPECT_FALSE(t.release(Hit::MaxButton));
+    EXPECT_TRUE(t.hot);
+    EXPECT_TRUE(lw::needsLeaveNotice(t));
+    t.leave();
+    EXPECT_FALSE(t.hot);
+    EXPECT_FALSE(lw::needsLeaveNotice(t));
+
+    t.press(Hit::MaxButton);
+    EXPECT_TRUE(lw::needsLeaveNotice(t));
+    t.leave();
+    EXPECT_FALSE(lw::needsLeaveNotice(t));
+
+    t.move(Hit::MaxButton);
+    EXPECT_TRUE(lw::needsLeaveNotice(t));
+    // Off the button onto the title bar: nothing lit, nothing to watch.
+    t.move(Hit::Caption);
+    EXPECT_FALSE(lw::needsLeaveNotice(t));
+    t.press(Hit::Caption);
+    EXPECT_FALSE(lw::needsLeaveNotice(t));
+    EXPECT_FALSE(t.release(Hit::Caption));
+    EXPECT_FALSE(lw::needsLeaveNotice(t));
+}
+
 TEST(LeanWindowFrame, MaxButtonTrackerDoubleClick) {
     // The second press of a double click comes as WM_NCLBUTTONDBLCLK, also a
     // press: two clicks, maximized and restored again, as with the system's
