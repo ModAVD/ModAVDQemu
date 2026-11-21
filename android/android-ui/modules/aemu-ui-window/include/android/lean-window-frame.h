@@ -114,6 +114,13 @@ struct MaxButtonTracker {
     void leave();
 };
 
+// Whether the window has to ask for WM_NCMOUSELEAVE (TrackMouseEvent with
+// TME_LEAVE | TME_NONCLIENT) after a message: whenever the button is lit,
+// whichever message lit it. A press or a release over the button can come
+// without a WM_NCMOUSEMOVE before it, and without the request no leave
+// message comes to put the highlight out (ModAVD#214).
+bool needsLeaveNotice(const MaxButtonTracker& tracker);
+
 // Whether |hit| resizes the window.
 bool isResize(Hit hit);
 

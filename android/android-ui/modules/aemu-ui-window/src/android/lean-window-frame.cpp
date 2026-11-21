@@ -103,6 +103,10 @@ void MaxButtonTracker::leave() {
     down = false;
 }
 
+bool needsLeaveNotice(const MaxButtonTracker& tracker) {
+    return tracker.hot || tracker.down;
+}
+
 bool isResize(Hit hit) {
     return static_cast<int>(hit) >= static_cast<int>(Hit::Left) &&
            static_cast<int>(hit) <= static_cast<int>(Hit::BottomRight);

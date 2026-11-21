@@ -218,6 +218,21 @@ void WindowsLeanFrame::reportMaxButton(const lw::MaxButtonTracker& before,
     }
 }
 
+void WindowsLeanFrame::watchForLeave(WId wid) {
+    if (!lw::needsLeaveNotice(mMaxButtonTracker)) {
+        return;
+    }
+    // WM_NCMOUSELEAVE once the mouse leaves the non-client part, onto the
+    // other buttons, the guest screen or another window. Asked for whenever
+    // the button lights up, not only on WM_NCMOUSEMOVE: a press or a release
+    // over it can come first (ModAVD#214), and the highlight would stay.
+    TRACKMOUSEEVENT track = {};
+    track.cbSize = sizeof(track);
+    track.dwFlags = TME_LEAVE | TME_NONCLIENT;
+    track.hwndTrack = reinterpret_cast<HWND>(wid);
+    TrackMouseEvent(&track);
+}
+
 bool WindowsLeanFrame::handleMessage(void* message, qintptr* result) {
     MSG* msg = static_cast<MSG*>(message);
     HWND hwnd = msg->hwnd;
@@ -282,17 +297,11 @@ bool WindowsLeanFrame::handleMessage(void* message, qintptr* result) {
             const lw::MaxButtonTracker before = mMaxButtonTracker;
             const lw::Hit hit = static_cast<lw::Hit>(msg->wParam);
             mMaxButtonTracker.move(hit);
+            watchForLeave(reinterpret_cast<WId>(hwnd));
             reportMaxButton(before, false);
             if (hit != lw::Hit::MaxButton) {
                 return false;
             }
-            // WM_NCMOUSELEAVE once the mouse leaves the non-client part,
-            // onto the other buttons, the guest screen or another window.
-            TRACKMOUSEEVENT track = {};
-            track.cbSize = sizeof(track);
-            track.dwFlags = TME_LEAVE | TME_NONCLIENT;
-            track.hwndTrack = hwnd;
-            TrackMouseEvent(&track);
             *result = 0;
             return true;
         }
@@ -314,6 +323,7 @@ bool WindowsLeanFrame::handleMessage(void* message, qintptr* result) {
             const lw::MaxButtonTracker before = mMaxButtonTracker;
             const lw::Hit hit = static_cast<lw::Hit>(msg->wParam);
             mMaxButtonTracker.press(hit);
+            watchForLeave(reinterpret_cast<WId>(hwnd));
             reportMaxButton(before, false);
             if (hit != lw::Hit::MaxButton) {
                 return false;
@@ -326,6 +336,7 @@ bool WindowsLeanFrame::handleMessage(void* message, qintptr* result) {
             const lw::MaxButtonTracker before = mMaxButtonTracker;
             const lw::Hit hit = static_cast<lw::Hit>(msg->wParam);
             const bool clicked = mMaxButtonTracker.release(hit);
+            watchForLeave(reinterpret_cast<WId>(hwnd));
             reportMaxButton(before, clicked);
             if (hit != lw::Hit::MaxButton) {
                 return false;
