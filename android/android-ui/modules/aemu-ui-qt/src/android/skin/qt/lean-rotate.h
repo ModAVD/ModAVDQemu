@@ -39,8 +39,9 @@ class AdbInterface;
 // The button turns between the orientation the window started at
 // (hw.initialOrientation) and the other one. As the guest boots the control
 // sets the display rotation to the start's, which a turn left in Android's
-// settings may have changed (see bootUserRotationArgs()); until that is done
-// and Android has booted, the button is disabled and says so. A click turns
+// settings may have changed (see bootUserRotationArgs()). The window boots in
+// the screen's own shape, upright for the boot animation, and turns to the
+// start once that is over; until then the button is disabled and says so. A click turns
 // the guest first and the window only once the guest has taken it, so the
 // two never part.
 class LeanRotateControl : public QObject {
