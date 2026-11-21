@@ -16,9 +16,10 @@
 #include <string>
 #include <vector>
 
-// What the lean window's title bar shows and what its volume button asks of
-// the guest (ModAVD#231 screenshot, ModAVD#226 volume), without any windowing
-// system, so that it can be tested on its own.
+// What the lean window's title bar shows and what its volume and rotate
+// buttons ask of the guest (ModAVD#231 screenshot, ModAVD#226 volume,
+// ModAVD#225 rotate), without any windowing system, so that it can be tested
+// on its own.
 namespace android {
 namespace lean_title_bar {
 
@@ -26,6 +27,7 @@ namespace lean_title_bar {
 enum class Item {
     Screenshot,
     Volume,
+    Rotate,
     Back,
     Home,
     Divider,
@@ -34,7 +36,7 @@ enum class Item {
     Close,
 };
 
-// The title bar's items in order: screenshot, then volume when it is shown,
+// The title bar's items in order: screenshot, volume when it is shown, rotate
 // right next to back, then home, a divider and the window buttons.
 std::vector<Item> items(bool volumeShown);
 
@@ -52,6 +54,27 @@ bool adbServerPortUsable(const char* value);
 // stream (STREAM_MUSIC) without changing the volume, as the volume button's
 // click does.
 std::vector<std::string> showVolumePanelArgs();
+
+// The rotate button (ModAVD#225) turns the window between the AVD's natural
+// orientation (landscape for ModAVD's AVDs) and a quarter turn clockwise.
+// Rotations are SkinRotation values: 0, 1, 2, 3 for 0, 90, 180 and 270
+// degrees clockwise. From 0 the button goes to 1; from any other rotation
+// (180 or 270 come only from the console's rotate or the full toolbar) it
+// goes back to 0.
+int rotateButtonTarget(int skinRotation);
+
+// Android's display rotation (Settings.System.USER_ROTATION, Surface.ROTATION_*)
+// that draws the picture upright in a window turned by |skinRotation|: the
+// window turned clockwise is the device turned clockwise, which Android
+// answers by turning its picture the other way (ROTATION_270 for a quarter
+// turn). The display is fixed to the user rotation (the manager's `wm
+// fixed-to-user-rotation enabled`), so it follows only this, never the
+// sensors.
+int guestUserRotation(int skinRotation);
+
+// The adb arguments that set the guest's display rotation to |userRotation|,
+// as the rotate button's click does. The shell may write system settings.
+std::vector<std::string> setUserRotationArgs(int userRotation);
 
 }  // namespace lean_title_bar
 }  // namespace android

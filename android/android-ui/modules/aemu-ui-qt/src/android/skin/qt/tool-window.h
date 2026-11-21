@@ -230,6 +230,10 @@ private:
     virtual void hideEvent(QHideEvent* event) override;
     void rebuildBackingStoreIfStale();
     void createLeanTitleBar();
+    // The title bar's rotate button (ModAVD#225): turns the window between
+    // landscape and portrait and gives the SkinRotation it turns to, -1 when
+    // it cannot.
+    int rotateLeanWindow();
     void positionLeanTitleBar();
     void syncLeanTitleBarEnabled();
 

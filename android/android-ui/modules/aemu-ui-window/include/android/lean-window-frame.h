@@ -146,5 +146,21 @@ Rect sizingRect(const Rect& proposed,
 // |work| of its screen by the width of that frame on every side.
 Rect visiblePart(const Rect& window, const Rect& work);
 
+struct Size {
+    int width;
+    int height;
+};
+
+// After the guest screen turned (ModAVD#225): the largest guest screen of the
+// ratio of |guest|, at most |guest| itself, that leaves the window, |chrome|
+// (the title bar) added, inside the work area |work|. At least 1 x 1.
+Size fitInto(const Size& guest, const Size& chrome, const Rect& work);
+
+// Where a window of |width| x |height| goes when it takes the place of
+// |before|: with the same centre, moved as little as it takes to stay inside
+// the work area |work|; a window larger than |work| keeps to its top-left.
+Rect placeKeepingCenter(const Rect& before, int width, int height,
+                        const Rect& work);
+
 }  // namespace lean_window
 }  // namespace android

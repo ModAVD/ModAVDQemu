@@ -471,3 +471,95 @@ TEST(LeanWindowFrame, MaxButtonTrackerDoubleClick) {
     t.press(Hit::MaxButton);
     EXPECT_TRUE(t.release(Hit::MaxButton));
 }
+
+TEST(LeanWindowFrame, FitIntoLeavesAFittingGuestAlone) {
+    // 1280x720 turned at scale 0.5: 360x640 under a 32 px title bar fits a
+    // 1920x1040 work area.
+    const lw::Rect work = {0, 0, 1920, 1040};
+    const lw::Size s = lw::fitInto({360, 640}, {0, 32}, work);
+    EXPECT_EQ(s.width, 360);
+    EXPECT_EQ(s.height, 640);
+    // Exactly the room is still a fit.
+    const lw::Size e = lw::fitInto({360, 1008}, {0, 32}, work);
+    EXPECT_EQ(e.width, 360);
+    EXPECT_EQ(e.height, 1008);
+}
+
+TEST(LeanWindowFrame, FitIntoShrinksATallGuest) {
+    // 1280x720 at scale 1 turned: 720x1280 with the title bar is taller than
+    // the screen; the height sets the scale, the ratio stays.
+    const lw::Rect work = {0, 0, 1920, 1040};
+    const lw::Size s = lw::fitInto({720, 1280}, {0, 32}, work);
+    EXPECT_EQ(s.height, 1008);
+    EXPECT_EQ(s.width, 567);  // 720 * 1008 / 1280, rounded down
+    EXPECT_LE(s.height + 32, work.height());
+}
+
+TEST(LeanWindowFrame, FitIntoShrinksAWideGuest) {
+    // Back to landscape on a portrait screen: the width sets the scale.
+    const lw::Rect work = {100, 0, 1180, 1880};
+    const lw::Size s = lw::fitInto({1920, 1080}, {16, 32}, work);
+    EXPECT_EQ(s.width, 1064);
+    EXPECT_EQ(s.height, 598);  // 1080 * 1064 / 1920, rounded down
+}
+
+TEST(LeanWindowFrame, FitIntoNeverBelowOnePixel) {
+    const lw::Size s = lw::fitInto({1000, 10}, {0, 32}, {0, 0, 5, 40});
+    EXPECT_EQ(s.width, 5);
+    EXPECT_EQ(s.height, 1);
+    const lw::Size z = lw::fitInto({0, 0}, {0, 0}, {0, 0, 0, 0});
+    EXPECT_EQ(z.width, 1);
+    EXPECT_EQ(z.height, 1);
+}
+
+TEST(LeanWindowFrame, PlaceKeepingCenter) {
+    const lw::Rect work = {0, 0, 1920, 1040};
+    // A 640x392 landscape window centred at (960, 500) turned to 360x672.
+    const lw::Rect before = {640, 304, 1280, 696};
+    const lw::Rect r = lw::placeKeepingCenter(before, 360, 672, work);
+    EXPECT_EQ(r.left, 780);
+    EXPECT_EQ(r.top, 164);
+    EXPECT_EQ(r.right, 1140);
+    EXPECT_EQ(r.bottom, 836);
+    EXPECT_EQ((r.left + r.right) / 2, (before.left + before.right) / 2);
+    EXPECT_EQ((r.top + r.bottom) / 2, (before.top + before.bottom) / 2);
+}
+
+TEST(LeanWindowFrame, PlaceKeepingCenterStaysOnTheScreen) {
+    const lw::Rect work = {0, 0, 1920, 1040};
+    // Near the bottom-right corner: pulled back in.
+    const lw::Rect r = lw::placeKeepingCenter({1500, 800, 1900, 1020}, 300,
+                                              600, work);
+    // Across, the centre (1700) is kept: it fits.
+    EXPECT_EQ(r.left, 1550);
+    EXPECT_EQ(r.right, 1850);
+    // Down it would end at 1210: moved up to the bottom of the work area.
+    EXPECT_EQ(r.bottom, 1040);
+    EXPECT_EQ(r.top, 440);
+    // Near the top-left corner of a second screen to the left.
+    const lw::Rect left = {-1920, 0, 0, 1040};
+    const lw::Rect l = lw::placeKeepingCenter({-1900, 10, -1500, 230}, 300,
+                                              600, left);
+    EXPECT_EQ(l.left, -1900 + 50);
+    EXPECT_EQ(l.top, 0);
+    // Larger than the work area: its top-left is on the screen.
+    const lw::Rect big = lw::placeKeepingCenter({100, 100, 500, 400}, 2000,
+                                                1200, work);
+    EXPECT_EQ(big.left, 0);
+    EXPECT_EQ(big.top, 0);
+    EXPECT_EQ(big.right, 2000);
+    EXPECT_EQ(big.bottom, 1200);
+}
+
+TEST(LeanWindowFrame, PlaceKeepingCenterOddDifference) {
+    // An odd difference rounds the same way growing and shrinking.
+    const lw::Rect work = {0, 0, 1920, 1040};
+    const lw::Rect grow = lw::placeKeepingCenter({100, 100, 200, 200}, 101,
+                                                 101, work);
+    EXPECT_EQ(grow.left, 99);
+    EXPECT_EQ(grow.top, 99);
+    const lw::Rect shrink = lw::placeKeepingCenter({100, 100, 201, 201}, 100,
+                                                   100, work);
+    EXPECT_EQ(shrink.left, 100);
+    EXPECT_EQ(shrink.top, 100);
+}

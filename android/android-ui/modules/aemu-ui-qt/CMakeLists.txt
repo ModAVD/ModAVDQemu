@@ -29,6 +29,7 @@ android_qt_lib(
       android/skin/qt/FramelessDetector.cpp
       android/skin/qt/GlassesStatusOverlay.cpp
       android/skin/qt/init-qt.cpp
+      android/skin/qt/lean-rotate.cpp
       android/skin/qt/lean-title-bar.cpp
       android/skin/qt/lean-volume.cpp
       android/skin/qt/left-hand-dialog.cpp

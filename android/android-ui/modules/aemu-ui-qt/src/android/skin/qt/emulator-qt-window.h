@@ -253,6 +253,11 @@ public:
     bool queryEndSession(bool critical);
     void endSession(bool ending);
     EmulatorContainer* containerWindow();
+    // The lean title bar's rotate button is about to turn the guest screen
+    // (ModAVD#225): once it has turned, the window keeps its centre, shrinks
+    // when it no longer fits the screen and stays on it. A maximized or
+    // snapped window keeps its place and has the guest screen fitted in.
+    void prepareLeanRotation();
     QSize guestAreaSize() const;
     bool isInZoomMode() const;
     bool isWindowMinimized() const { return mWindowIsMinimized; }
@@ -565,6 +570,8 @@ private:
     // |guest|, or leaves the window as it is and has the guest screen fitted
     // into it.
     void resizeContainerForGuest(const QSize& guest, const QSize& guestBefore);
+    // After prepareLeanRotation(), with the window just sized around |guest|.
+    void placeAfterLeanRotation(const QSize& guest);
     bool hasFrame() const;
     bool hasSkin() const;
 
@@ -729,6 +736,16 @@ private:
     // The room the guest screen was last asked to fit into again; see
     // resizeContainerForGuest().
     QSize mRefitGuestArea;
+    // The rotate button's turn (ModAVD#225) waiting for the turned guest
+    // screen: the window's frame before it, whether the guest screen was wider
+    // than high then, and whether it has already been shrunk to fit.
+    struct LeanRotation {
+        bool pending = false;
+        QRect frameBefore;
+        bool wideBefore = false;
+        bool shrunk = false;
+    };
+    LeanRotation mLeanRotation;
     // Some events may arrive after closing the main window (e.g. async screen
     // redraw requests); we want to ignore those when exiting.
     bool mClosed = false;

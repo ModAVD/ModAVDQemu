@@ -32,7 +32,8 @@ std::vector<Item> items(bool volumeShown) {
     if (volumeShown) {
         result.push_back(Item::Volume);
     }
-    result.insert(result.end(), {Item::Back, Item::Home, Item::Divider,
+    result.insert(result.end(), {Item::Rotate, Item::Back, Item::Home,
+                                 Item::Divider,
                                  Item::Minimize, Item::Maximize, Item::Close});
     return result;
 }
@@ -75,6 +76,20 @@ std::vector<std::string> showVolumePanelArgs() {
             "||",
             "cmd", "media_session", "volume", "--show",
             "--stream", kMusicStream, "--adj", "same"};
+}
+
+int rotateButtonTarget(int skinRotation) {
+    return skinRotation == 0 ? 1 : 0;
+}
+
+int guestUserRotation(int skinRotation) {
+    const int turns = ((skinRotation % 4) + 4) % 4;
+    return (4 - turns) % 4;
+}
+
+std::vector<std::string> setUserRotationArgs(int userRotation) {
+    return {"shell", "settings", "put", "system", "user_rotation",
+            std::to_string(((userRotation % 4) + 4) % 4)};
 }
 
 }  // namespace lean_title_bar
