@@ -1006,12 +1006,16 @@ void ToolWindow::createLeanTitleBar() {
     }
 
     // Landscape / portrait (ModAVD#225): the window turns as with the full
-    // toolbar's rotate, and the guest's picture with it.
+    // toolbar's rotate, and the guest's picture with it, between the
+    // orientation it started at (hw.initialOrientation) and the other one.
     {
         EmulatorQtWindow* window = mEmulatorWindow;
         auto* rotate = new LeanRotateControl(
                 mLeanTitleBar, [window] { return window->getAdbInterface(); },
-                [this] { return rotateLeanWindow(); });
+                [this] { return rotateLeanWindow(); },
+                [window] {
+                    return static_cast<int>(window->initialSkinRotation());
+                });
         QTimer::singleShot(0, rotate, [rotate] { rotate->checkAvailable(); });
     }
 
@@ -1058,11 +1062,20 @@ int ToolWindow::rotateLeanWindow() {
     if (!sUiEmuAgent || !sUiEmuAgent->window || !sUiEmuAgent->sensors) {
         return -1;
     }
-    const int from = sUiEmuAgent->window->getRotation();
+    // What the window shows, not the sensors: at a portrait start they may
+    // still say otherwise.
+    const int from = mEmulatorWindow->skinRotation();
     const auto to = static_cast<SkinRotation>(
-            android::lean_title_bar::rotateButtonTarget(from));
+            android::lean_title_bar::rotateButtonTarget(
+                    from, mEmulatorWindow->initialSkinRotation()));
+    if (to == from) {
+        return -1;
+    }
     // The window keeps its centre and stays on the screen once it has turned.
     mEmulatorWindow->prepareLeanRotation();
+    // The safe shutdown puts Android's display rotation back to the start's.
+    mEmulatorWindow->noteLeanGuestUserRotation(
+            android::lean_title_bar::guestUserRotation(to));
     // The way ROTATE_LEFT / ROTATE_RIGHT turn it: the device's orientation,
     // which the virtual sensors page passes on to the window (rotateSkin).
     sUiEmuAgent->sensors->setCoarseOrientation(

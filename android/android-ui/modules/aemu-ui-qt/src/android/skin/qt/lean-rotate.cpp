@@ -31,16 +31,21 @@ using android::emulation::OptionalAdbCommandResult;
 namespace {
 
 constexpr int kAdbTimeoutMs = 5000;
+// adbd comes up some seconds into the boot, the settings service later; the
+// script itself gives up a minute after adbd.
+constexpr int kBootSyncTimeoutMs = 180000;
 
 }  // namespace
 
 LeanRotateControl::LeanRotateControl(LeanTitleBar* titleBar,
                                      AdbGetter adb,
-                                     WindowRotator rotateWindow)
+                                     WindowRotator rotateWindow,
+                                     InitialRotation initialRotation)
     : QObject(titleBar),
       mTitleBar(titleBar),
       mAdb(std::move(adb)),
-      mRotateWindow(std::move(rotateWindow)) {
+      mRotateWindow(std::move(rotateWindow)),
+      mInitialRotation(std::move(initialRotation)) {
     connect(mTitleBar->rotateButton(), &QPushButton::clicked, this,
             &LeanRotateControl::rotate);
 
@@ -60,6 +65,17 @@ void LeanRotateControl::checkAvailable() {
     if (!adb || adb->detectedAdbPath().empty()) {
         mTitleBar->setRotateAvailable(
                 false, QString::fromUtf8("旋转屏幕：没找到 adb，转不了"));
+        return;
+    }
+    // Android starts at the display rotation the button may have left in its
+    // settings last time; the window starts at hw.initialOrientation. Make
+    // Android's match the window's as early as it can be set.
+    if (mInitialRotation) {
+        mBootSync = adb->runAdbCommand(
+                tb::bootUserRotationArgs(
+                        tb::guestUserRotation(mInitialRotation())),
+                [](const OptionalAdbCommandResult&) {}, kBootSyncTimeoutMs,
+                false);
     }
 }
 
@@ -72,6 +88,11 @@ void LeanRotateControl::rotate() {
     if (to < 0) {
         return;
     }
+    // A click during the boot wins over the boot's setting.
+    if (mBootSync && mBootSync->inFlight()) {
+        mBootSync->cancel();
+    }
+    mBootSync.reset();
     // The picture turns with the window: the guest draws it at the user
     // rotation, the only one it follows.
     adb->runAdbCommand(tb::setUserRotationArgs(tb::guestUserRotation(to)),

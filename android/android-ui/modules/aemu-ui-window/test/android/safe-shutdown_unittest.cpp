@@ -141,6 +141,7 @@ protected:
             return vmPaused;
         };
         actions.registerWithAdbServer = [this] { ++registrations; };
+        actions.beforeSync = [this] { return beforeSync; };
         return std::make_unique<SafeShutdown>(
                 "Test shutdown", &host,
                 [this, withAdb]() -> AdbInterface* {
@@ -155,6 +156,7 @@ protected:
     int resumes = 0;
     int registrations = 0;
     bool vmPaused = false;
+    std::vector<std::string> beforeSync;
 };
 
 }  // namespace
@@ -445,4 +447,26 @@ TEST_F(SafeShutdownTest, CommandsMayCompleteAfterTheShutdownIsGone) {
     third.reset();
     adb.complete(0, 0);
     EXPECT_TRUE(host.tasks.empty());
+}
+
+TEST_F(SafeShutdownTest, RunsBeforeSyncWordsInTheFirstSync) {
+    // ModAVD#225: the rotate button's display rotation goes back first, in
+    // the same guest shell as the sync.
+    beforeSync = {"settings", "put", "system", "user_rotation", "0"};
+    auto shutdown = make();
+    shutdown->start();
+    ASSERT_EQ(adb.commands.size(), 1u);
+    EXPECT_EQ(adb.line(0),
+              "wait-for-device shell settings put system user_rotation 0 ; "
+              "sync");
+    adb.complete(0, 0);
+    host.runTasks();
+    ASSERT_EQ(adb.commands.size(), 2u);
+    EXPECT_EQ(adb.line(1), kPowerOff);
+
+    // Nothing to put back: the plain sync.
+    beforeSync.clear();
+    auto plain = make();
+    plain->start();
+    EXPECT_EQ(adb.line(2), kSync);
 }

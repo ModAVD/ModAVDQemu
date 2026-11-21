@@ -55,13 +55,17 @@ bool adbServerPortUsable(const char* value);
 // click does.
 std::vector<std::string> showVolumePanelArgs();
 
-// The rotate button (ModAVD#225) turns the window between the AVD's natural
-// orientation (landscape for ModAVD's AVDs) and a quarter turn clockwise.
 // Rotations are SkinRotation values: 0, 1, 2, 3 for 0, 90, 180 and 270
-// degrees clockwise. From 0 the button goes to 1; from any other rotation
-// (180 or 270 come only from the console's rotate or the full toolbar) it
-// goes back to 0.
-int rotateButtonTarget(int skinRotation);
+// degrees clockwise.
+//
+// The rotate button (ModAVD#225) turns the window between the orientation it
+// started at (|initial|, which EmulatorQtWindow works out from
+// hw.initialOrientation: 0 for the skin's own orientation, 1 for portrait on
+// a landscape skin, 3 for landscape on a portrait one) and the other one: from
+// |initial| to the other orientation's rotation (1 when |initial| is 0, else
+// 0); from anything else (180 or 270 from the console's rotate) back to
+// |initial|.
+int rotateButtonTarget(int current, int initial);
 
 // Android's display rotation (Settings.System.USER_ROTATION, Surface.ROTATION_*)
 // that draws the picture upright in a window turned by |skinRotation|: the
@@ -75,6 +79,24 @@ int guestUserRotation(int skinRotation);
 // The adb arguments that set the guest's display rotation to |userRotation|,
 // as the rotate button's click does. The shell may write system settings.
 std::vector<std::string> setUserRotationArgs(int userRotation);
+
+// USER_ROTATION is a persistent setting: one the button left the guest at
+// would be what Android starts with at the next boot, while the window starts
+// at hw.initialOrientation again, and the picture would be turned until the
+// manager sets it back after the boot. So the emulator's own shutdown first
+// puts it back to what goes with |initial|. The guest shell words for that
+// (`settings put system user_rotation N`), or none when the button has not
+// set it (|lastSet| < 0) or left it at that value already.
+std::vector<std::string> resetUserRotationWords(int lastSet, int initial);
+
+// A shutdown the emulator does not see (the manager's, a crash, a kill) leaves
+// whatever the button set. So as the guest boots, the window sets
+// USER_ROTATION to |userRotation| (what goes with hw.initialOrientation) as
+// soon as Android's settings service answers, before the lock screen shows: it
+// waits for adbd, then tries every quarter second for up to a minute. It turns
+// nothing: the window is at that orientation already, and so is Android
+// unless the button left it otherwise. The adb arguments.
+std::vector<std::string> bootUserRotationArgs(int userRotation);
 
 }  // namespace lean_title_bar
 }  // namespace android

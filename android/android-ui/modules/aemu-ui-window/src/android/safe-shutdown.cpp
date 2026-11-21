@@ -138,10 +138,25 @@ void SafeShutdown::start() {
     // close is then on disk even if the process is killed while Android powers
     // off (Task Manager, Windows ending the session), and it no longer hangs
     // on the fallback sync after the timeout, when adbd may be gone.
+    // Whatever has to go into the guest before it shuts down runs in the same
+    // shell, ahead of the sync (adb shell joins the words; the ; is the
+    // guest's). Android shuts down through its framework after this, so the
+    // settings it writes have time to reach the disk.
+    std::vector<std::string> args = {"wait-for-device", "shell"};
+    if (mActions.beforeSync) {
+        const std::vector<std::string> before = mActions.beforeSync();
+        if (!before.empty()) {
+            dinfo("%s: running '%s ...' in the guest first", mName.c_str(),
+                  before.front().c_str());
+            args.insert(args.end(), before.begin(), before.end());
+            args.push_back(";");
+        }
+    }
+    args.push_back("sync");
     const auto shared = mShared;
     shared->syncStarted();
     auto command = adb->runAdbCommand(
-            {"wait-for-device", "shell", "sync"},
+            args,
             [shared](const OptionalAdbCommandResult& result) {
                 shared->syncFinished();
                 const bool success = result && result->exit_code == 0;

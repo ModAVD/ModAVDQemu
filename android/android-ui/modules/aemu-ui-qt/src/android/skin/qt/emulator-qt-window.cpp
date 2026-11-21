@@ -36,6 +36,7 @@
 #include "android/emulator-safe-shutdown.h"
 #include "android/emulator-window.h"
 #include "android/hw-sensors.h"
+#include "android/lean-title-bar-logic.h"
 #include "android/lean-window-frame.h"
 #include "android/metrics/DependentMetrics.h"
 #include "android/metrics/PeriodicReporter.h"
@@ -751,6 +752,9 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
                                ? SKIN_ROTATION_0
                                : SKIN_ROTATION_90;
     }
+    // The rotate button turns between this and the other orientation
+    // (ModAVD#225).
+    mInitialOrientation = mOrientation;
 
     android::base::ThreadLooper::setLooper(mLooper, true);
 
@@ -833,7 +837,16 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
             [this]() -> android::emulation::AdbInterface* {
                 return *mAdbInterface;
             },
-            android::emulatorSafeShutdownActions());
+            [this] {
+                auto actions = android::emulatorSafeShutdownActions();
+                // The display rotation the rotate button set would be the
+                // next boot's start (ModAVD#225): put it back first.
+                actions.beforeSync = [this] {
+                    return android::lean_title_bar::resetUserRotationWords(
+                            mLeanGuestUserRotation, mInitialOrientation);
+                };
+                return actions;
+            }());
     mSafeShutdownTimeout.setSingleShot(true);
     QObject::connect(&mSafeShutdownTimeout, &QTimer::timeout, this,
                      [this] { mSafeShutdown->powerOffTimedOut(); });
