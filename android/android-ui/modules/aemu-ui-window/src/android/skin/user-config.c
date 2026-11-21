@@ -23,6 +23,7 @@
 #include "android/cmdline-definitions.h"
 #include "android/console.h"
 #include "android/emulation/control/globals_agent.h"
+#include "android/magic-skin-orientation.h"
 #include "android/skin/charmap.h"
 #include "android/skin/rect.h"
 #include "android/skin/resource.h"
@@ -348,15 +349,24 @@ void parse_skin_files(const char* skinDirPath,
 
             // change initialOrientation to match magic skin
             // b/307180733
+            // ... unless the magic skin is the AVD's own screen and
+            // config.ini gives an orientation (ModAVD#225).
+            const char* given = hwConfig->hw_initialOrientation;
+            const bool orientationGiven =
+                    given && (!strcasecmp(given, "portrait") ||
+                              !strcasecmp(given, "landscape"));
+            if (magic_skin_overrides_orientation(
+                        width, height, hwConfig->hw_lcd_width,
+                        hwConfig->hw_lcd_height, orientationGiven)) {
+                if (hwConfig->hw_initialOrientation) {
+                    free(hwConfig->hw_initialOrientation);
+                }
 
-            if (hwConfig->hw_initialOrientation) {
-                free(hwConfig->hw_initialOrientation);
-            }
-
-            if (width > height) {
-                hwConfig->hw_initialOrientation = strdup("landscape");
-            } else {
-                hwConfig->hw_initialOrientation = strdup("portrait");
+                if (width > height) {
+                    hwConfig->hw_initialOrientation = strdup("landscape");
+                } else {
+                    hwConfig->hw_initialOrientation = strdup("portrait");
+                }
             }
             snprintf(tmp, sizeof tmp,
                      "display {\n  width %d\n  height %d\n bpp %d}\n", width,

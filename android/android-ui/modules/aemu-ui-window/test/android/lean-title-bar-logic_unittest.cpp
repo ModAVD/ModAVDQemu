@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 #include "android/lean-title-bar-logic.h"
+#include "android/magic-skin-orientation.h"
 
 #include <gtest/gtest.h>
 
@@ -157,4 +158,16 @@ TEST(LeanTitleBarLogic, BootUserRotationArgs) {
     EXPECT_NE(tb::bootUserRotationArgs(tb::guestUserRotation(1))[2].find(
                       "user_rotation 3 "),
               std::string::npos);
+}
+
+TEST(LeanTitleBarLogic, MagicSkinOverridesOrientation) {
+    // No skin.name: the magic skin is the AVD's own screen, and config.ini's
+    // hw.initialOrientation stands (a portrait instance on 1280x720).
+    EXPECT_FALSE(magic_skin_overrides_orientation(1280, 720, 1280, 720, true));
+    EXPECT_FALSE(magic_skin_overrides_orientation(1920, 1080, 1920, 1080, true));
+    // Without an orientation it takes the skin's shape, as upstream.
+    EXPECT_TRUE(magic_skin_overrides_orientation(1280, 720, 1280, 720, false));
+    // -skin of another shape (b/307180733): the skin's shape wins.
+    EXPECT_TRUE(magic_skin_overrides_orientation(720, 1280, 1280, 720, true));
+    EXPECT_TRUE(magic_skin_overrides_orientation(1920, 1080, 1280, 720, true));
 }
