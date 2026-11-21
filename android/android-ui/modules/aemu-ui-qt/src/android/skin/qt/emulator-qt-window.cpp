@@ -36,6 +36,7 @@
 #include "android/emulator-safe-shutdown.h"
 #include "android/emulator-window.h"
 #include "android/hw-sensors.h"
+#include "android/lean-window-frame.h"
 #include "android/metrics/DependentMetrics.h"
 #include "android/metrics/PeriodicReporter.h"
 #include "android/metrics/studio_stats_wrapper.pb.h"
@@ -101,6 +102,7 @@
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFontMetrics>
+#include <QGuiApplication>
 #include <QIcon>
 #include <QInputDevice>
 #include <QInputMethod>
@@ -2833,12 +2835,25 @@ void EmulatorQtWindow::resizeContainerForGuest(const QSize& guest,
     // it, and a window manager may give it any size. Then the window leads,
     // and the guest screen is fitted into it: it was not around the guest
     // screen before this, or the system holds its size.
+    // The rotate button's turn (ModAVD#225) turns the window too, unless the
+    // system holds it.
+    const bool turned = mLeanRotation.pending &&
+                        (guest.width() > guest.height()) !=
+                                mLeanRotation.wideBefore &&
+                        !mContainer.heldBySystem();
     const bool windowLeads =
-            mContainer.letterboxes() && !mFirstShowWindowCall &&
+            !turned && mContainer.letterboxes() && !mFirstShowWindowCall &&
             (mContainer.heldBySystem() || !within(area, guestBefore, 1));
     if (!windowLeads) {
         mContainer.resize(guest + chrome);
+        placeAfterLeanRotation(guest);
         return;
+    }
+    if (mLeanRotation.pending &&
+        (guest.width() > guest.height()) != mLeanRotation.wideBefore) {
+        // Maximized or snapped: the window stays, the turned guest screen is
+        // fitted into it below.
+        mLeanRotation.pending = false;
     }
     // The largest guest screen in the window touches two opposite edges.
     const QSize bars = area - guest;
@@ -2864,6 +2879,66 @@ void EmulatorQtWindow::resizeContainerForGuest(const QSize& guest,
         // window closes around it.
         mContainer.resize(guest + chrome);
     }
+}
+
+void EmulatorQtWindow::prepareLeanRotation() {
+    mLeanRotation = LeanRotation();
+    if (!ToolWindow::inWindowNav() || mInZoomMode) {
+        return;
+    }
+    mLeanRotation.pending = true;
+    mLeanRotation.frameBefore = mContainer.frameGeometry();
+    mLeanRotation.wideBefore = width() > height();
+}
+
+void EmulatorQtWindow::placeAfterLeanRotation(const QSize& guest) {
+    if (!mLeanRotation.pending ||
+        (guest.width() > guest.height()) == mLeanRotation.wideBefore) {
+        // Not the rotate button's turn, or the guest screen has not turned
+        // yet.
+        return;
+    }
+    namespace lw = android::lean_window;
+    const auto toRect = [](const QRect& r) {
+        return lw::Rect{r.left(), r.top(), r.left() + r.width(),
+                        r.top() + r.height()};
+    };
+    const QRect before = mLeanRotation.frameBefore;
+    QScreen* screen = QGuiApplication::screenAt(before.center());
+    if (!screen) {
+        screen = mContainer.screen();
+    }
+    if (!screen) {
+        mLeanRotation.pending = false;
+        return;
+    }
+    const lw::Rect work = toRect(screen->availableGeometry());
+    // Around the guest screen: the title bar, and whatever frame the system
+    // keeps around the window.
+    const QSize margins =
+            mContainer.frameGeometry().size() - mContainer.geometry().size();
+    const QSize around = ToolWindow::windowChrome() + margins;
+    const lw::Size fitted = lw::fitInto({guest.width(), guest.height()},
+                                        {around.width(), around.height()},
+                                        work);
+    if (!mLeanRotation.shrunk &&
+        (fitted.width < guest.width() || fitted.height < guest.height())) {
+        // Too large for the screen now that it is turned: scale it down to
+        // fit, which comes back here with the smaller guest screen.
+        mLeanRotation.shrunk = true;
+        const QSize smaller(fitted.width, fitted.height);
+        QTimer::singleShot(0, this, [this, smaller] {
+            if (!mInZoomMode) {
+                doResize(smaller);
+            }
+        });
+        return;
+    }
+    mLeanRotation.pending = false;
+    const QSize frame = guest + around;
+    const lw::Rect placed = lw::placeKeepingCenter(
+            toRect(before), frame.width(), frame.height(), work);
+    mContainer.move(placed.left, placed.top);
 }
 
 void EmulatorQtWindow::onScreenChanged(QScreen* newScreen) {

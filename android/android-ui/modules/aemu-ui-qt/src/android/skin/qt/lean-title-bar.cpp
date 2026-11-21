@@ -87,6 +87,8 @@ LeanTitleBar::LeanTitleBar(QWidget* window, bool volumeShown)
         mVolume = addButton("volume_up", QString::fromUtf8("音量"),
                             kWindowIconSize);
     }
+    mRotate = addButton("screen_rotation_right", QString::fromUtf8("旋转屏幕"),
+                        kWindowIconSize);
     mBack = addButton("back", QString::fromUtf8("返回"), kNavIconSize);
     mHome = addButton("home", QString::fromUtf8("桌面"), kNavIconSize);
     mDivider = new QFrame(this);
@@ -105,6 +107,9 @@ LeanTitleBar::LeanTitleBar(QWidget* window, bool volumeShown)
                 break;
             case Item::Volume:
                 layout->addWidget(mVolume);
+                break;
+            case Item::Rotate:
+                layout->addWidget(mRotate);
                 break;
             case Item::Back:
                 layout->addWidget(mBack);
@@ -155,6 +160,7 @@ int LeanTitleBar::buttonsLeft() const {
     // The first button shown; back or home may be hidden for some AVDs.
     for (QWidget* widget : {static_cast<QWidget*>(mScreenshot),
                             static_cast<QWidget*>(mVolume),
+                            static_cast<QWidget*>(mRotate),
                             static_cast<QWidget*>(mBack),
                             static_cast<QWidget*>(mHome),
                             static_cast<QWidget*>(mDivider)}) {
@@ -174,6 +180,7 @@ void LeanTitleBar::setButtonsEnabled(bool enabled) {
     if (mVolume) {
         mVolume->setEnabled(enabled && mVolumeAvailable);
     }
+    mRotate->setEnabled(enabled && mRotateAvailable);
     if (!enabled) {
         setMaximizeButtonMouse(false, false);
     }
@@ -188,6 +195,15 @@ void LeanTitleBar::setVolumeAvailable(bool available, const QString& reason) {
     // Only a greyed-out button says why on hover.
     mVolume->setToolTip(available ? QString() : reason);
     mVolume->setAccessibleName(available ? QString::fromUtf8("音量") : reason);
+}
+
+void LeanTitleBar::setRotateAvailable(bool available, const QString& reason) {
+    mRotateAvailable = available;
+    mRotate->setEnabled(mButtonsEnabled && available);
+    // As the volume button: only a greyed-out button says why on hover.
+    mRotate->setToolTip(available ? QString() : reason);
+    mRotate->setAccessibleName(available ? QString::fromUtf8("旋转屏幕")
+                                         : reason);
 }
 
 void LeanTitleBar::showScreenshotNotice(const QString& text) {

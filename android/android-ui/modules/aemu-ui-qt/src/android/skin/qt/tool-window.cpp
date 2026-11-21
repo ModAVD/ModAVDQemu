@@ -93,6 +93,7 @@
 #include "android/skin/qt/extended-pages/virtual-sensors-page.h"
 #include "android/skin/qt/extended-window.h"
 #include "android/lean-title-bar-logic.h"
+#include "android/skin/qt/lean-rotate.h"
 #include "android/skin/qt/lean-title-bar.h"
 #include "android/skin/qt/lean-volume.h"
 #include "android/skin/qt/posture-selection-dialog.h"
@@ -1004,6 +1005,16 @@ void ToolWindow::createLeanTitleBar() {
         QTimer::singleShot(0, volume, [volume] { volume->checkAvailable(); });
     }
 
+    // Landscape / portrait (ModAVD#225): the window turns as with the full
+    // toolbar's rotate, and the guest's picture with it.
+    {
+        EmulatorQtWindow* window = mEmulatorWindow;
+        auto* rotate = new LeanRotateControl(
+                mLeanTitleBar, [window] { return window->getAdbInterface(); },
+                [this] { return rotateLeanWindow(); });
+        QTimer::singleShot(0, rotate, [rotate] { rotate->checkAvailable(); });
+    }
+
     QPushButton* back = mLeanTitleBar->backButton();
     back->setVisible(!mToolsUi->back_button->isHidden());
     QObject::connect(back, &QPushButton::pressed, this,
@@ -1041,6 +1052,23 @@ void ToolWindow::createLeanTitleBar() {
 
     mLeanTitleBar->show();
     positionLeanTitleBar();
+}
+
+int ToolWindow::rotateLeanWindow() {
+    if (!sUiEmuAgent || !sUiEmuAgent->window || !sUiEmuAgent->sensors) {
+        return -1;
+    }
+    const int from = sUiEmuAgent->window->getRotation();
+    const auto to = static_cast<SkinRotation>(
+            android::lean_title_bar::rotateButtonTarget(from));
+    // The window keeps its centre and stays on the screen once it has turned.
+    mEmulatorWindow->prepareLeanRotation();
+    // The way ROTATE_LEFT / ROTATE_RIGHT turn it: the device's orientation,
+    // which the virtual sensors page passes on to the window (rotateSkin).
+    sUiEmuAgent->sensors->setCoarseOrientation(
+            skin_rotation_to_coarse_orientation(to));
+    skin_winsys_touch_qt_extended_virtual_sensors();
+    return to;
 }
 
 void ToolWindow::positionLeanTitleBar() {

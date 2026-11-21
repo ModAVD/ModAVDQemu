@@ -20,16 +20,18 @@ using tb::Item;
 
 TEST(LeanTitleBarLogic, ItemsWithVolume) {
     const std::vector<Item> expected = {
-            Item::Screenshot, Item::Volume,   Item::Back,     Item::Home,
-            Item::Divider,    Item::Minimize, Item::Maximize, Item::Close};
+            Item::Screenshot, Item::Volume,   Item::Rotate,
+            Item::Back,       Item::Home,     Item::Divider,
+            Item::Minimize,   Item::Maximize, Item::Close};
     EXPECT_EQ(tb::items(true), expected);
 }
 
 TEST(LeanTitleBarLogic, ItemsWithoutVolume) {
-    const std::vector<Item> expected = {Item::Screenshot, Item::Back,
-                                        Item::Home,       Item::Divider,
-                                        Item::Minimize,   Item::Maximize,
-                                        Item::Close};
+    // Rotate stays right next to back.
+    const std::vector<Item> expected = {Item::Screenshot, Item::Rotate,
+                                        Item::Back,       Item::Home,
+                                        Item::Divider,    Item::Minimize,
+                                        Item::Maximize,   Item::Close};
     EXPECT_EQ(tb::items(false), expected);
 }
 
@@ -72,4 +74,45 @@ TEST(LeanTitleBarLogic, ShowVolumePanelArgs) {
                       "--show", "--stream", "3", "--adj", "same", "||", "cmd",
                       "media_session", "volume", "--show", "--stream", "3",
                       "--adj", "same"}));
+}
+
+TEST(LeanTitleBarLogic, RotateButtonTarget) {
+    // Landscape to a quarter turn clockwise and back.
+    EXPECT_EQ(tb::rotateButtonTarget(0), 1);
+    EXPECT_EQ(tb::rotateButtonTarget(1), 0);
+    // 180 / 270 (console rotate, full toolbar) go back to landscape.
+    EXPECT_EQ(tb::rotateButtonTarget(2), 0);
+    EXPECT_EQ(tb::rotateButtonTarget(3), 0);
+}
+
+TEST(LeanTitleBarLogic, GuestUserRotation) {
+    // The window turned clockwise: Android turns its picture the other way.
+    EXPECT_EQ(tb::guestUserRotation(0), 0);
+    EXPECT_EQ(tb::guestUserRotation(1), 3);
+    EXPECT_EQ(tb::guestUserRotation(2), 2);
+    EXPECT_EQ(tb::guestUserRotation(3), 1);
+    // Out of range wraps round.
+    EXPECT_EQ(tb::guestUserRotation(4), 0);
+    EXPECT_EQ(tb::guestUserRotation(5), 3);
+    EXPECT_EQ(tb::guestUserRotation(-1), 1);
+}
+
+TEST(LeanTitleBarLogic, SetUserRotationArgs) {
+    EXPECT_EQ(tb::setUserRotationArgs(3),
+              (std::vector<std::string>{"shell", "settings", "put", "system",
+                                        "user_rotation", "3"}));
+    EXPECT_EQ(tb::setUserRotationArgs(0),
+              (std::vector<std::string>{"shell", "settings", "put", "system",
+                                        "user_rotation", "0"}));
+    EXPECT_EQ(tb::setUserRotationArgs(5).back(), "1");
+    EXPECT_EQ(tb::setUserRotationArgs(-1).back(), "3");
+    // The button's two states, end to end.
+    EXPECT_EQ(tb::setUserRotationArgs(
+                      tb::guestUserRotation(tb::rotateButtonTarget(0)))
+                      .back(),
+              "3");
+    EXPECT_EQ(tb::setUserRotationArgs(
+                      tb::guestUserRotation(tb::rotateButtonTarget(1)))
+                      .back(),
+              "0");
 }
