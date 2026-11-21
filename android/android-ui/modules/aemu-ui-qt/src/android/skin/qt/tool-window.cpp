@@ -1012,7 +1012,12 @@ void ToolWindow::createLeanTitleBar() {
         EmulatorQtWindow* window = mEmulatorWindow;
         auto* rotate = new LeanRotateControl(
                 mLeanTitleBar, [window] { return window->getAdbInterface(); },
-                [this] { return rotateLeanWindow(); },
+                [window] {
+                    return android::lean_title_bar::rotateButtonTarget(
+                            window->skinRotation(),
+                            window->initialSkinRotation());
+                },
+                [this](int to) { rotateLeanWindow(to); },
                 [window] {
                     return static_cast<int>(window->initialSkinRotation());
                 });
@@ -1058,30 +1063,23 @@ void ToolWindow::createLeanTitleBar() {
     positionLeanTitleBar();
 }
 
-int ToolWindow::rotateLeanWindow() {
-    if (!sUiEmuAgent || !sUiEmuAgent->window || !sUiEmuAgent->sensors) {
-        return -1;
+void ToolWindow::rotateLeanWindow(int rotation) {
+    // The guest has taken the display rotation that goes with |rotation|:
+    // the safe shutdown puts it back to the start's.
+    mEmulatorWindow->noteLeanGuestUserRotation(
+            android::lean_title_bar::guestUserRotation(rotation));
+    if (!sUiEmuAgent || !sUiEmuAgent->sensors ||
+        rotation == mEmulatorWindow->skinRotation()) {
+        return;
     }
-    // What the window shows, not the sensors: at a portrait start they may
-    // still say otherwise.
-    const int from = mEmulatorWindow->skinRotation();
-    const auto to = static_cast<SkinRotation>(
-            android::lean_title_bar::rotateButtonTarget(
-                    from, mEmulatorWindow->initialSkinRotation()));
-    if (to == from) {
-        return -1;
-    }
+    const auto to = static_cast<SkinRotation>(rotation);
     // The window keeps its centre and stays on the screen once it has turned.
     mEmulatorWindow->prepareLeanRotation();
-    // The safe shutdown puts Android's display rotation back to the start's.
-    mEmulatorWindow->noteLeanGuestUserRotation(
-            android::lean_title_bar::guestUserRotation(to));
     // The way ROTATE_LEFT / ROTATE_RIGHT turn it: the device's orientation,
     // which the virtual sensors page passes on to the window (rotateSkin).
     sUiEmuAgent->sensors->setCoarseOrientation(
             skin_rotation_to_coarse_orientation(to));
     skin_winsys_touch_qt_extended_virtual_sensors();
-    return to;
 }
 
 void ToolWindow::positionLeanTitleBar() {

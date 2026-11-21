@@ -28,8 +28,8 @@ class AdbInterface;
 }  // namespace android
 
 // The rotate button's control (ModAVD#225): a click turns the window between
-// landscape and portrait the way the full toolbar's rotate does, and sets the
-// guest's display rotation to match over adb (`settings put system
+// landscape and portrait the way the full toolbar's rotate does, and the
+// guest's display rotation with it over adb (`settings put system
 // user_rotation`), since the manager fixes the display to the user rotation
 // and the guest does not follow the sensors. adb runs on the AdbInterface's own
 // thread and talks only to the adb server that ANDROID_ADB_SERVER_PORT names,
@@ -37,38 +37,51 @@ class AdbInterface;
 // and says why.
 //
 // The button turns between the orientation the window started at
-// (hw.initialOrientation) and the other one. As the guest boots it also sets
-// the display rotation to the start's, which a turn left in Android's settings
-// may have changed (see bootUserRotationArgs()).
+// (hw.initialOrientation) and the other one. As the guest boots the control
+// sets the display rotation to the start's, which a turn left in Android's
+// settings may have changed (see bootUserRotationArgs()); until that is done
+// and Android has booted, the button is disabled and says so. A click turns
+// the guest first and the window only once the guest has taken it, so the
+// two never part.
 class LeanRotateControl : public QObject {
     Q_OBJECT
 
 public:
     using AdbGetter = std::function<android::emulation::AdbInterface*()>;
-    // Turns the window and gives the SkinRotation it turns to, or -1 when it
-    // does not turn.
-    using WindowRotator = std::function<int()>;
+    // The SkinRotation a click turns the window to, or -1 when it cannot.
+    using TargetGetter = std::function<int()>;
+    // Turns the window to the SkinRotation given.
+    using WindowRotator = std::function<void(int)>;
     // The SkinRotation the window started at.
     using InitialRotation = std::function<int()>;
 
     LeanRotateControl(LeanTitleBar* titleBar,
                       AdbGetter adb,
+                      TargetGetter target,
                       WindowRotator rotateWindow,
                       InitialRotation initialRotation);
 
-    // Disables the button when there is no adb or no adb server of the
-    // manager's to talk to; called once the window is up, as the volume
-    // control's. When the button can be used, it starts setting the guest's
-    // display rotation to the start's.
+    // Disables the button for good when there is no adb or no adb server of
+    // the manager's to talk to; called once the window is up, as the volume
+    // control's. Otherwise starts setting the guest's display rotation to the
+    // start's, which enables the button once Android has booted.
     void checkAvailable();
 
 private:
+    void startBootSync();
+    void bootSyncDone(bool success);
     void rotate();
+    void guestRotated(int to, bool success);
 
     LeanTitleBar* mTitleBar;
     AdbGetter mAdb;
+    TargetGetter mTarget;
     WindowRotator mRotateWindow;
     InitialRotation mInitialRotation;
-    // The boot's setting of the display rotation, while it may run.
-    std::shared_ptr<android::emulation::AdbCommand> mBootSync;
+    // There is an adb server of the manager's to talk to.
+    bool mAdbUsable = true;
+    // The guest is at the start's display rotation and has booted.
+    bool mReady = false;
+    // A click's guest command has not come back yet.
+    bool mRotating = false;
 };

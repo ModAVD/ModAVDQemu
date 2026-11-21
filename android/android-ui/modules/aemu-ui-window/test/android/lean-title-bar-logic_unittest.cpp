@@ -142,11 +142,13 @@ TEST(LeanTitleBarLogic, BootUserRotationArgs) {
     ASSERT_EQ(args.size(), 3u);
     EXPECT_EQ(args[0], "wait-for-device");
     EXPECT_EQ(args[1], "shell");
-    // One script: tries until the settings service answers, a minute at most.
+    // One script: tries until the settings service answers, a minute at most,
+    // then waits for the boot to finish.
     EXPECT_EQ(args[2],
-              "i=0; while [ $i -lt 240 ]; do settings put system user_rotation "
-              "0 >/dev/null 2>&1 && exit 0; i=$((i+1)); sleep 0.25; done; "
-              "exit 1");
+              "i=0; until settings put system user_rotation 0 >/dev/null 2>&1; "
+              "do i=$((i+1)); [ $i -lt 240 ] || exit 1; sleep 0.25; done; "
+              "until [ x$(getprop sys.boot_completed) = x1 ]; do sleep 0.5; "
+              "done");
     EXPECT_NE(tb::bootUserRotationArgs(3)[2].find("user_rotation 3 "),
               std::string::npos);
     EXPECT_NE(tb::bootUserRotationArgs(-1)[2].find("user_rotation 3 "),
