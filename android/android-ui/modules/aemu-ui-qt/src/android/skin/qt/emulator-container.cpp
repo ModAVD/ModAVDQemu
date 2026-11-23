@@ -150,6 +150,9 @@ EmulatorContainer::EmulatorContainer(EmulatorQtWindow* window)
             return true;
         }();
         (void)accessibleInstalled;
+        // Qt otherwise uses the (empty) icon text when the window is minimized.
+        connect(this, &QWidget::windowTitleChanged,
+                this, &QWidget::setAccessibleName);
 #endif
         // Like the system's caption buttons, the title bar's buttons show
         // their tool tips while the window is not the active one.
