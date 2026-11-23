@@ -19,6 +19,7 @@
 #include "android/emulation/control/ApkInstaller.h"
 #include "android/emulation/control/FilePusher.h"
 #include "android/emulation/control/ScreenCapturer.h"
+#include "android/lean-window-frame.h"
 #include "android/metrics/PeriodicReporter.h"
 #include "android/settings-agent.h"
 #include "android/skin/event.h"
@@ -745,16 +746,18 @@ private:
     // The room the guest screen was last asked to fit into again; see
     // resizeContainerForGuest().
     QSize mRefitGuestArea;
-    // The rotate button's turn (ModAVD#225) waiting for the turned guest
-    // screen: the window's frame before it, whether the guest screen was wider
-    // than high then, and whether it has already been shrunk to fit.
+    // The rotate button's turn (ModAVD#225, ModAVD#249) waiting for the turned
+    // guest screen: the window's frame before it, whether the guest screen was
+    // wider than high then, and whether it has already been resized once to
+    // fit or restore the remembered size.
     struct LeanRotation {
         bool pending = false;
         QRect frameBefore;
         bool wideBefore = false;
-        bool shrunk = false;
+        bool resized = false;
     };
     LeanRotation mLeanRotation;
+    android::lean_window::RotationMemory mLeanRotationMemory;
     // Some events may arrive after closing the main window (e.g. async screen
     // redraw requests); we want to ignore those when exiting.
     bool mClosed = false;
