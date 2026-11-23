@@ -13,6 +13,7 @@
 // limitations under the License.
 #include "android/lean-window-frame.h"
 
+#include <cmath>
 #include <gtest/gtest.h>
 
 namespace lw = android::lean_window;
@@ -562,4 +563,206 @@ TEST(LeanWindowFrame, PlaceKeepingCenterOddDifference) {
                                                    100, work);
     EXPECT_EQ(shrink.left, 100);
     EXPECT_EQ(shrink.top, 100);
+}
+
+TEST(LeanWindowFrame, ScaleToFitDoesNotShrinkAcrossRoundTrips) {
+    // 1080p guest starting at 1098x618 (1098x650 with a 32 px title bar,
+    // ModAVD#249): alternating portrait and landscape keeps the exact size.
+    int w = 1098;
+    int h = 618;
+    for (int i = 0; i < 6; ++i) {
+        const lw::Size orig = (i % 2 == 0) ? lw::Size{1080, 1920}
+                                           : lw::Size{1920, 1080};
+        const lw::Size target = {h, w};
+        const double scale = lw::scaleToFit(orig, target);
+        w = static_cast<int>(std::ceil(orig.width * scale));
+        h = static_cast<int>(std::ceil(orig.height * scale));
+        EXPECT_EQ(w, target.width);
+        EXPECT_EQ(h, target.height);
+    }
+    EXPECT_EQ(w, 1098);
+    EXPECT_EQ(h, 618);
+}
+
+TEST(LeanWindowFrame, ScaleToFitNeverOvershootsUnderCeil) {
+    // Cases where target / original can round up by 1 ULP under IEEE-754 and
+    // would overshoot by 1 px under skin_window_resize's ceil().
+    for (const lw::Size target : {lw::Size{481, 271}, lw::Size{496, 279},
+                                  lw::Size{511, 288}, lw::Size{1098, 618}}) {
+        const double scale = lw::scaleToFit({1920, 1080}, target);
+        EXPECT_LE(static_cast<int>(std::ceil(1920 * scale)), target.width);
+        EXPECT_LE(static_cast<int>(std::ceil(1080 * scale)), target.height);
+    }
+    // With -no-hidpi-scaling (dpr > 1), ceil(ceil(original * scale) / dpr)
+    // stays within target too.
+    for (const double dpr : {1.25, 1.5, 1.75, 2.0}) {
+        const double scale = lw::scaleToFit({1920, 1080}, {1098, 618}, dpr);
+        const int w = static_cast<int>(
+                std::ceil(std::ceil(1920 * scale) / dpr));
+        const int h = static_cast<int>(
+                std::ceil(std::ceil(1080 * scale) / dpr));
+        EXPECT_LE(w, 1098);
+        EXPECT_LE(h, 618);
+    }
+    // Floor at 0.2 and guard invalid inputs.
+    EXPECT_DOUBLE_EQ(lw::scaleToFit({1920, 1080}, {100, 100}), 0.2);
+    EXPECT_DOUBLE_EQ(lw::scaleToFit({0, 1080}, {1098, 618}), 0.2);
+}
+
+TEST(LeanWindowFrame, RotationMemoryRestoresClampedPosition) {
+    // Landscape 1098x650 at (100, 100) turned to portrait 618x1130 gets pushed
+    // to top=0; turning back restores (100, 100) instead of drifting down
+    // (ModAVD#249).
+    const lw::Rect work = {0, 0, 2560, 1400};
+    const lw::Size around = {0, 32};
+    const lw::Rect landStart = {100, 100, 1198, 750};
+    const lw::Size landGuest = {1098, 618};
+
+    lw::RotationMemory mem;
+    mem.beginTurn(landStart, landGuest, true);
+    const lw::Size portGuest =
+            mem.targetGuest(false, {618, 1098}, around, work);
+    EXPECT_EQ(portGuest.width, 618);
+    EXPECT_EQ(portGuest.height, 1098);
+    const lw::Rect portFrame =
+            mem.targetFrame(false, landStart, 618, 1130, work);
+    EXPECT_EQ(portFrame.top, 0);
+    mem.finishTurn(portFrame, false);
+
+    // Turn back without moving or resizing portrait.
+    mem.beginTurn(portFrame, portGuest, false);
+    const lw::Size backGuest =
+            mem.targetGuest(true, {1098, 618}, around, work);
+    EXPECT_EQ(backGuest.width, 1098);
+    EXPECT_EQ(backGuest.height, 618);
+    const lw::Rect backFrame =
+            mem.targetFrame(true, portFrame, 1098, 650, work);
+    EXPECT_EQ(backFrame.left, landStart.left);
+    EXPECT_EQ(backFrame.top, landStart.top);
+    EXPECT_EQ(backFrame.right, landStart.right);
+    EXPECT_EQ(backFrame.bottom, landStart.bottom);
+    mem.finishTurn(backFrame, true);
+}
+
+TEST(LeanWindowFrame, RotationMemoryRestoresShrunkSizeAndPosition) {
+    // On a 1920x1040 work area, turning 1098x650 landscape at (100, 100) to
+    // portrait shrinks portrait to 567x1008 (+32 = 1040). Turning back must
+    // restore both 1098x618 and (100, 100), and repeated turns stay steady.
+    const lw::Rect work = {0, 0, 1920, 1040};
+    const lw::Size around = {0, 32};
+    const lw::Rect landStart = {100, 100, 1198, 750};
+    const lw::Size landGuest = {1098, 618};
+
+    lw::RotationMemory mem;
+    lw::Rect curFrame = landStart;
+    lw::Size curGuest = landGuest;
+    for (int i = 0; i < 3; ++i) {
+        // Landscape -> Portrait.
+        mem.beginTurn(curFrame, curGuest, true);
+        const lw::Size portGuest = mem.targetGuest(
+                false, {curGuest.height, curGuest.width}, around, work);
+        EXPECT_EQ(portGuest.width, 567);
+        EXPECT_EQ(portGuest.height, 1008);
+        const lw::Rect portFrame = mem.targetFrame(
+                false, curFrame, portGuest.width, portGuest.height + 32, work);
+        EXPECT_EQ(portFrame.top, 0);
+        mem.finishTurn(portFrame, false);
+
+        // Portrait -> Landscape (skin starts at portrait's shrunk scale).
+        mem.beginTurn(portFrame, portGuest, false);
+        const lw::Size backGuest = mem.targetGuest(
+                true, {portGuest.height, portGuest.width}, around, work);
+        EXPECT_EQ(backGuest.width, 1098);
+        EXPECT_EQ(backGuest.height, 618);
+        const lw::Rect backFrame = mem.targetFrame(
+                true, portFrame, backGuest.width, backGuest.height + 32, work);
+        EXPECT_EQ(backFrame.left, 100);
+        EXPECT_EQ(backFrame.top, 100);
+        EXPECT_EQ(backFrame.width(), 1098);
+        EXPECT_EQ(backFrame.height(), 650);
+        mem.finishTurn(backFrame, true);
+        curFrame = backFrame;
+        curGuest = backGuest;
+    }
+}
+
+TEST(LeanWindowFrame, RotationMemoryDropsPositionAfterUserMove) {
+    // Moving the portrait window forgets the old landscape position (so turning
+    // back stays near where the user put it), while keeping the unshrunk size.
+    const lw::Rect work = {0, 0, 1920, 1040};
+    const lw::Size around = {0, 32};
+    const lw::Rect landStart = {100, 100, 1198, 750};
+
+    lw::RotationMemory mem;
+    mem.beginTurn(landStart, {1098, 618}, true);
+    const lw::Size portGuest =
+            mem.targetGuest(false, {618, 1098}, around, work);
+    const lw::Rect portPlaced = mem.targetFrame(
+            false, landStart, portGuest.width, portGuest.height + 32, work);
+    mem.finishTurn(portPlaced, false);
+
+    // User drags portrait right by 700 px without resizing.
+    const lw::Rect portMoved = {portPlaced.left + 700, portPlaced.top,
+                                portPlaced.right + 700, portPlaced.bottom};
+    mem.beginTurn(portMoved, portGuest, false);
+    const lw::Size backGuest = mem.targetGuest(
+            true, {portGuest.height, portGuest.width}, around, work);
+    EXPECT_EQ(backGuest.width, 1098);
+    EXPECT_EQ(backGuest.height, 618);
+    const lw::Rect backFrame =
+            mem.targetFrame(true, portMoved, 1098, 650, work);
+    const lw::Rect centered =
+            lw::placeKeepingCenter(portMoved, 1098, 650, work);
+    EXPECT_EQ(backFrame.left, centered.left);
+    EXPECT_EQ(backFrame.top, centered.top);
+}
+
+TEST(LeanWindowFrame, RotationMemoryForgetsAfterUserResize) {
+    // Resizing the portrait window invalidates both saved size and position.
+    const lw::Rect work = {0, 0, 1920, 1040};
+    const lw::Size around = {0, 32};
+    const lw::Rect landStart = {100, 100, 1198, 750};
+
+    lw::RotationMemory mem;
+    mem.beginTurn(landStart, {1098, 618}, true);
+    const lw::Size portGuest =
+            mem.targetGuest(false, {618, 1098}, around, work);
+    const lw::Rect portPlaced = mem.targetFrame(
+            false, landStart, portGuest.width, portGuest.height + 32, work);
+    mem.finishTurn(portPlaced, false);
+
+    // User shrinks portrait to 360x640 (+32 = 672).
+    const lw::Rect portResized = {portPlaced.left, portPlaced.top,
+                                  portPlaced.left + 360, portPlaced.top + 672};
+    mem.beginTurn(portResized, {360, 640}, false);
+    const lw::Size backGuest =
+            mem.targetGuest(true, {640, 360}, around, work);
+    EXPECT_EQ(backGuest.width, 640);
+    EXPECT_EQ(backGuest.height, 360);
+    const lw::Rect backFrame =
+            mem.targetFrame(true, portResized, 640, 392, work);
+    const lw::Rect centered =
+            lw::placeKeepingCenter(portResized, 640, 392, work);
+    EXPECT_EQ(backFrame.left, centered.left);
+    EXPECT_EQ(backFrame.top, centered.top);
+}
+
+TEST(LeanWindowFrame, RotationMemoryClearResetsState) {
+    const lw::Rect work = {0, 0, 2560, 1400};
+    const lw::Rect landStart = {100, 100, 1198, 750};
+
+    lw::RotationMemory mem;
+    mem.beginTurn(landStart, {1098, 618}, true);
+    const lw::Rect portFrame =
+            mem.targetFrame(false, landStart, 618, 1130, work);
+    mem.finishTurn(portFrame, false);
+
+    mem.clear();
+    mem.beginTurn(portFrame, {618, 1098}, false);
+    const lw::Rect backFrame =
+            mem.targetFrame(true, portFrame, 1098, 650, work);
+    const lw::Rect centered =
+            lw::placeKeepingCenter(portFrame, 1098, 650, work);
+    EXPECT_EQ(backFrame.left, centered.left);
+    EXPECT_EQ(backFrame.top, centered.top);
 }

@@ -162,5 +162,55 @@ Size fitInto(const Size& guest, const Size& chrome, const Rect& work);
 Rect placeKeepingCenter(const Rect& before, int width, int height,
                         const Rect& work);
 
+// The scale (>= 0.2) that makes skin_window_resize's ceil(original * scale)
+// fit inside |target| without intermediate integer truncation (ModAVD#249).
+// With |dpr| > 1.0 (when -no-hidpi-scaling divides ceil(original * scale) by
+// |dpr| and ceils again), returns the un-divided scale.
+double scaleToFit(const Size& original, const Size& target, double dpr = 1.0);
+
+// The frame and guest size remembered across turns of the lean window's
+// rotate button (ModAVD#249): turning back restores what was there before
+// instead of keeping a clamped position or a size shrunk to fit the other
+// orientation.
+struct RotationMemory {
+    // What the last completed turn left the window at; used on the next turn
+    // to tell whether the user moved or resized the window in between.
+    bool hasPlaced = false;
+    bool placedWide = false;
+    Rect placedFrame = {0, 0, 0, 0};
+
+    // The frame and guest size of the other orientation before we turned away
+    // from it.
+    bool hasSaved = false;
+    bool savedWide = false;
+    Rect savedFrame = {0, 0, 0, 0};
+    Size savedGuest = {0, 0};
+
+    // State for the turn currently in flight (between beginTurn and
+    // finishTurn).
+    bool restoreSize = false;
+    Size restoreGuest = {0, 0};
+    bool restorePosition = false;
+    Rect restoreFrame = {0, 0, 0, 0};
+    bool pendingWide = false;
+    Rect pendingFrame = {0, 0, 0, 0};
+    Size pendingGuest = {0, 0};
+
+    void beginTurn(const Rect& currentFrame,
+                   const Size& currentGuest,
+                   bool wide);
+    Size targetGuest(bool targetWide,
+                     const Size& guest,
+                     const Size& around,
+                     const Rect& work) const;
+    Rect targetFrame(bool targetWide,
+                     const Rect& before,
+                     int frameWidth,
+                     int frameHeight,
+                     const Rect& work) const;
+    void finishTurn(const Rect& finalFrame, bool wide);
+    void clear();
+};
+
 }  // namespace lean_window
 }  // namespace android

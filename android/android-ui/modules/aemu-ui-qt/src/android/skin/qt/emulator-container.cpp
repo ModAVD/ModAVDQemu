@@ -338,7 +338,10 @@ bool EmulatorContainer::event(QEvent* e) {
 #endif
             // clear() deallocates internal buffer, but we need it.
             mEventBuffer.erase(mEventBuffer.begin(), mEventBuffer.end());
-            mEmulatorWindow->doResize(mEmulatorWindow->guestAreaSize());
+            const QSize area = mEmulatorWindow->guestAreaSize();
+            if (area != mEmulatorWindow->size()) {
+                mEmulatorWindow->doResize(area);
+            }
 
             // Kill the resize timer to avoid double resizes.
             stopResizeTimer();
@@ -833,7 +836,10 @@ void EmulatorContainer::slot_resizeDone() {
     // are held down. If there are, then the user must not be done resizing
     // yet.
     if (numHeldMouseButtons() == 0) {
-        mEmulatorWindow->doResize(mEmulatorWindow->guestAreaSize());
+        const QSize area = mEmulatorWindow->guestAreaSize();
+        if (area != mEmulatorWindow->size()) {
+            mEmulatorWindow->doResize(area);
+        }
     } else {
         startResizeTimer();
     }

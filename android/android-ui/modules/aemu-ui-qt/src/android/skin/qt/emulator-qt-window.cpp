@@ -2881,6 +2881,7 @@ void EmulatorQtWindow::resizeContainerForGuest(const QSize& guest,
         // Maximized or snapped: the window stays, the turned guest screen is
         // fitted into it below.
         mLeanRotation.pending = false;
+        mLeanRotationMemory.clear();
     }
     // The largest guest screen in the window touches two opposite edges.
     const QSize bars = area - guest;
@@ -2910,17 +2911,24 @@ void EmulatorQtWindow::resizeContainerForGuest(const QSize& guest,
 
 void EmulatorQtWindow::prepareLeanRotation() {
     mLeanRotation = LeanRotation();
-    if (!ToolWindow::inWindowNav() || mInZoomMode) {
+    if (!ToolWindow::inWindowNav() || mInZoomMode ||
+        mContainer.heldBySystem()) {
+        mLeanRotationMemory.clear();
         return;
     }
     mLeanRotation.pending = true;
     mLeanRotation.frameBefore = mContainer.frameGeometry();
     mLeanRotation.wideBefore = width() > height();
+    const QRect& before = mLeanRotation.frameBefore;
+    mLeanRotationMemory.beginTurn(
+            {before.left(), before.top(), before.left() + before.width(),
+             before.top() + before.height()},
+            {width(), height()}, mLeanRotation.wideBefore);
 }
 
 void EmulatorQtWindow::placeAfterLeanRotation(const QSize& guest) {
-    if (!mLeanRotation.pending ||
-        (guest.width() > guest.height()) == mLeanRotation.wideBefore) {
+    const bool targetWide = guest.width() > guest.height();
+    if (!mLeanRotation.pending || targetWide == mLeanRotation.wideBefore) {
         // Not the rotate button's turn, or the guest screen has not turned
         // yet.
         return;
@@ -2931,12 +2939,21 @@ void EmulatorQtWindow::placeAfterLeanRotation(const QSize& guest) {
                         r.top() + r.height()};
     };
     const QRect before = mLeanRotation.frameBefore;
-    QScreen* screen = QGuiApplication::screenAt(before.center());
+    QScreen* screen = nullptr;
+    if (mLeanRotationMemory.restorePosition) {
+        const lw::Rect& r = mLeanRotationMemory.restoreFrame;
+        screen = QGuiApplication::screenAt(
+                QPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2));
+    }
+    if (!screen) {
+        screen = QGuiApplication::screenAt(before.center());
+    }
     if (!screen) {
         screen = mContainer.screen();
     }
     if (!screen) {
         mLeanRotation.pending = false;
+        mLeanRotationMemory.clear();
         return;
     }
     const lw::Rect work = toRect(screen->availableGeometry());
@@ -2945,27 +2962,29 @@ void EmulatorQtWindow::placeAfterLeanRotation(const QSize& guest) {
     const QSize margins =
             mContainer.frameGeometry().size() - mContainer.geometry().size();
     const QSize around = ToolWindow::windowChrome() + margins;
-    const lw::Size fitted = lw::fitInto({guest.width(), guest.height()},
-                                        {around.width(), around.height()},
-                                        work);
-    if (!mLeanRotation.shrunk &&
-        (fitted.width < guest.width() || fitted.height < guest.height())) {
-        // Too large for the screen now that it is turned: scale it down to
-        // fit, which comes back here with the smaller guest screen.
-        mLeanRotation.shrunk = true;
-        const QSize smaller(fitted.width, fitted.height);
-        QTimer::singleShot(0, this, [this, smaller] {
+    const lw::Size wanted = mLeanRotationMemory.targetGuest(
+            targetWide, {guest.width(), guest.height()},
+            {around.width(), around.height()}, work);
+    if (!mLeanRotation.resized &&
+        (wanted.width != guest.width() || wanted.height != guest.height())) {
+        // Either too large for the screen now that it is turned, or turning
+        // back to a remembered size: scale once, which comes back here with
+        // the adjusted guest screen.
+        mLeanRotation.resized = true;
+        const QSize targetSize(wanted.width, wanted.height);
+        QTimer::singleShot(0, this, [this, targetSize] {
             if (!mInZoomMode) {
-                doResize(smaller);
+                doResize(targetSize);
             }
         });
         return;
     }
     mLeanRotation.pending = false;
     const QSize frame = guest + around;
-    const lw::Rect placed = lw::placeKeepingCenter(
-            toRect(before), frame.width(), frame.height(), work);
+    const lw::Rect placed = mLeanRotationMemory.targetFrame(
+            targetWide, toRect(before), frame.width(), frame.height(), work);
     mContainer.move(placed.left, placed.top);
+    mLeanRotationMemory.finishTurn(placed, targetWide);
 }
 
 void EmulatorQtWindow::onScreenChanged(QScreen* newScreen) {
@@ -3217,8 +3236,7 @@ void EmulatorQtWindow::doResize(const QSize& size, bool isKbdShortcut) {
     int originalWidth = mBackingSurface->bitmap->size().width();
     int originalHeight = mBackingSurface->bitmap->size().height();
 
-    auto newSize = QSize(originalWidth, originalHeight)
-                           .scaled(size, Qt::KeepAspectRatio);
+    QSize target = size;
 
     // Make sure the new size is always a little bit smaller than the
     // screen to prevent keyboard shortcut scaling from making a window
@@ -3231,29 +3249,23 @@ void EmulatorQtWindow::doResize(const QSize& size, bool isKbdShortcut) {
 
         const QSize screenArea =
                 screenDimensions.size() - ToolWindow::windowChrome();
-        if (newSize.width() > screenArea.width() ||
-            newSize.height() > screenArea.height()) {
-            newSize.scale(screenArea, Qt::KeepAspectRatio);
-        }
+        target = target.boundedTo(screenArea);
     }
 
-    double widthScale = (double)newSize.width() / (double)originalWidth;
-    double heightScale = (double)newSize.height() / (double)originalHeight;
-
-    // On HiDPI screen, newSize is in Qt logical pixel, whle originalWidth/
+    // On HiDPI screen, target is in Qt logical pixel, while originalWidth/
     // originalHeight are in actual pixel (logical pixel * pixel ratio).
-    // When HiDPI scaling is disabled, we need to multiply the pixel ratio to
-    // widthScale/heightScale to make the scale correct.
+    // When HiDPI scaling is disabled, scaleToFit multiplies by the pixel ratio
+    // so skin_window_resize's division by dpr lands within target.
+    double dpr = 1.0;
     if (getConsoleAgents()
                 ->settings->android_cmdLineOptions()
                 ->no_hidpi_scaling) {
-        double dpr = 1.0;
         slot_getDevicePixelRatio(&dpr);
-        widthScale *= dpr;
-        heightScale *= dpr;
     }
 
-    simulateSetScale(std::max(.2, std::min(widthScale, heightScale)));
+    simulateSetScale(android::lean_window::scaleToFit(
+            {originalWidth, originalHeight}, {target.width(), target.height()},
+            dpr));
 
     maskWindowFrame();
 #ifdef __APPLE__
