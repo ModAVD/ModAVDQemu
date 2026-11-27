@@ -89,7 +89,19 @@ static void *worker_thread(void *opaque)
         do {
             pool->idle_threads++;
             qemu_mutex_unlock(&pool->lock);
+#ifdef _WIN32
+            /* MAS local: idle workers stay instead of exiting after 10 s.
+             * Some GL drivers leave a per-thread heap behind for every
+             * thread that exits, and I/O comes in bursts, so the pool
+             * would start and end workers all day long.  The cost is
+             * up to max_threads idle threads; thread_pool_free() still
+             * wakes each of them through the semaphore to stop.
+             */
+            qemu_sem_wait(&pool->sem);
+            ret = 0;
+#else
             ret = qemu_sem_timedwait(&pool->sem, 10000);
+#endif
             qemu_mutex_lock(&pool->lock);
             pool->idle_threads--;
         } while (ret == -1 && !QTAILQ_EMPTY(&pool->request_list));
