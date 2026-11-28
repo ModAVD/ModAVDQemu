@@ -46,6 +46,7 @@ static struct {
     unsigned long *committed;
     CRITICAL_SECTION lock;
     DWORD no_ensure_thread;     /* see qemu_win32_lazy_ram_ensure_suspend() */
+    bool all;                   /* see qemu_win32_lazy_ram_commit_all() */
     void (*wait_notifier)(int waiting);
     volatile LONG host_waiters; /* host side threads waiting for memory */
     /* under the lock */
@@ -286,6 +287,23 @@ void qemu_win32_lazy_ram_ensure(void *addr, size_t len)
         }
         lazy_ram_commit_for_host(i, &lazy_ram.by_host, "host", true);
     }
+}
+
+void qemu_win32_lazy_ram_commit_all(const char *why)
+{
+    if (!lazy_ram.base || lazy_ram.all) {
+        return;
+    }
+    lazy_ram.all = true;
+    info_report("MAS: lazy RAM: committing all %zu MiB of guest RAM for %s; "
+                "from here on it stays committed%s", lazy_ram.size >> 20, why,
+                lazy_ram.mode >= 2 ? " and free page reports only discard" :
+                "");
+    if (lazy_ram.mode > 1) {
+        /* Callers hold the big QEMU lock, like the free page report queue. */
+        lazy_ram.mode = 1;
+    }
+    qemu_win32_lazy_ram_ensure(lazy_ram.base, lazy_ram.size);
 }
 
 void qemu_win32_lazy_ram_ensure_suspend(void)

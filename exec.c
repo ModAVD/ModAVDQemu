@@ -4238,6 +4238,13 @@ int qemu_ram_foreach_block(RAMBlockIterFunc func, void *opaque)
     RAMBlock *block;
     int ret = 0;
 
+#ifdef _WIN32
+    /*
+     * Whoever asks for the host addresses of whole blocks (snapshots, the
+     * VFIO helpers) may hand them to the kernel: no lazy commit for those.
+     */
+    qemu_win32_lazy_ram_commit_all("a walk over the RAM blocks");
+#endif
     rcu_read_lock();
     RAMBLOCK_FOREACH(block) {
         ret = func(block->idstr, block->host, block->offset,
@@ -4255,6 +4262,10 @@ int qemu_ram_foreach_migrate_block_with_file_info(RAMBlockIterFuncWithFileInfo f
     RAMBlock *block;
     int ret = 0;
 
+#ifdef _WIN32
+    /* As in qemu_ram_foreach_block(): the snapshot code gets whole blocks. */
+    qemu_win32_lazy_ram_commit_all("a walk over the RAM blocks");
+#endif
     rcu_read_lock();
     RAMBLOCK_FOREACH(block) {
         ret = 0;

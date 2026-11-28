@@ -1121,6 +1121,16 @@ static void* physical_memory_get_addr(uint64_t gpa) {
     }
     bool found;
     void* res = gpa2hva_call(gpa, &found);
+#ifdef _WIN32
+    // Lazily committed guest RAM (ANDROID_EMU_LAZY_RAM, default off): this
+    // lookup does not go through qemu_ram_ptr_length(), and the callers (the
+    // address space device's ping info) keep the pointer. They pass no
+    // length; what they read and write is a small struct, so its piece (2
+    // MiB) is committed here and the exception handler covers the rest.
+    if (found && res) {
+        qemu_win32_lazy_ram_ensure(res, 1);
+    }
+#endif
     return found ? res : nullptr;
 }
 

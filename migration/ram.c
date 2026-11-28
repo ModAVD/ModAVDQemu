@@ -2265,6 +2265,14 @@ static int ram_save_setup(QEMUFile *f, void *opaque)
     RAMState **rsp = opaque;
     RAMBlock *block;
 
+#ifdef _WIN32
+    /*
+     * Lazily committed guest RAM (default off): the savers walk all of RAM
+     * and hand guest pages straight to file writes, which the kernel refuses
+     * for pages that are only reserved.
+     */
+    qemu_win32_lazy_ram_commit_all("a snapshot save");
+#endif
     /* migration has already setup the bitmap, reuse it. */
     if (!migration_in_colo_state()) {
         if (ram_init_all(rsp) != 0) {
@@ -2909,6 +2917,14 @@ static int ram_load(QEMUFile *f, void *opaque, int version_id)
 
     seq_iter++;
 
+#ifdef _WIN32
+    /*
+     * Lazily committed guest RAM (default off): the loaders read files
+     * straight into guest pages, which the kernel refuses for pages that
+     * are only reserved.
+     */
+    qemu_win32_lazy_ram_commit_all("a snapshot load");
+#endif
     if (version_id != 4) {
         ret = -EINVAL;
     }
