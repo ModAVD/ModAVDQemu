@@ -658,6 +658,16 @@ bool qemu_android_emulation_setup() {
     android::base::ScopedCPtr<const char> arch(
             avdInfo_getTargetCpuArch(getConsoleAgents()->settings->avdInfo()));
     const int nCores = getConsoleAgents()->settings->hw()->hw_cpu_ncore;
+#ifdef _WIN32
+    // Lazily committed guest RAM (ANDROID_EMU_LAZY_RAM, default off): a host
+    // side thread that has to wait until the host can commit memory again is
+    // not hung, and it may be a vCPU or the main loop holding the big lock.
+    // The calls nest, like pause() does.
+    qemu_win32_lazy_ram_set_wait_notifier([](int waiting) {
+        android::crashreport::CrashReporter::get()->hangDetector().pause(
+                waiting != 0);
+    });
+#endif
     for (int i = 0; i < nCores; ++i) {
         auto cpuLooper = new android::qemu::CpuLooper(i);
         android::crashreport::CrashReporter::get()

@@ -184,6 +184,12 @@ struct whpx_vcpu {
     uint64_t apic_base;
     bool interruption_pending;
 
+    /* Lazy RAM: the last exit that found its piece committed already. */
+    uint64_t lazy_ram_gpa;
+    uint64_t lazy_ram_rip;
+    uint64_t lazy_ram_since;
+    unsigned lazy_ram_repeats;
+
     /* Must be the last field as it may have a tail */
     WHV_RUN_VP_EXIT_CONTEXT exit_ctx;
 };
@@ -1782,19 +1788,92 @@ static void whpx_exit_stats_account(const WHV_RUN_VP_EXIT_CONTEXT *ctx)
  * (measured on Windows 11 26200; not documented); after VirtualAlloc(
  * MEM_COMMIT) the instruction runs when the processor is resumed, without
  * mapping anything again.
+ *
+ * Several vCPUs can exit on the same piece at once, and the host side can
+ * commit it between an exit and its handling. Whoever comes second finds
+ * the piece committed and only has to run its instruction again; emulating
+ * it as MMIO would fail for anything the instruction emulator does not know
+ * (SSE stores, locked instructions) and would not be atomic. RAM is always
+ * mapped writable here, so there is no other known reason for such an exit;
+ * should one keep repeating at the same address and instruction, the piece
+ * is committed again regardless of the bitmap, and after
+ * WHPX_LAZY_RAM_GIVE_UP rounds the exit is handed to the MMIO path as it
+ * was before lazy RAM existed.
+ *
+ * An event that was being delivered when the access faulted (the push of an
+ * interrupt frame onto a page that is not committed) stays pending in the
+ * hypervisor and is delivered when the processor runs again:
+ * whpx_vcpu_pre_run() does not overwrite a pending interruption.
  */
+#define WHPX_LAZY_RAM_FORCE_AFTER   4
+#define WHPX_LAZY_RAM_GIVE_UP       16
+
+enum {
+    WHPX_LAZY_RAM_NOT_OURS,     /* handle the exit as MMIO, as before */
+    WHPX_LAZY_RAM_RETRY,        /* run the same instruction again */
+    WHPX_LAZY_RAM_BACK_OFF,     /* no host memory: via the event loop */
+};
+
 static int whpx_lazy_ram_mode;
 
-static bool whpx_lazy_ram_fault(const WHV_MEMORY_ACCESS_CONTEXT *ctx)
+static int whpx_lazy_ram_fault(struct whpx_vcpu *vcpu)
 {
+    const WHV_MEMORY_ACCESS_CONTEXT *ctx = &vcpu->exit_ctx.MemoryAccess;
+    uint64_t rip = vcpu->exit_ctx.VpContext.Rip;
     bool found = false;
+    bool repeat;
     void *hva;
 
     if (!whpx_lazy_ram_mode || ctx->AccessInfo.GpaUnmapped) {
-        return false;
+        return WHPX_LAZY_RAM_NOT_OURS;
     }
     hva = whpx_gpa2hva(ctx->Gpa, &found);
-    return found && qemu_win32_lazy_ram_fault(hva);
+    if (!found) {
+        return WHPX_LAZY_RAM_NOT_OURS;
+    }
+    /* A streak is a burst; the same race a second later starts a new one. */
+    repeat = vcpu->lazy_ram_repeats && vcpu->lazy_ram_gpa == ctx->Gpa &&
+             vcpu->lazy_ram_rip == rip &&
+             GetTickCount64() - vcpu->lazy_ram_since < 1000;
+    switch (qemu_win32_lazy_ram_fault(hva, repeat && vcpu->lazy_ram_repeats >=
+                                           WHPX_LAZY_RAM_FORCE_AFTER)) {
+    case LAZY_RAM_FAULT_NOT_OURS:
+        return WHPX_LAZY_RAM_NOT_OURS;
+    case LAZY_RAM_FAULT_NO_MEMORY:
+        return WHPX_LAZY_RAM_BACK_OFF;
+    case LAZY_RAM_FAULT_COMMITTED:
+        if (!repeat) {
+            /* The ordinary case: the piece was not committed. */
+            vcpu->lazy_ram_repeats = 0;
+            return WHPX_LAZY_RAM_RETRY;
+        }
+        /* Committed by force for an exit that keeps coming: count on. */
+        break;
+    case LAZY_RAM_FAULT_ALREADY:
+        if (!repeat) {
+            vcpu->lazy_ram_gpa = ctx->Gpa;
+            vcpu->lazy_ram_rip = rip;
+            vcpu->lazy_ram_since = GetTickCount64();
+            vcpu->lazy_ram_repeats = 1;
+            return WHPX_LAZY_RAM_RETRY;
+        }
+        break;
+    }
+    if (++vcpu->lazy_ram_repeats > WHPX_LAZY_RAM_GIVE_UP) {
+        static int reported;
+
+        vcpu->lazy_ram_repeats = 0;
+        if (atomic_fetch_inc(&reported) < 10) {
+            warn_report("MAS: lazy RAM: access to committed RAM keeps "
+                        "exiting (gpa 0x%llx, rip 0x%llx, access type %u): "
+                        "handing it to the MMIO path",
+                        (unsigned long long)ctx->Gpa,
+                        (unsigned long long)rip,
+                        (unsigned)ctx->AccessInfo.AccessType);
+        }
+        return WHPX_LAZY_RAM_NOT_OURS;
+    }
+    return WHPX_LAZY_RAM_RETRY;
 }
 
 static int whpx_vcpu_run(CPUState *cpu)
@@ -1842,14 +1921,26 @@ static int whpx_vcpu_run(CPUState *cpu)
         whpx_exit_stats_account(&vcpu->exit_ctx);
 
         switch (vcpu->exit_ctx.ExitReason) {
-        case WHvRunVpExitReasonMemoryAccess:
-            if (whpx_lazy_ram_fault(&vcpu->exit_ctx.MemoryAccess)) {
-                /* Committed now: run the same instruction again. */
+        case WHvRunVpExitReasonMemoryAccess: {
+            int lazy = whpx_lazy_ram_fault(vcpu);
+
+            if (lazy == WHPX_LAZY_RAM_RETRY) {
+                /* Committed: run the same instruction again. */
                 ret = 0;
-                break;
+            } else if (lazy == WHPX_LAZY_RAM_BACK_OFF) {
+                /*
+                 * The host has no memory to commit right now. Like a kick:
+                 * leave, let the thread serve its queued work (so it is not
+                 * taken for hung and can still be paused or stopped), and
+                 * come back to the same instruction.
+                 */
+                cpu->exception_index = EXCP_INTERRUPT;
+                ret = 1;
+            } else {
+                ret = whpx_handle_mmio(cpu, &vcpu->exit_ctx.MemoryAccess);
             }
-            ret = whpx_handle_mmio(cpu, &vcpu->exit_ctx.MemoryAccess);
             break;
+        }
 
         case WHvRunVpExitReasonX64IoPortAccess:
             ret = whpx_handle_portio(cpu, &vcpu->exit_ctx.IoPortAccess);
