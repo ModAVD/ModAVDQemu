@@ -56,6 +56,9 @@ static struct {
     /* refused commits: one wait runs from the first refusal to "is back" */
     uint64_t refusals, waits, waited_ms, spare_used;
     uint64_t wait_start, wait_last_refusal, wait_last_log, wait_refusals;
+    uint64_t stats_tick;
+    /* rehearsal of a refused commit, see lazy_ram_test_refuses_locked() */
+    uint64_t test_limit, test_ms, test_since;
 } lazy_ram;
 
 void qemu_win32_lazy_ram_set_mode(int mode)
@@ -86,6 +89,33 @@ static void lazy_ram_spare_arm_locked(void)
         lazy_ram.spare = VirtualAlloc(NULL, LAZY_RAM_SPARE,
                                       MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS);
     }
+}
+
+/*
+ * Lock held. A rehearsal of the refused commit for a device, without starving
+ * the rest of the process the way a real commit limit (a job object) would:
+ * ANDROID_EMU_LAZY_RAM_TEST_REFUSE=<MiB>,<seconds> refuses to commit beyond
+ * <MiB> of lazy RAM for <seconds>, counted from the first refusal, and never
+ * again after that. Everything else (back off, wait, notifier, log lines,
+ * relief by a decommit) is the real code.
+ */
+static bool lazy_ram_test_refuses_locked(size_t len)
+{
+    uint64_t now;
+
+    if (lazy_ram.committed_bytes + len <= lazy_ram.test_limit) {
+        return false;
+    }
+    now = GetTickCount64();
+    if (!lazy_ram.test_since) {
+        lazy_ram.test_since = now;
+    }
+    if (now - lazy_ram.test_since < lazy_ram.test_ms) {
+        return true;
+    }
+    lazy_ram.test_limit = 0;
+    info_report("MAS: lazy RAM: TEST: the simulated commit limit is lifted");
+    return false;
 }
 
 /* Lock held. A commit was refused for piece @i. */
@@ -151,6 +181,14 @@ static bool lazy_ram_try_commit_locked(size_t i, uint64_t *counter,
     uint8_t *start = lazy_ram.base + i * LAZY_RAM_PIECE;
     size_t len = lazy_ram_piece_len(i);
 
+    uint64_t now;
+
+    if (unlikely(lazy_ram.test_limit) && !test_bit(i, lazy_ram.committed) &&
+        lazy_ram_test_refuses_locked(len)) {
+        lazy_ram_refused_locked(i, ERROR_COMMITMENT_LIMIT,
+                                "TEST (simulated limit)");
+        return false;
+    }
     if (!VirtualAlloc(start, len, MEM_COMMIT, PAGE_READWRITE)) {
         lazy_ram_refused_locked(i, GetLastError(), who);
         return false;
@@ -163,7 +201,14 @@ static bool lazy_ram_try_commit_locked(size_t i, uint64_t *counter,
     if (unlikely(lazy_ram.wait_start)) {
         lazy_ram_wait_over_locked();
     }
-    if (lazy_ram.committed_bytes >= lazy_ram.logged_bytes + (512u << 20)) {
+    /*
+     * Every 512 MiB of growth, and once a minute while pieces are being
+     * committed (in mode 2 the total goes down as well).
+     */
+    now = GetTickCount64();
+    if (lazy_ram.committed_bytes >= lazy_ram.logged_bytes + (512u << 20) ||
+        now - lazy_ram.stats_tick >= 60000) {
+        lazy_ram.stats_tick = now;
         lazy_ram.logged_bytes = lazy_ram.committed_bytes;
         lazy_ram_spare_arm_locked();
         info_report("MAS: lazy RAM: %" PRIu64 " of %zu MiB committed "
@@ -236,7 +281,7 @@ static void lazy_ram_commit_for_host(size_t i, uint64_t *counter,
         EnterCriticalSection(&lazy_ram.lock);
         ok = (trust_bit && test_bit(i, lazy_ram.committed)) ||
              lazy_ram_try_commit_locked(i, counter, who);
-        if (!ok && lazy_ram.spare) {
+        if (!ok && lazy_ram.spare && !lazy_ram.test_limit) {
             /* Hand the reserve's commit charge back and take it at once. */
             VirtualFree(lazy_ram.spare, 0, MEM_RELEASE);
             lazy_ram.spare = NULL;
@@ -427,10 +472,24 @@ static void *lazy_ram_alloc(size_t size)
     lazy_ram.committed = bitmap_new(DIV_ROUND_UP(size, LAZY_RAM_PIECE));
     lazy_ram.size = size;
     lazy_ram.base = ptr;
+    lazy_ram.stats_tick = GetTickCount64();
     EnterCriticalSection(&lazy_ram.lock);
     lazy_ram_try_commit_locked(0, &unused, "first piece");
     lazy_ram_spare_arm_locked();
     LeaveCriticalSection(&lazy_ram.lock);
+    {
+        const char *test = getenv("ANDROID_EMU_LAZY_RAM_TEST_REFUSE");
+        unsigned mib = 0, sec = 0;
+
+        if (test && sscanf(test, "%u,%u", &mib, &sec) == 2 && mib >= 64 &&
+            sec > 0) {
+            lazy_ram.test_limit = (uint64_t)mib << 20;
+            lazy_ram.test_ms = (uint64_t)sec * 1000;
+            info_report("MAS: lazy RAM: TEST: commits beyond %u MiB will be "
+                        "refused for %u s (ANDROID_EMU_LAZY_RAM_TEST_REFUSE)",
+                        mib, sec);
+        }
+    }
     AddVectoredExceptionHandler(1, lazy_ram_exception);
     info_report("MAS: lazy RAM: reserved %zu MiB at %p, mode %d (commit on "
                 "first touch%s), emergency reserve %s", size >> 20, ptr,
