@@ -51,7 +51,9 @@ VideoFrameSharer::VideoFrameSharer(uint32_t fbWidth,
       mPixelBufferSize(getPixelBytes(mVideo)),
       mMemory(handle, sizeof(mVideo) + getPixelBytes(mVideo)),
       mCopier([this] { copyFrame(); },
-              LatestFrameCopier::modeFromEnv(getenv("ANDROID_EMU_SHM_SYNC_COPY"))) {}
+              LatestFrameCopier::modeFromEnv(getenv("ANDROID_EMU_SHM_SYNC_COPY")),
+              // One line a minute while frames are copied.
+              [](const std::string& line) { LOG(INFO) << line.c_str(); }) {}
 
 VideoFrameSharer::~VideoFrameSharer() {
     stop();
