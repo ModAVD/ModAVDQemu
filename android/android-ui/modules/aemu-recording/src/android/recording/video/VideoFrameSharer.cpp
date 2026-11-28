@@ -14,6 +14,7 @@
 
 #include "android/recording/video/VideoFrameSharer.h"
 
+#include <stdlib.h>                            // for getenv
 #include <string.h>                            // for memcpy, size_t
 #include <sys/types.h>                         // for mode_t
 #include <functional>                          // for _1, _2, _3
@@ -48,7 +49,9 @@ VideoFrameSharer::VideoFrameSharer(uint32_t fbWidth,
     : mVideo({fbWidth, fbHeight, 60}),
       mHandle(handle),
       mPixelBufferSize(getPixelBytes(mVideo)),
-      mMemory(handle, sizeof(mVideo) + getPixelBytes(mVideo)) {}
+      mMemory(handle, sizeof(mVideo) + getPixelBytes(mVideo)),
+      mCopier([this] { copyFrame(); },
+              LatestFrameCopier::modeFromEnv(getenv("ANDROID_EMU_SHM_SYNC_COPY"))) {}
 
 VideoFrameSharer::~VideoFrameSharer() {
     stop();
@@ -86,6 +89,14 @@ void VideoFrameSharer::frameCallbackForwarder(void* opaque) {
 }
 
 void VideoFrameSharer::start() {
+    if (!mStarted) {
+        LOG(INFO) << "shm-copy: "
+                  << (mCopier.mode() == LatestFrameCopier::Mode::Sync
+                              ? "synchronous (ANDROID_EMU_SHM_SYNC_COPY=1)"
+                              : "copy thread");
+    }
+    // The copier must run before the first frame can arrive.
+    mCopier.start();
     gpu_register_shared_memory_callback(&VideoFrameSharer::frameCallbackForwarder, this);
     mStarted = true;
 }
@@ -99,10 +110,25 @@ void VideoFrameSharer::stop() {
         return;
     }
     mStarted = false;
+    // Join the copy thread first: once it is gone no copy can call into the
+    // renderer, and frames that still come in before the callback is removed
+    // are dropped.
+    mCopier.stop();
     gpu_unregister_shared_memory_callback(this);
 }
 
+void VideoFrameSharer::quiesce() {
+    mCopier.stop();
+}
+
+// Runs on the renderer's post path (a render thread, or the main loop for the
+// 41 ms flush of the last frame). Only wakes the copier, unless the
+// synchronous copy is selected.
 void VideoFrameSharer::frameAvailable() {
+    mCopier.notify();
+}
+
+void VideoFrameSharer::copyFrame() {
     VideoInfo* info = (VideoInfo*)mMemory.get();
     uint8_t* bPixels = (uint8_t*)mMemory.get() + sizeof(mVideo);
     // TODO: enable displayId > 0

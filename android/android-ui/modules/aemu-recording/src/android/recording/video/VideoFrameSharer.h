@@ -20,6 +20,7 @@
 #include <memory>                              // for unique_ptr
 #include <string>                              // for string, basic_string
 #include "aemu/base/memory/SharedMemory.h"  // for SharedMemory
+#include "android/recording/video/LatestFrameCopier.h"
 #include "host-common/opengles.h"                  // for ReadPixelsFunc
 
 namespace android {
@@ -66,10 +67,15 @@ public:
     bool initialize();
     void start();
     void stop();
+    // Stops the copy thread and drops later frames, but leaves the frame
+    // callback registered. For emulator exit, before the renderer that the
+    // copy reads from is torn down.
+    void quiesce();
 
 private:
     static void frameCallbackForwarder(void* opaque);
     void frameAvailable();
+    void copyFrame();
     static size_t getPixelBytes(VideoInfo info);
 
     VideoInfo mVideo = {0};
@@ -80,6 +86,10 @@ private:
     size_t mPixelBufferSize;
     // start() registered the frame callback; stop() only undoes a real start.
     bool mStarted = false;
+    // Copies the newest frame on its own thread (ModAVD/ModAVD#254), or on
+    // the renderer's thread with ANDROID_EMU_SHM_SYNC_COPY=1. Declared last:
+    // it calls copyFrame(), which uses the members above.
+    LatestFrameCopier mCopier;
 
     static std::atomic<uint64_t> sFrameCounter;
 };

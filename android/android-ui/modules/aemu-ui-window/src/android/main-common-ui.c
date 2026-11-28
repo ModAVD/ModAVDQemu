@@ -496,6 +496,14 @@ RendererConfig getLastRendererConfig(void) {
     return lastRendererConfig;
 }
 
+// Declared in android/recording/screen-recorder.h (aemu-recording). That
+// header is not included here because android/emulator-window.h already pulls
+// in host-common/screen-recorder.h, which declares the same recorder API on
+// top of its own agent headers.
+extern void quiesce_shared_memory_module(void);
+
 void stopRenderer(void) {
+    // The shared memory copy thread calls into the renderer; stop it first.
+    quiesce_shared_memory_module();
     android_stopOpenglesRenderer(true);
 }

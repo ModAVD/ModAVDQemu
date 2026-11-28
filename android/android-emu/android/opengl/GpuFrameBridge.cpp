@@ -107,6 +107,22 @@ public:
                 mDelayCallback = FrameDelay::Firing;
                 delay.unlock();
                 mFlushPixelPipeline(mDisplayId);
+                delay.lock();
+                // A flush that delivered the last frame went through
+                // postFrame(), which moved Firing to NotScheduled. Still
+                // Firing means the readback worker skipped it, because a
+                // copy was in progress (the shared memory copy now runs on
+                // its own thread and can overlap the flush, ModAVD/ModAVD#254).
+                // Try again a little later so the last frame still arrives.
+                if (mDelayCallback == FrameDelay::Firing) {
+                    if (mFlushRetries < kMaxFlushRetries) {
+                        ++mFlushRetries;
+                        mTimer->startRelative(kFrameDelayMs);
+                        mDelayCallback = FrameDelay::Scheduled;
+                    } else {
+                        mDelayCallback = FrameDelay::NotScheduled;
+                    }
+                }
                 break;
             default:
                 assert(false);
@@ -194,6 +210,7 @@ public:
         if (mReceiver) {
             mReceiver(mReceiverOpaque);
             AutoLock delay(mDelayLock);
+            mFlushRetries = 0;
             switch (mDelayCallback) {
                 case FrameDelay::NotScheduled:
                     mTimer->startRelative(kFrameDelayMs);
@@ -234,6 +251,9 @@ private:
     std::unique_ptr<android::base::Looper::Timer> mTimer;
     Lock mDelayLock;
     FrameDelay mDelayCallback{FrameDelay::NotScheduled};
+    // Skipped flushes retried since the last frame (about 0.5 s in all).
+    static constexpr int kMaxFlushRetries = 12;
+    int mFlushRetries = 0;
 };
 }  // namespace
 // static
