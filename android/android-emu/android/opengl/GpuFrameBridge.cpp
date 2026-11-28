@@ -152,9 +152,12 @@ public:
     virtual void* getRecordFrame() override {
         if (mRecFrameUpdated.exchange(false)) {
             AutoLock lock(mRecLock);
-            memcpy(mRecFrame->pixels, mRecTmpFrame->pixels,
-                   mRecFrame->width * mRecFrame->height * 4);
-            mRecFrame->isValid = true;
+            if (mRecTmpFrame) {
+                ensureRecFrameLocked(mRecTmpFrame->width, mRecTmpFrame->height);
+                memcpy(mRecFrame->pixels, mRecTmpFrame->pixels,
+                       mRecFrame->width * mRecFrame->height * 4);
+                mRecFrame->isValid = true;
+            }
         }
         return mRecFrame && mRecFrame->isValid ? mRecFrame->pixels : nullptr;
     }
@@ -162,6 +165,7 @@ public:
     virtual void* getRecordFrameAsync() override {
         if (mRecFrameUpdated.exchange(false)) {
             AutoLock lock(mRecLock);
+            ensureRecFrameLocked(mRecWidth, mRecHeight);
             mReadPixelsFunc(mRecFrame->pixels,
                             mRecFrame->width * mRecFrame->height * 4,
                             mDisplayId);
@@ -193,16 +197,29 @@ public:
         mReceiverOpaque = opaque;
     }
 
+    // The frame buffers are only allocated when something uses them:
+    // mRecTmpFrame for the synchronous readback (copy), mRecFrame when a
+    // recorder asks for a frame. The shared memory path uses neither; it
+    // reads pixels straight into the shared memory (ModAVD/ModAVD#254).
+    void ensureRecFrameLocked(int width, int height) {
+        if (!mRecFrame) {
+            mRecFrame = new Frame(width, height, nullptr);
+        }
+    }
+
     void postFrame(int width, int height, const void* pixels, bool copy) {
         {
             AutoLock lock(mRecLock);
             if (!mRecFrame) {
-                mRecFrame = new Frame(width, height, pixels);
-            }
-            if (!mRecTmpFrame) {
-                mRecTmpFrame = new Frame(width, height, pixels);
+                // mRecFrame gets the size of the latest frame when it is
+                // allocated, and keeps it until invalidateRecordingBuffers().
+                mRecWidth = width;
+                mRecHeight = height;
             }
             if (copy) {
+                if (!mRecTmpFrame) {
+                    mRecTmpFrame = new Frame(width, height, pixels);
+                }
                 memcpy(mRecTmpFrame->pixels, pixels, width * height * 4);
             }
         }
@@ -243,6 +260,8 @@ private:
     Lock mRecLock;
     Frame* mRecFrame;
     Frame* mRecTmpFrame;
+    int mRecWidth = 0;   // Size for mRecFrame when it is allocated.
+    int mRecHeight = 0;
     std::atomic_bool mRecFrameUpdated;
     ReadPixelsFunc mReadPixelsFunc = 0;
     uint32_t mDisplayId = 0;
