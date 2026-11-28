@@ -89,7 +89,44 @@ static GlobalState* globalState() {
 static std::atomic<bool> sMainLoopShouldExit(false);
 
 #ifdef _WIN32
-static HANDLE sWakeEvent;
+// Wakes the main thread once sMainLoopShouldExit is set. It must stay
+// unnamed: under the old name "winsys-qt::sWakeEvent" every headless
+// emulator in the logon session opened the same manual-reset event, the
+// first one to quit left it signaled for good, and the main thread of every
+// other one (and of every one started later) spun on it at a full core.
+// Created on first use by either thread, so quit_request() can never run
+// before it exists.
+static HANDLE wakeEvent() {
+    static const HANDLE sEvent = [] {
+        HANDLE event = CreateEvent(NULL,    // Default security attributes
+                                   TRUE,    // Manual reset
+                                   FALSE,   // Initially nonsignaled
+                                   NULL);   // Unnamed: this process only
+        if (!event) {
+            derror("winsys: CreateEvent() failed: %lu\n", GetLastError());
+        }
+        return event;
+    }();
+    return sEvent;
+}
+
+// Returns once sMainLoopShouldExit is set. Looks at the flag before every
+// wait, and never spins: without a usable event it polls the flag instead.
+static void waitForMainLoopExit() {
+    const HANDLE event = wakeEvent();
+    bool waitFailed = false;
+    while (!sMainLoopShouldExit) {
+        if (event && !waitFailed) {
+            if (WaitForSingleObject(event, INFINITE) == WAIT_OBJECT_0) {
+                continue;
+            }
+            derror("winsys: WaitForSingleObject() failed: %lu\n",
+                   GetLastError());
+            waitFailed = true;
+        }
+        Sleep(100);
+    }
+}
 #endif
 
 static void enableSigChild() {
@@ -132,17 +169,7 @@ extern void skin_winsys_enter_main_loop(bool no_window) {
     android::startHeadlessSessionEndWatch(
             [] { return android::emulation::AdbInterface::getGlobal(); });
 
-    sWakeEvent = CreateEvent(NULL,   // Default security attributes
-                             TRUE,   // Manual reset
-                             FALSE,  // Initially nonsignaled
-                             TEXT("winsys-qt::sWakeEvent"));  // Object name
-
-    while (1) {
-        WaitForSingleObject(sWakeEvent, INFINITE);
-        if (sMainLoopShouldExit)
-            break;
-        // Loop and wait again
-    }
+    waitForMainLoopExit();
 #else
     while (1) {
         sigset_t mask;
@@ -302,7 +329,9 @@ extern void skin_winsys_quit_request() {
     }
 
 #ifdef _WIN32
-    if (!SetEvent(sWakeEvent)) {
+    // Without an event the main thread polls the flag set above.
+    const HANDLE event = wakeEvent();
+    if (event && !SetEvent(event)) {
         derror("%s %s: SetEvent() failed!\n", __FILE__, __FUNCTION__);
     }
 #else
