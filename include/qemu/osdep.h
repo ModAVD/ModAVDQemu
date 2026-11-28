@@ -324,6 +324,14 @@ void qemu_win32_lazy_ram_ensure(void *addr, size_t len);
  */
 void qemu_win32_lazy_ram_set_wait_notifier(void (*notifier)(int waiting));
 /*
+ * The conservative way out for a user of guest RAM that cannot be made to go
+ * through qemu_win32_lazy_ram_ensure() (snapshot save and load work on whole
+ * RAM blocks and let the kernel read and write them): commit all of the lazy
+ * RAM now and stop decommitting, so it behaves like RAM committed at start
+ * from here on. Logged once with @why. A no-op when lazy RAM is off.
+ */
+void qemu_win32_lazy_ram_commit_all(const char *why);
+/*
  * The guest reported a page-aligned range as free. Mode 2 decommits it;
  * mode 1 discards the physical pages of the pieces that are committed and
  * leaves the reserved ones alone. 0 on success, -ENOTSUP when the range is
