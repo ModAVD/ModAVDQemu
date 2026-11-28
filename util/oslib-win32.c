@@ -90,6 +90,7 @@ static struct {
     size_t size;
     unsigned long *committed;
     CRITICAL_SECTION lock;
+    DWORD no_ensure_thread;     /* see qemu_win32_lazy_ram_ensure_suspend() */
     /* statistics, under the lock */
     uint64_t committed_bytes, logged_bytes, decommitted_bytes;
     uint64_t by_guest, by_host, by_exception, waits;
@@ -176,6 +177,10 @@ void qemu_win32_lazy_ram_ensure(void *addr, size_t len)
     if (!len || !lazy_ram_has(addr)) {
         return;
     }
+    if (unlikely(lazy_ram.no_ensure_thread) &&
+        lazy_ram.no_ensure_thread == GetCurrentThreadId()) {
+        return;
+    }
     first = ((uint8_t *)addr - lazy_ram.base) / LAZY_RAM_PIECE;
     last = (MIN((size_t)((uint8_t *)addr - lazy_ram.base) + len,
                 lazy_ram.size) - 1) / LAZY_RAM_PIECE;
@@ -191,26 +196,59 @@ void qemu_win32_lazy_ram_ensure(void *addr, size_t len)
     }
 }
 
-int qemu_win32_lazy_ram_decommit(void *addr, size_t len)
+void qemu_win32_lazy_ram_ensure_suspend(void)
+{
+    lazy_ram.no_ensure_thread = GetCurrentThreadId();
+}
+
+void qemu_win32_lazy_ram_ensure_resume(void)
+{
+    lazy_ram.no_ensure_thread = 0;
+}
+
+int qemu_win32_lazy_ram_discard(void *addr, size_t len)
 {
     size_t first, last, i;
     int ret = 0;
 
-    if (lazy_ram.mode < 2 || !len || !lazy_ram_has(addr) ||
+    if (!len || !lazy_ram_has(addr) ||
         !lazy_ram_has((uint8_t *)addr + len - 1)) {
         return -ENOTSUP;
     }
     first = ((uint8_t *)addr - lazy_ram.base) / LAZY_RAM_PIECE;
     last = ((uint8_t *)addr + len - 1 - lazy_ram.base) / LAZY_RAM_PIECE;
     if (first == 0) {
-        return -ENOTSUP;    /* the first piece stays committed, see below */
+        return 0;       /* the first piece stays committed, see below */
+    }
+    if (lazy_ram.mode < 2) {
+        /*
+         * Pieces are only ever committed whole in this mode, so a clear bit
+         * means reserved: nothing to give back, and DiscardVirtualMemory
+         * would refuse the range.
+         */
+        for (i = first; i <= last; i++) {
+            uint8_t *from = MAX((uint8_t *)addr,
+                                lazy_ram.base + i * LAZY_RAM_PIECE);
+            uint8_t *to = MIN((uint8_t *)addr + len,
+                              lazy_ram.base + (i + 1) * LAZY_RAM_PIECE);
+
+            if (test_bit(i, lazy_ram.committed) &&
+                qemu_win32_discard_memory(from, to - from)) {
+                ret = -EINVAL;
+            }
+        }
+        return ret;
     }
     EnterCriticalSection(&lazy_ram.lock);
     for (i = first; i <= last; i++) {
         if (test_bit(i, lazy_ram.committed)) {
+            size_t piece = MIN(LAZY_RAM_PIECE,
+                               lazy_ram.size - i * LAZY_RAM_PIECE);
+
+            /* Counted by the piece: exact when blocks are 2 MiB or more. */
             clear_bit(i, lazy_ram.committed);
-            lazy_ram.committed_bytes -=
-                MIN(LAZY_RAM_PIECE, lazy_ram.size - i * LAZY_RAM_PIECE);
+            lazy_ram.committed_bytes -= piece;
+            lazy_ram.decommitted_bytes += piece;
         }
     }
     /*
@@ -218,10 +256,9 @@ int qemu_win32_lazy_ram_decommit(void *addr, size_t len)
      * nothing touches these pages now. A piece that is only partly inside
      * the range keeps its other pages; its bit is clear, so the next toucher
      * commits the whole piece again (which leaves committed pages alone).
+     * Decommitting pages that were never committed is not an error.
      */
-    if (VirtualFree(addr, len, MEM_DECOMMIT)) {
-        lazy_ram.decommitted_bytes += len;
-    } else {
+    if (!VirtualFree(addr, len, MEM_DECOMMIT)) {
         ret = -EINVAL;
     }
     LeaveCriticalSection(&lazy_ram.lock);

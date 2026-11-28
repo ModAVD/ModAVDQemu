@@ -4337,7 +4337,7 @@ int ram_block_discard_range(RAMBlock *rb, uint64_t start, size_t length)
          * well; the guest's next touch of the range exits and commits it
          * again, zero-filled.
          */
-        ret = qemu_win32_lazy_ram_decommit(host_startaddr, length);
+        ret = qemu_win32_lazy_ram_discard(host_startaddr, length);
         if (ret == -ENOTSUP) {
             ret = qemu_win32_discard_memory(host_startaddr, length);
         }
