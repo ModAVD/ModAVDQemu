@@ -506,6 +506,17 @@ bool stop_shared_memory_module() {
 }
 
 extern "C" {
+// Called from stopRenderer() on exit (declared in
+// android/recording/screen-recorder.h): the copy thread must be gone before
+// the renderer it reads frames from is destroyed.
+void quiesce_shared_memory_module(void) {
+    auto& globals = *sGlobals;
+    if (globals.webrtc_module) {
+        globals.webrtc_module->quiesce();
+    }
+}
+
+
 const char* start_webrtc(int fps) {
     return start_shared_memory_module(fps);
 }

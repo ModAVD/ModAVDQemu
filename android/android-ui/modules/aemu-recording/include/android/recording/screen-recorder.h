@@ -51,4 +51,7 @@ extern RecorderStates screen_recorder_state_get(void);
 extern const char* start_shared_memory_module(int desiredFps);
 // Stops the webrtc module
 extern bool stop_shared_memory_module();
+// Stops the thread that copies frames into the shared memory and drops the
+// frames that still arrive. Call on exit, before the renderer is destroyed.
+extern void quiesce_shared_memory_module(void);
 ANDROID_END_HEADER
