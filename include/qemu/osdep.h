@@ -300,10 +300,20 @@ bool qemu_win32_lazy_ram_fault(void *hva);
  */
 void qemu_win32_lazy_ram_ensure(void *addr, size_t len);
 /*
- * Decommit a page-aligned range of lazy RAM. 0 on success, -ENOTSUP when
- * the range is not lazy RAM or the mode does not decommit.
+ * The guest reported a page-aligned range as free. Mode 2 decommits it;
+ * mode 1 discards the physical pages of the pieces that are committed and
+ * leaves the reserved ones alone. 0 on success, -ENOTSUP when the range is
+ * not lazy RAM (the caller discards it as before).
  */
-int qemu_win32_lazy_ram_decommit(void *addr, size_t len);
+int qemu_win32_lazy_ram_discard(void *addr, size_t len);
+/*
+ * Between these two calls qemu_win32_lazy_ram_ensure() does nothing on the
+ * calling thread: the free page report queue maps the reported blocks only
+ * to learn their addresses, and the guest reports every free block once
+ * after boot, most of them never touched.
+ */
+void qemu_win32_lazy_ram_ensure_suspend(void);
+void qemu_win32_lazy_ram_ensure_resume(void);
 #endif
 
 extern bool insufficientMemMessage;

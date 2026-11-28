@@ -223,6 +223,10 @@ static void virtio_balloon_handle_report(VirtIODevice *vdev, VirtQueue *vq)
     VirtIOBalloon *dev = VIRTIO_BALLOON(vdev);
     VirtQueueElement *elem;
 
+#ifdef _WIN32
+    /* Mapping a reported block must not commit lazily committed RAM. */
+    qemu_win32_lazy_ram_ensure_suspend();
+#endif
     while ((elem = virtqueue_pop(vq, sizeof(VirtQueueElement)))) {
         unsigned int i;
 
@@ -291,6 +295,9 @@ skip_element:
         virtio_notify(vdev, vq);
         g_free(elem);
     }
+#ifdef _WIN32
+    qemu_win32_lazy_ram_ensure_resume();
+#endif
 }
 
 static void virtio_balloon_handle_output(VirtIODevice *vdev, VirtQueue *vq)
