@@ -274,6 +274,36 @@ void qemu_anon_ram_free(void *ptr, size_t size);
  * each page reads either its old contents or zero. Returns 0 or -errno.
  */
 int qemu_win32_discard_memory(void *addr, size_t length);
+
+/*
+ * Lazily committed guest RAM (prototype, ModAVD/ModAVD#254). With a mode
+ * other than 0 the next large qemu_anon_ram_alloc() only reserves address
+ * space; 2 MiB pieces are committed when the guest (WHPX memory access exit)
+ * or the host first touches them.
+ *   0: off, guest RAM is committed at start (the default)
+ *   1: commit on first touch
+ *   2: also give the commit charge back when free pages are reported
+ * Set by the accelerator before the machine's RAM is allocated: only WHPX
+ * knows how to turn a guest access into a commit.
+ */
+void qemu_win32_lazy_ram_set_mode(int mode);
+/*
+ * A guest access faulted on @hva. Returns true when @hva is lazy RAM whose
+ * piece was not known to be committed; it is committed on return and the
+ * access can be retried. False: not ours, treat the exit as before.
+ */
+bool qemu_win32_lazy_ram_fault(void *hva);
+/*
+ * Make [addr, addr + len) safe for the host to use, for the kernel too
+ * (ReadFile into reserved-only memory fails with ERROR_NOACCESS). A no-op
+ * outside lazy RAM. Waits while the host cannot commit.
+ */
+void qemu_win32_lazy_ram_ensure(void *addr, size_t len);
+/*
+ * Decommit a page-aligned range of lazy RAM. 0 on success, -ENOTSUP when
+ * the range is not lazy RAM or the mode does not decommit.
+ */
+int qemu_win32_lazy_ram_decommit(void *addr, size_t len);
 #endif
 
 extern bool insufficientMemMessage;

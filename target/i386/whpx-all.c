@@ -1774,6 +1774,29 @@ static void whpx_exit_stats_account(const WHV_RUN_VP_EXIT_CONTEXT *ctx)
     }
 }
 
+/*
+ * MAS: lazily committed guest RAM (ANDROID_EMU_LAZY_RAM, qemu/osdep.h).
+ * The whole RAM block is mapped into the partition while most of it is only
+ * reserved in our address space. A guest access to a page that is not
+ * committed exits with WHvRunVpExitReasonMemoryAccess and GpaUnmapped = 0
+ * (measured on Windows 11 26200; not documented); after VirtualAlloc(
+ * MEM_COMMIT) the instruction runs when the processor is resumed, without
+ * mapping anything again.
+ */
+static int whpx_lazy_ram_mode;
+
+static bool whpx_lazy_ram_fault(const WHV_MEMORY_ACCESS_CONTEXT *ctx)
+{
+    bool found = false;
+    void *hva;
+
+    if (!whpx_lazy_ram_mode || ctx->AccessInfo.GpaUnmapped) {
+        return false;
+    }
+    hva = whpx_gpa2hva(ctx->Gpa, &found);
+    return found && qemu_win32_lazy_ram_fault(hva);
+}
+
 static int whpx_vcpu_run(CPUState *cpu)
 {
     HRESULT hr;
@@ -1820,6 +1843,11 @@ static int whpx_vcpu_run(CPUState *cpu)
 
         switch (vcpu->exit_ctx.ExitReason) {
         case WHvRunVpExitReasonMemoryAccess:
+            if (whpx_lazy_ram_fault(&vcpu->exit_ctx.MemoryAccess)) {
+                /* Committed now: run the same instruction again. */
+                ret = 0;
+                break;
+            }
             ret = whpx_handle_mmio(cpu, &vcpu->exit_ctx.MemoryAccess);
             break;
 
@@ -2824,6 +2852,15 @@ static int whpx_accel_init(MachineState *ms)
     }
 
     whpx_memory_init();
+
+    {
+        /* Before the board allocates RAM. 1: commit on touch, 2: + decommit. */
+        const char *lazy = getenv("ANDROID_EMU_LAZY_RAM");
+        if (lazy && (lazy[0] == '1' || lazy[0] == '2') && !lazy[1]) {
+            whpx_lazy_ram_mode = lazy[0] - '0';
+            qemu_win32_lazy_ram_set_mode(whpx_lazy_ram_mode);
+        }
+    }
 
     qemu_add_vm_change_state_handler(whpx_vm_state_change, NULL);
 

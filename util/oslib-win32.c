@@ -39,6 +39,7 @@
 #include "qemu/sockets.h"
 #include "qemu/cutils.h"
 #include "qemu/error-report.h"
+#include "qemu/bitmap.h"
 
 /* this must come after including "trace.h" */
 #include <shlobj.h>
@@ -72,9 +73,229 @@ void *qemu_memalign(size_t alignment, size_t size)
 
 bool insufficientMemMessage = false;
 
+/*
+ * Lazily committed guest RAM, see qemu/osdep.h. One range (the machine's
+ * RAM) is reserved without commit charge; 2 MiB pieces are committed on
+ * first touch. lazy_ram.committed has one bit per piece: set means the whole
+ * piece is known to be committed. Committing is idempotent and keeps the
+ * contents, so a clear bit is always safe; a set bit is only cleared by a
+ * decommit, under the lock, before the pages go away.
+ */
+#define LAZY_RAM_PIECE      ((size_t)2 << 20)
+#define LAZY_RAM_MIN_SIZE   ((size_t)512 << 20)
+
+static struct {
+    int mode;
+    uint8_t *base;
+    size_t size;
+    unsigned long *committed;
+    CRITICAL_SECTION lock;
+    /* statistics, under the lock */
+    uint64_t committed_bytes, logged_bytes, decommitted_bytes;
+    uint64_t by_guest, by_host, by_exception, waits;
+} lazy_ram;
+
+void qemu_win32_lazy_ram_set_mode(int mode)
+{
+    lazy_ram.mode = mode;
+}
+
+static inline bool lazy_ram_has(const void *p)
+{
+    return lazy_ram.base && (const uint8_t *)p >= lazy_ram.base &&
+           (const uint8_t *)p < lazy_ram.base + lazy_ram.size;
+}
+
+/* Commits piece @i. Called with the lock held; returns only once it holds. */
+static void lazy_ram_commit_piece_locked(size_t i, uint64_t *counter)
+{
+    uint8_t *start = lazy_ram.base + i * LAZY_RAM_PIECE;
+    size_t len = MIN(LAZY_RAM_PIECE, lazy_ram.size - i * LAZY_RAM_PIECE);
+    unsigned tries = 0;
+
+    /*
+     * The host may be at its commit limit. Windows grows a system-managed
+     * page file on demand, so a refusal is often gone a moment later; until
+     * then this thread (a vCPU, or the device model on the guest's behalf)
+     * waits instead of taking the emulator down.
+     */
+    while (!VirtualAlloc(start, len, MEM_COMMIT, PAGE_READWRITE)) {
+        if (tries++ % 100 == 0) {
+            error_report("MAS: lazy RAM: the host cannot commit %zu KiB "
+                         "(error %lu, %u s); waiting for memory",
+                         len >> 10, GetLastError(), tries / 20);
+        }
+        lazy_ram.waits++;
+        Sleep(50);
+    }
+    if (!test_bit(i, lazy_ram.committed)) {
+        set_bit(i, lazy_ram.committed);
+        lazy_ram.committed_bytes += len;
+    }
+    (*counter)++;
+    if (lazy_ram.committed_bytes >= lazy_ram.logged_bytes + (512u << 20)) {
+        lazy_ram.logged_bytes = lazy_ram.committed_bytes;
+        info_report("MAS: lazy RAM: %" PRIu64 " of %zu MiB committed "
+                    "(pieces by guest %" PRIu64 ", host %" PRIu64
+                    ", exception %" PRIu64 "; given back %" PRIu64
+                    " MiB in total; waits %" PRIu64 ")",
+                    lazy_ram.committed_bytes >> 20, lazy_ram.size >> 20,
+                    lazy_ram.by_guest, lazy_ram.by_host,
+                    lazy_ram.by_exception, lazy_ram.decommitted_bytes >> 20,
+                    lazy_ram.waits);
+    }
+}
+
+bool qemu_win32_lazy_ram_fault(void *hva)
+{
+    size_t i;
+    bool ours;
+
+    if (!lazy_ram_has(hva)) {
+        return false;
+    }
+    i = ((uint8_t *)hva - lazy_ram.base) / LAZY_RAM_PIECE;
+    EnterCriticalSection(&lazy_ram.lock);
+    /*
+     * A set bit means this exit has another reason (a write to a read-only
+     * mapping of RAM, or another vCPU committed the piece just now): the
+     * caller emulates the access, which goes through the host paths below.
+     */
+    ours = !test_bit(i, lazy_ram.committed);
+    if (ours) {
+        lazy_ram_commit_piece_locked(i, &lazy_ram.by_guest);
+    }
+    LeaveCriticalSection(&lazy_ram.lock);
+    return ours;
+}
+
+void qemu_win32_lazy_ram_ensure(void *addr, size_t len)
+{
+    size_t first, last, i;
+
+    if (!len || !lazy_ram_has(addr)) {
+        return;
+    }
+    first = ((uint8_t *)addr - lazy_ram.base) / LAZY_RAM_PIECE;
+    last = (MIN((size_t)((uint8_t *)addr - lazy_ram.base) + len,
+                lazy_ram.size) - 1) / LAZY_RAM_PIECE;
+    for (i = first; i <= last; i++) {
+        if (likely(test_bit(i, lazy_ram.committed))) {
+            continue;
+        }
+        EnterCriticalSection(&lazy_ram.lock);
+        if (!test_bit(i, lazy_ram.committed)) {
+            lazy_ram_commit_piece_locked(i, &lazy_ram.by_host);
+        }
+        LeaveCriticalSection(&lazy_ram.lock);
+    }
+}
+
+int qemu_win32_lazy_ram_decommit(void *addr, size_t len)
+{
+    size_t first, last, i;
+    int ret = 0;
+
+    if (lazy_ram.mode < 2 || !len || !lazy_ram_has(addr) ||
+        !lazy_ram_has((uint8_t *)addr + len - 1)) {
+        return -ENOTSUP;
+    }
+    first = ((uint8_t *)addr - lazy_ram.base) / LAZY_RAM_PIECE;
+    last = ((uint8_t *)addr + len - 1 - lazy_ram.base) / LAZY_RAM_PIECE;
+    if (first == 0) {
+        return -ENOTSUP;    /* the first piece stays committed, see below */
+    }
+    EnterCriticalSection(&lazy_ram.lock);
+    for (i = first; i <= last; i++) {
+        if (test_bit(i, lazy_ram.committed)) {
+            clear_bit(i, lazy_ram.committed);
+            lazy_ram.committed_bytes -=
+                MIN(LAZY_RAM_PIECE, lazy_ram.size - i * LAZY_RAM_PIECE);
+        }
+    }
+    /*
+     * The guest keeps a reported block isolated until we return it, so
+     * nothing touches these pages now. A piece that is only partly inside
+     * the range keeps its other pages; its bit is clear, so the next toucher
+     * commits the whole piece again (which leaves committed pages alone).
+     */
+    if (VirtualFree(addr, len, MEM_DECOMMIT)) {
+        lazy_ram.decommitted_bytes += len;
+    } else {
+        ret = -EINVAL;
+    }
+    LeaveCriticalSection(&lazy_ram.lock);
+    return ret;
+}
+
+/*
+ * Backstop for host code that reaches guest RAM without going through
+ * qemu_ram_ptr_length() / address_space_map(): the access violation on a
+ * reserved page commits the piece and the instruction is retried. Kernel
+ * mode accesses (ReadFile, recv into guest memory) never get here, they fail
+ * with ERROR_NOACCESS; those callers must use the paths above.
+ */
+static LONG CALLBACK lazy_ram_exception(EXCEPTION_POINTERS *info)
+{
+    const EXCEPTION_RECORD *rec = info->ExceptionRecord;
+    void *where;
+    size_t i;
+
+    if (rec->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
+        rec->NumberParameters < 2) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    where = (void *)rec->ExceptionInformation[1];
+    if (!lazy_ram_has(where)) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    i = ((uint8_t *)where - lazy_ram.base) / LAZY_RAM_PIECE;
+    EnterCriticalSection(&lazy_ram.lock);
+    /* Not trusting the bit: commit again, it costs one system call. */
+    lazy_ram_commit_piece_locked(i, &lazy_ram.by_exception);
+    LeaveCriticalSection(&lazy_ram.lock);
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+static void *lazy_ram_alloc(size_t size)
+{
+    uint8_t *ptr = VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_READWRITE);
+    uint64_t unused = 0;
+
+    if (!ptr) {
+        return NULL;
+    }
+    InitializeCriticalSection(&lazy_ram.lock);
+    lazy_ram.committed = bitmap_new(DIV_ROUND_UP(size, LAZY_RAM_PIECE));
+    lazy_ram.size = size;
+    lazy_ram.base = ptr;
+    /*
+     * The first piece is committed for good: the legacy area below 1 MiB has
+     * read-only mappings of RAM (shadowed BIOS), and a write there exits
+     * without GpaUnmapped just like a touch of a reserved page does.
+     */
+    EnterCriticalSection(&lazy_ram.lock);
+    lazy_ram_commit_piece_locked(0, &unused);
+    LeaveCriticalSection(&lazy_ram.lock);
+    AddVectoredExceptionHandler(1, lazy_ram_exception);
+    info_report("MAS: lazy RAM: reserved %zu MiB at %p, mode %d (commit on "
+                "first touch%s)", size >> 20, ptr, lazy_ram.mode,
+                lazy_ram.mode >= 2 ? ", decommit reported free pages" : "");
+    return ptr;
+}
+
 void *qemu_anon_ram_alloc(size_t size, uint64_t *align, bool shared)
 {
     void *ptr;
+
+    if (lazy_ram.mode > 0 && !lazy_ram.base && size >= LAZY_RAM_MIN_SIZE) {
+        ptr = lazy_ram_alloc(size);
+        if (ptr) {
+            trace_qemu_anon_ram_alloc(size, ptr);
+            return ptr;
+        }
+        /* No address space for the reservation: allocate as before. */
+    }
 
     /* FIXME: this is not exactly optimal solution since VirtualAlloc
        has 64Kb granularity, but at least it guarantees us that the
@@ -148,6 +369,9 @@ void qemu_anon_ram_free(void *ptr, size_t size)
 {
     trace_qemu_anon_ram_free(ptr, size);
     if (ptr) {
+        if (ptr == lazy_ram.base) {
+            lazy_ram.base = NULL;
+        }
         VirtualFree(ptr, 0, MEM_RELEASE);
     }
 }
