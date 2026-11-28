@@ -288,17 +288,41 @@ int qemu_win32_discard_memory(void *addr, size_t length);
  */
 void qemu_win32_lazy_ram_set_mode(int mode);
 /*
- * A guest access faulted on @hva. Returns true when @hva is lazy RAM whose
- * piece was not known to be committed; it is committed on return and the
- * access can be retried. False: not ours, treat the exit as before.
+ * A guest access faulted on @hva (mapped, GpaUnmapped = 0). One attempt,
+ * made without the big QEMU lock; it never waits for memory.
+ *   NOT_OURS:  not lazy RAM (or its first piece, which is committed for
+ *              good): treat the exit as before.
+ *   COMMITTED: the piece is committed now, run the access again.
+ *   ALREADY:   it was committed already (another vCPU or the host side won
+ *              the race): run the access again, do not emulate it.
+ *   NO_MEMORY: the host refused the commit. Nothing is held; the call has
+ *              slept a few milliseconds. Return to the vCPU's event loop and
+ *              run the access again.
+ * @force commits even if the piece is recorded as committed, for an access
+ * that keeps faulting.
  */
-bool qemu_win32_lazy_ram_fault(void *hva);
+enum {
+    LAZY_RAM_FAULT_NOT_OURS = 0,
+    LAZY_RAM_FAULT_COMMITTED,
+    LAZY_RAM_FAULT_ALREADY,
+    LAZY_RAM_FAULT_NO_MEMORY,
+};
+int qemu_win32_lazy_ram_fault(void *hva, bool force);
 /*
  * Make [addr, addr + len) safe for the host to use, for the kernel too
  * (ReadFile into reserved-only memory fails with ERROR_NOACCESS). A no-op
- * outside lazy RAM. Waits while the host cannot commit.
+ * outside lazy RAM. The caller cannot go on without the memory, so while the
+ * host refuses to commit this gives up the emergency reserve and then waits,
+ * with the wait notifier told (see below).
  */
 void qemu_win32_lazy_ram_ensure(void *addr, size_t len);
+/*
+ * @notifier(1) is called when a host side thread starts to wait for memory
+ * the host refuses to commit, @notifier(0) when it has it; the calls nest.
+ * The thread may hold the big QEMU lock and may be a vCPU or the main loop,
+ * so whoever watches those for hangs must stand down in between.
+ */
+void qemu_win32_lazy_ram_set_wait_notifier(void (*notifier)(int waiting));
 /*
  * The guest reported a page-aligned range as free. Mode 2 decommits it;
  * mode 1 discards the physical pages of the pieces that are committed and

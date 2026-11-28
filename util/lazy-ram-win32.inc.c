@@ -1,0 +1,423 @@
+/*
+ * Lazily committed guest RAM for Windows hosts (prototype, default off,
+ * ModAVD/ModAVD#254). Included by oslib-win32.c; a separate file so that a
+ * standalone harness can compile exactly this code against a few shims.
+ *
+ * One range (the machine's RAM) is reserved without commit charge; 2 MiB
+ * pieces are committed on first touch. lazy_ram.committed has one bit per
+ * piece: set means the whole piece is known to be committed. Committing is
+ * idempotent and keeps the contents, so a clear bit is always safe; a set bit
+ * is only cleared by a decommit, under the lock, before the pages go away.
+ *
+ * When the host refuses to commit (commit limit reached, page file still
+ * growing) nobody waits while holding lazy_ram.lock, so a decommit of
+ * reported free pages (mode 2) always gets through:
+ *
+ *  - A guest access (qemu_win32_lazy_ram_fault) makes one attempt. On a
+ *    refusal it sleeps LAZY_RAM_GUEST_RETRY_MS without any lock and returns
+ *    LAZY_RAM_FAULT_NO_MEMORY; the vCPU goes back to its event loop and runs
+ *    the same instruction again. The vCPU thread keeps serving its queued
+ *    work that way (the hang detector's probe, pause, shutdown).
+ *
+ *  - A host access (qemu_win32_lazy_ram_ensure, the exception handler)
+ *    cannot return without the memory, and the caller often holds the big
+ *    QEMU lock, which the free page report handler needs. It first gives up
+ *    the emergency reserve (commit charge held for exactly this), and only
+ *    if that is not enough it waits, retrying every LAZY_RAM_HOST_RETRY_MS;
+ *    the wait notifier (the emulator's hang detector) is told for as long
+ *    as it does, and guest accesses stand back so the host side is served
+ *    first.
+ *
+ * Every wait leaves "MAS: lazy RAM: waiting for host memory" in the log, a
+ * "still waiting" line every 5 s, and "host memory is back" at the end.
+ */
+#define LAZY_RAM_PIECE          ((size_t)2 << 20)
+#define LAZY_RAM_MIN_SIZE       ((size_t)512 << 20)
+#define LAZY_RAM_SPARE          ((size_t)32 << 20)
+#define LAZY_RAM_GUEST_RETRY_MS 20
+#define LAZY_RAM_HOST_RETRY_MS  50
+#define LAZY_RAM_LOG_EVERY_MS   5000
+#define LAZY_RAM_QUIET_MS       1000
+
+static struct {
+    int mode;
+    uint8_t *base;
+    size_t size;
+    unsigned long *committed;
+    CRITICAL_SECTION lock;
+    DWORD no_ensure_thread;     /* see qemu_win32_lazy_ram_ensure_suspend() */
+    void (*wait_notifier)(int waiting);
+    volatile LONG host_waiters; /* host side threads waiting for memory */
+    /* under the lock */
+    void *spare;                /* emergency reserve, committed, never used */
+    uint64_t committed_bytes, logged_bytes, decommitted_bytes;
+    uint64_t by_guest, by_host, by_exception;
+    /* refused commits: one wait runs from the first refusal to "is back" */
+    uint64_t refusals, waits, waited_ms, spare_used;
+    uint64_t wait_start, wait_last_refusal, wait_last_log, wait_refusals;
+} lazy_ram;
+
+void qemu_win32_lazy_ram_set_mode(int mode)
+{
+    lazy_ram.mode = mode;
+}
+
+void qemu_win32_lazy_ram_set_wait_notifier(void (*notifier)(int waiting))
+{
+    lazy_ram.wait_notifier = notifier;
+}
+
+static inline bool lazy_ram_has(const void *p)
+{
+    return lazy_ram.base && (const uint8_t *)p >= lazy_ram.base &&
+           (const uint8_t *)p < lazy_ram.base + lazy_ram.size;
+}
+
+static inline size_t lazy_ram_piece_len(size_t i)
+{
+    return MIN(LAZY_RAM_PIECE, lazy_ram.size - i * LAZY_RAM_PIECE);
+}
+
+/* Lock held. The charge is not touched until a host access needs it. */
+static void lazy_ram_spare_arm_locked(void)
+{
+    if (!lazy_ram.spare) {
+        lazy_ram.spare = VirtualAlloc(NULL, LAZY_RAM_SPARE,
+                                      MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS);
+    }
+}
+
+/* Lock held. A commit was refused for piece @i. */
+static void lazy_ram_refused_locked(size_t i, DWORD err, const char *who)
+{
+    uint64_t now = GetTickCount64();
+
+    lazy_ram.refusals++;
+    if (!lazy_ram.wait_start) {
+        lazy_ram.wait_start = now;
+        lazy_ram.wait_last_log = now;
+        lazy_ram.wait_refusals = 0;
+        lazy_ram.waits++;
+        error_report("MAS: lazy RAM: waiting for host memory: cannot commit "
+                     "%zu KiB at RAM offset %zu MiB for the %s (error %lu); "
+                     "%" PRIu64 " of %zu MiB committed",
+                     lazy_ram_piece_len(i) >> 10,
+                     (i * LAZY_RAM_PIECE) >> 20, who, (unsigned long)err,
+                     lazy_ram.committed_bytes >> 20, lazy_ram.size >> 20);
+    } else if (now - lazy_ram.wait_last_log >= LAZY_RAM_LOG_EVERY_MS) {
+        lazy_ram.wait_last_log = now;
+        error_report("MAS: lazy RAM: still waiting for host memory after %"
+                     PRIu64 " s (%" PRIu64 " refused attempts, the last one "
+                     "for the %s, error %lu)",
+                     (now - lazy_ram.wait_start) / 1000,
+                     lazy_ram.wait_refusals + 1, who, (unsigned long)err);
+    }
+    lazy_ram.wait_refusals++;
+    lazy_ram.wait_last_refusal = now;
+}
+
+/*
+ * Lock held, a commit went through. The wait is over once nothing has been
+ * refused for LAZY_RAM_QUIET_MS: several vCPUs fail and succeed in turns
+ * while memory trickles in, and that should read as one wait in the log.
+ */
+static void lazy_ram_wait_over_locked(void)
+{
+    uint64_t now = GetTickCount64();
+    uint64_t waited = lazy_ram.wait_last_refusal - lazy_ram.wait_start;
+
+    if (now - lazy_ram.wait_last_refusal < LAZY_RAM_QUIET_MS) {
+        return;
+    }
+    lazy_ram.waited_ms += waited;
+    lazy_ram.wait_start = 0;
+    lazy_ram_spare_arm_locked();
+    info_report("MAS: lazy RAM: host memory is back: waited %" PRIu64
+                " ms, %" PRIu64 " refused attempts; %" PRIu64
+                " of %zu MiB committed, emergency reserve %s",
+                waited, lazy_ram.wait_refusals,
+                lazy_ram.committed_bytes >> 20, lazy_ram.size >> 20,
+                lazy_ram.spare ? "held" : "not available");
+}
+
+/*
+ * One attempt to commit piece @i, with the lock held. Never waits. False:
+ * the host refused, the piece is as it was.
+ */
+static bool lazy_ram_try_commit_locked(size_t i, uint64_t *counter,
+                                       const char *who)
+{
+    uint8_t *start = lazy_ram.base + i * LAZY_RAM_PIECE;
+    size_t len = lazy_ram_piece_len(i);
+
+    if (!VirtualAlloc(start, len, MEM_COMMIT, PAGE_READWRITE)) {
+        lazy_ram_refused_locked(i, GetLastError(), who);
+        return false;
+    }
+    if (!test_bit(i, lazy_ram.committed)) {
+        set_bit(i, lazy_ram.committed);
+        lazy_ram.committed_bytes += len;
+    }
+    (*counter)++;
+    if (unlikely(lazy_ram.wait_start)) {
+        lazy_ram_wait_over_locked();
+    }
+    if (lazy_ram.committed_bytes >= lazy_ram.logged_bytes + (512u << 20)) {
+        lazy_ram.logged_bytes = lazy_ram.committed_bytes;
+        lazy_ram_spare_arm_locked();
+        info_report("MAS: lazy RAM: %" PRIu64 " of %zu MiB committed "
+                    "(pieces by guest %" PRIu64 ", host %" PRIu64
+                    ", exception %" PRIu64 "; given back %" PRIu64
+                    " MiB in total; waits %" PRIu64 ", %" PRIu64
+                    " ms, %" PRIu64 " refused attempts, reserve used %"
+                    PRIu64 " times)",
+                    lazy_ram.committed_bytes >> 20, lazy_ram.size >> 20,
+                    lazy_ram.by_guest, lazy_ram.by_host,
+                    lazy_ram.by_exception, lazy_ram.decommitted_bytes >> 20,
+                    lazy_ram.waits, lazy_ram.waited_ms, lazy_ram.refusals,
+                    lazy_ram.spare_used);
+    }
+    return true;
+}
+
+int qemu_win32_lazy_ram_fault(void *hva, bool force)
+{
+    size_t i;
+    int ret;
+
+    if (!lazy_ram_has(hva)) {
+        return LAZY_RAM_FAULT_NOT_OURS;
+    }
+    i = ((uint8_t *)hva - lazy_ram.base) / LAZY_RAM_PIECE;
+    if (i == 0) {
+        /* Committed for good, see lazy_ram_alloc(): not a lazy fault. */
+        return LAZY_RAM_FAULT_NOT_OURS;
+    }
+    if (unlikely(lazy_ram.host_waiters)) {
+        /* What the host frees next goes to the threads that cannot return. */
+        Sleep(LAZY_RAM_GUEST_RETRY_MS);
+        return LAZY_RAM_FAULT_NO_MEMORY;
+    }
+    EnterCriticalSection(&lazy_ram.lock);
+    if (test_bit(i, lazy_ram.committed) && !force) {
+        /*
+         * Another vCPU, or the host side, committed the piece between this
+         * processor's exit and now. The access only has to run again; it
+         * must not be emulated as MMIO.
+         */
+        ret = LAZY_RAM_FAULT_ALREADY;
+    } else if (lazy_ram_try_commit_locked(i, &lazy_ram.by_guest, "guest")) {
+        ret = LAZY_RAM_FAULT_COMMITTED;
+    } else {
+        ret = LAZY_RAM_FAULT_NO_MEMORY;
+    }
+    LeaveCriticalSection(&lazy_ram.lock);
+    if (ret == LAZY_RAM_FAULT_NO_MEMORY) {
+        Sleep(LAZY_RAM_GUEST_RETRY_MS);
+    }
+    return ret;
+}
+
+/*
+ * Commits piece @i for a host side toucher, which cannot go on without it.
+ * Called without the lock; returns once the piece is committed. @trust_bit:
+ * a set bit is enough (false for the exception handler, which got here
+ * because the page was not there).
+ */
+static void lazy_ram_commit_for_host(size_t i, uint64_t *counter,
+                                     const char *who, bool trust_bit)
+{
+    bool waiting = false;
+
+    for (;;) {
+        bool ok;
+
+        EnterCriticalSection(&lazy_ram.lock);
+        ok = (trust_bit && test_bit(i, lazy_ram.committed)) ||
+             lazy_ram_try_commit_locked(i, counter, who);
+        if (!ok && lazy_ram.spare) {
+            /* Hand the reserve's commit charge back and take it at once. */
+            VirtualFree(lazy_ram.spare, 0, MEM_RELEASE);
+            lazy_ram.spare = NULL;
+            lazy_ram.spare_used++;
+            error_report("MAS: lazy RAM: released the %zu MiB emergency "
+                         "reserve for the %s",
+                         (size_t)(LAZY_RAM_SPARE >> 20), who);
+            ok = lazy_ram_try_commit_locked(i, counter, who);
+        }
+        LeaveCriticalSection(&lazy_ram.lock);
+        if (ok) {
+            break;
+        }
+        if (!waiting) {
+            waiting = true;
+            InterlockedIncrement(&lazy_ram.host_waiters);
+            if (lazy_ram.wait_notifier) {
+                lazy_ram.wait_notifier(1);
+            }
+        }
+        Sleep(LAZY_RAM_HOST_RETRY_MS);
+    }
+    if (waiting) {
+        InterlockedDecrement(&lazy_ram.host_waiters);
+        if (lazy_ram.wait_notifier) {
+            lazy_ram.wait_notifier(0);
+        }
+    }
+}
+
+void qemu_win32_lazy_ram_ensure(void *addr, size_t len)
+{
+    size_t first, last, i;
+
+    if (!len || !lazy_ram_has(addr)) {
+        return;
+    }
+    if (unlikely(lazy_ram.no_ensure_thread) &&
+        lazy_ram.no_ensure_thread == GetCurrentThreadId()) {
+        return;
+    }
+    first = ((uint8_t *)addr - lazy_ram.base) / LAZY_RAM_PIECE;
+    last = (MIN((size_t)((uint8_t *)addr - lazy_ram.base) + len,
+                lazy_ram.size) - 1) / LAZY_RAM_PIECE;
+    for (i = first; i <= last; i++) {
+        if (likely(test_bit(i, lazy_ram.committed))) {
+            continue;
+        }
+        lazy_ram_commit_for_host(i, &lazy_ram.by_host, "host", true);
+    }
+}
+
+void qemu_win32_lazy_ram_ensure_suspend(void)
+{
+    lazy_ram.no_ensure_thread = GetCurrentThreadId();
+}
+
+void qemu_win32_lazy_ram_ensure_resume(void)
+{
+    lazy_ram.no_ensure_thread = 0;
+}
+
+int qemu_win32_lazy_ram_discard(void *addr, size_t len)
+{
+    size_t first, last, i;
+    int ret = 0;
+
+    if (!len || !lazy_ram_has(addr) ||
+        !lazy_ram_has((uint8_t *)addr + len - 1)) {
+        return -ENOTSUP;
+    }
+    first = ((uint8_t *)addr - lazy_ram.base) / LAZY_RAM_PIECE;
+    last = ((uint8_t *)addr + len - 1 - lazy_ram.base) / LAZY_RAM_PIECE;
+    if (first == 0) {
+        return 0;       /* the first piece stays committed, see below */
+    }
+    if (lazy_ram.mode < 2) {
+        /*
+         * Pieces are only ever committed whole in this mode, so a clear bit
+         * means reserved: nothing to give back, and DiscardVirtualMemory
+         * would refuse the range.
+         */
+        for (i = first; i <= last; i++) {
+            uint8_t *from = MAX((uint8_t *)addr,
+                                lazy_ram.base + i * LAZY_RAM_PIECE);
+            uint8_t *to = MIN((uint8_t *)addr + len,
+                              lazy_ram.base + (i + 1) * LAZY_RAM_PIECE);
+
+            if (test_bit(i, lazy_ram.committed) &&
+                qemu_win32_discard_memory(from, to - from)) {
+                ret = -EINVAL;
+            }
+        }
+        return ret;
+    }
+    /* Nobody sleeps with this lock held, so this never waits for memory. */
+    EnterCriticalSection(&lazy_ram.lock);
+    for (i = first; i <= last; i++) {
+        if (test_bit(i, lazy_ram.committed)) {
+            size_t piece = lazy_ram_piece_len(i);
+
+            /* Counted by the piece: exact when blocks are 2 MiB or more. */
+            clear_bit(i, lazy_ram.committed);
+            lazy_ram.committed_bytes -= piece;
+            lazy_ram.decommitted_bytes += piece;
+        }
+    }
+    /*
+     * The guest keeps a reported block isolated until we return it, so
+     * nothing touches these pages now. A piece that is only partly inside
+     * the range keeps its other pages; its bit is clear, so the next toucher
+     * commits the whole piece again (which leaves committed pages alone).
+     * Decommitting pages that were never committed is not an error.
+     */
+    if (!VirtualFree(addr, len, MEM_DECOMMIT)) {
+        ret = -EINVAL;
+    }
+    LeaveCriticalSection(&lazy_ram.lock);
+    return ret;
+}
+
+/*
+ * Backstop for host code that reaches guest RAM without going through
+ * qemu_ram_ptr_length() / address_space_map(): the access violation on a
+ * reserved page commits the piece and the instruction is retried. Kernel
+ * mode accesses (ReadFile, recv into guest memory) never get here, they fail
+ * with ERROR_NOACCESS; those callers must use the paths above.
+ */
+static LONG CALLBACK lazy_ram_exception(EXCEPTION_POINTERS *info)
+{
+    const EXCEPTION_RECORD *rec = info->ExceptionRecord;
+    void *where;
+
+    if (rec->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
+        rec->NumberParameters < 2) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    where = (void *)rec->ExceptionInformation[1];
+    /* 8: an attempt to execute there; committing would not change that. */
+    if (rec->ExceptionInformation[0] == 8 || !lazy_ram_has(where)) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    /* Not trusting the bit: commit again, it costs one system call. */
+    lazy_ram_commit_for_host(((uint8_t *)where - lazy_ram.base) /
+                             LAZY_RAM_PIECE, &lazy_ram.by_exception,
+                             "host (exception handler)", false);
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+static void *lazy_ram_alloc(size_t size)
+{
+    uint8_t *ptr = VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_READWRITE);
+    uint64_t unused = 0;
+
+    if (!ptr) {
+        return NULL;
+    }
+    /*
+     * The first piece is committed for good: the legacy area below 1 MiB has
+     * read-only mappings of RAM (shadowed BIOS), and a write there exits
+     * without GpaUnmapped just like a touch of a reserved page does. Before
+     * anything else knows the range, so a refusal is a plain failure and
+     * the caller allocates the old way (and reports the shortage).
+     */
+    if (!VirtualAlloc(ptr, MIN(LAZY_RAM_PIECE, size), MEM_COMMIT,
+                      PAGE_READWRITE)) {
+        VirtualFree(ptr, 0, MEM_RELEASE);
+        return NULL;
+    }
+    InitializeCriticalSection(&lazy_ram.lock);
+    lazy_ram.committed = bitmap_new(DIV_ROUND_UP(size, LAZY_RAM_PIECE));
+    lazy_ram.size = size;
+    lazy_ram.base = ptr;
+    EnterCriticalSection(&lazy_ram.lock);
+    lazy_ram_try_commit_locked(0, &unused, "first piece");
+    lazy_ram_spare_arm_locked();
+    LeaveCriticalSection(&lazy_ram.lock);
+    AddVectoredExceptionHandler(1, lazy_ram_exception);
+    info_report("MAS: lazy RAM: reserved %zu MiB at %p, mode %d (commit on "
+                "first touch%s), emergency reserve %s", size >> 20, ptr,
+                lazy_ram.mode,
+                lazy_ram.mode >= 2 ? ", decommit reported free pages" : "",
+                lazy_ram.spare ? "held" : "not available");
+    return ptr;
+}
