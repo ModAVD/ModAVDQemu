@@ -2747,6 +2747,10 @@ void *qemu_map_ram_ptr(RAMBlock *ram_block, ram_addr_t addr)
 
         block->host = xen_map_cache(block->offset, block->max_length, 1, false);
     }
+#ifdef _WIN32
+    /* No length here: the piece at addr; the rest is the exception handler's. */
+    qemu_win32_lazy_ram_ensure(ramblock_ptr(block, addr), 1);
+#endif
     return ramblock_ptr(block, addr);
 }
 
@@ -2781,6 +2785,13 @@ static void *qemu_ram_ptr_length(RAMBlock *ram_block, ram_addr_t addr,
         block->host = xen_map_cache(block->offset, block->max_length, 1, lock);
     }
 
+#ifdef _WIN32
+    /*
+     * Everything the device model maps (virtio and goldfish pipe buffers,
+     * block I/O the kernel reads into guest RAM) comes through here.
+     */
+    qemu_win32_lazy_ram_ensure(ramblock_ptr(block, addr), *size);
+#endif
     return ramblock_ptr(block, addr);
 }
 
@@ -4321,7 +4332,15 @@ int ram_block_discard_range(RAMBlock *rb, uint64_t start, size_t length)
             }
             goto err;
         }
-        ret = qemu_win32_discard_memory(host_startaddr, length);
+        /*
+         * Lazily committed RAM in mode 2 gives the commit charge back as
+         * well; the guest's next touch of the range exits and commits it
+         * again, zero-filled.
+         */
+        ret = qemu_win32_lazy_ram_decommit(host_startaddr, length);
+        if (ret == -ENOTSUP) {
+            ret = qemu_win32_discard_memory(host_startaddr, length);
+        }
         if (ret) {
             goto err;
         }
