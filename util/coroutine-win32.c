@@ -70,13 +70,29 @@ static void CALLBACK coroutine_trampoline(void *co_)
     }
 }
 
+/*
+ * The first argument of CreateFiber() is the size the stack is *committed*
+ * with, not the size it may grow to: CreateFiber(1 MiB) commits the whole
+ * 1 MiB up front, with no room left for a guard page, for every coroutine,
+ * and pooled coroutines are never freed. Reserve the address space instead
+ * and commit only the top of it; the stack then grows page by page through
+ * its guard page, like a thread stack.
+ *
+ * The reservation is COROUTINE_STACK_SIZE plus one 64 KiB allocation unit:
+ * the guard page and the pages Windows holds back for stack overflow
+ * handling come out of the extra part, so a coroutine can still use at least
+ * COROUTINE_STACK_SIZE bytes of stack, as before.
+ */
+#define COROUTINE_STACK_COMMIT  (64 * 1024)
+#define COROUTINE_STACK_RESERVE (COROUTINE_STACK_SIZE + 64 * 1024)
+
 Coroutine *qemu_coroutine_new(void)
 {
-    const size_t stack_size = COROUTINE_STACK_SIZE;
     CoroutineWin32 *co;
 
     co = g_malloc0(sizeof(*co));
-    co->fiber = CreateFiber(stack_size, coroutine_trampoline, &co->base);
+    co->fiber = CreateFiberEx(COROUTINE_STACK_COMMIT, COROUTINE_STACK_RESERVE,
+                              0, coroutine_trampoline, &co->base);
     return &co->base;
 }
 
