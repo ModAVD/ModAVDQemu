@@ -1815,6 +1815,22 @@ enum {
 };
 
 static int whpx_lazy_ram_mode;
+static DWORD whpx_lazy_ram_main_thread;
+
+/* For the lazy RAM log lines: which thread waits, and with which lock. */
+static void whpx_lazy_ram_describe_thread(char *buf, size_t len)
+{
+    const char *bql = qemu_mutex_iothread_locked() ? "holding" : "not holding";
+
+    if (current_cpu) {
+        snprintf(buf, len, "vCPU %d, %s the big QEMU lock",
+                 current_cpu->cpu_index, bql);
+    } else if (GetCurrentThreadId() == whpx_lazy_ram_main_thread) {
+        snprintf(buf, len, "QEMU main loop, %s the big QEMU lock", bql);
+    } else {
+        snprintf(buf, len, "not a vCPU, %s the big QEMU lock", bql);
+    }
+}
 
 static int whpx_lazy_ram_fault(struct whpx_vcpu *vcpu)
 {
@@ -2949,6 +2965,10 @@ static int whpx_accel_init(MachineState *ms)
         const char *lazy = getenv("ANDROID_EMU_LAZY_RAM");
         if (lazy && (lazy[0] == '1' || lazy[0] == '2') && !lazy[1]) {
             whpx_lazy_ram_mode = lazy[0] - '0';
+            /* This thread goes on to run the main loop (vl.c). */
+            whpx_lazy_ram_main_thread = GetCurrentThreadId();
+            qemu_win32_lazy_ram_set_thread_describer(
+                whpx_lazy_ram_describe_thread);
             qemu_win32_lazy_ram_set_mode(whpx_lazy_ram_mode);
         }
     }
