@@ -26,7 +26,8 @@
  *    if that is not enough it waits, retrying every LAZY_RAM_HOST_RETRY_MS;
  *    the wait notifier (the emulator's hang detector) is told for as long
  *    as it does, and guest accesses stand back so the host side is served
- *    first.
+ *    first. There is no limit: a thread that has waited LAZY_RAM_LONG_WAIT_MS
+ *    and twice that in one shortage says so in the log, and goes on waiting.
  *
  * Every wait leaves "MAS: lazy RAM: waiting for host memory" in the log, a
  * "still waiting" line every 5 s, and "host memory is back" at the end: once
@@ -46,6 +47,7 @@
 #define LAZY_RAM_QUIET_MS       1000
 #define LAZY_RAM_LOG_STEP       ((uint64_t)512 << 20)
 #define LAZY_RAM_STATS_MS       60000
+#define LAZY_RAM_LONG_WAIT_MS   30000
 #define LAZY_RAM_EXCEPTION_GIVE_UP 16
 
 /* The clock of every decision here; the harness moves it forward. */
@@ -80,6 +82,17 @@ static struct {
     /* rehearsal of a refused commit, see lazy_ram_test_refuses_locked() */
     uint64_t test_limit, test_ms, test_since;
 } lazy_ram;
+
+/*
+ * How long this host side thread has waited in the current shortage: from
+ * its first wait until it has gone LAZY_RAM_QUIET_MS without one, across
+ * the pieces of one call and across calls.
+ */
+static __thread struct {
+    uint64_t ms_before;         /* earlier waits in this shortage */
+    uint64_t start, last_end;   /* of the current wait, of the last one */
+    int warned;
+} lazy_ram_my_wait;
 
 /* The exception handler's last address on this thread. */
 static __thread struct {
@@ -345,6 +358,34 @@ int qemu_win32_lazy_ram_fault(void *hva, bool force)
 }
 
 /*
+ * Without the lock: this host side thread is still waiting for piece @i.
+ * Review P2-1 asked for a limit; what to do at one (stop, pause the guest)
+ * is not decided, so for now a thread that has waited LAZY_RAM_LONG_WAIT_MS,
+ * and twice that, in one shortage only says so.
+ */
+static void lazy_ram_host_waited(size_t i, const char *who)
+{
+    uint64_t ms = lazy_ram_my_wait.ms_before +
+                  (LAZY_RAM_NOW() - lazy_ram_my_wait.start);
+
+    while (lazy_ram_my_wait.warned < 2 &&
+           ms >= (uint64_t)LAZY_RAM_LONG_WAIT_MS *
+                 (lazy_ram_my_wait.warned + 1)) {
+        char me[192];
+
+        lazy_ram_my_wait.warned++;
+        lazy_ram_describe_thread(me, sizeof(me));
+        error_report("MAS: lazy RAM: LONG WAIT: %s has waited %" PRIu64
+                     " s in all for host memory (for the %s, RAM offset %zu "
+                     "MiB) and cannot go on without it; the hang detector is "
+                     "paused meanwhile. Nothing is stopped: it goes on when "
+                     "the host can commit memory again",
+                     me, ms / 1000, who,
+                     (i * LAZY_RAM_PIECE) >> 20);
+    }
+}
+
+/*
  * Commits piece @i for a host side toucher, which cannot go on without it.
  * Called without the lock; returns once the piece is committed. @trust_bit:
  * a set bit is enough (false for the exception handler, which got here
@@ -377,14 +418,25 @@ static void lazy_ram_commit_for_host(size_t i, uint64_t *counter,
         }
         if (!waiting) {
             waiting = true;
+            lazy_ram_my_wait.start = LAZY_RAM_NOW();
+            if (lazy_ram_my_wait.start - lazy_ram_my_wait.last_end >=
+                LAZY_RAM_QUIET_MS) {
+                /* A new shortage for this thread. */
+                lazy_ram_my_wait.ms_before = 0;
+                lazy_ram_my_wait.warned = 0;
+            }
             InterlockedIncrement(&lazy_ram.host_waiters);
             if (lazy_ram.wait_notifier) {
                 lazy_ram.wait_notifier(1);
             }
         }
         Sleep(LAZY_RAM_HOST_RETRY_MS);
+        lazy_ram_host_waited(i, who);
     }
     if (waiting) {
+        lazy_ram_my_wait.last_end = LAZY_RAM_NOW();
+        lazy_ram_my_wait.ms_before += lazy_ram_my_wait.last_end -
+                                      lazy_ram_my_wait.start;
         InterlockedDecrement(&lazy_ram.host_waiters);
         if (lazy_ram.wait_notifier) {
             lazy_ram.wait_notifier(0);
