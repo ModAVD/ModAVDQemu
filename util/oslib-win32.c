@@ -164,9 +164,7 @@ void qemu_anon_ram_free(void *ptr, size_t size)
 {
     trace_qemu_anon_ram_free(ptr, size);
     if (ptr) {
-        if (ptr == lazy_ram.base) {
-            lazy_ram.base = NULL;
-        }
+        lazy_ram_release(ptr);  /* the lazy RAM's last statistics line */
         VirtualFree(ptr, 0, MEM_RELEASE);
     }
 }

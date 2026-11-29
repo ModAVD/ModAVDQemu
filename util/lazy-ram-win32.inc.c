@@ -36,7 +36,9 @@
  * first. The statistics line ("N of M MiB committed") follows every change of
  * LAZY_RAM_LOG_STEP either way at once, the end of every wait, and any other
  * change within LAZY_RAM_STATS_MS plus one poll (a timer, so that the last
- * change shows even when nothing happens after it); and once at exit.
+ * change shows even when nothing happens after it); and once at exit, when
+ * the machine teardown frees the RAM (lazy_ram_release()), or from atexit()
+ * if the process exits without freeing it. A killed process has no such line.
  */
 #define LAZY_RAM_PIECE          ((size_t)2 << 20)
 #define LAZY_RAM_MIN_SIZE       ((size_t)512 << 20)
@@ -152,10 +154,12 @@ static void lazy_ram_spare_arm_locked(void)
 }
 
 /*
- * Lock held. The statistics line, when something changed since the last one
- * and @force, or the total moved by LAZY_RAM_LOG_STEP either way, or the last
- * line is LAZY_RAM_STATS_MS old. A wait that is going on is counted in with
- * what it has waited so far. @prefix: "" or "at exit: ".
+ * Lock held. The statistics line: always if @force; otherwise only when
+ * something changed since the last one and either the total moved by
+ * LAZY_RAM_LOG_STEP either way or the last line is LAZY_RAM_STATS_MS old.
+ * A wait that is going on is counted in with what it has waited so far.
+ * Without @force and outside a wait it also re-arms the emergency reserve.
+ * @prefix: "" or "at exit: ".
  */
 static void lazy_ram_stats_locked(uint64_t now, bool force, const char *prefix)
 {
@@ -665,13 +669,21 @@ static VOID CALLBACK lazy_ram_stats_timer(PVOID arg, BOOLEAN fired)
         return;
     }
     EnterCriticalSection(&lazy_ram.lock);
+    if (!lazy_ram.base) {       /* freed meanwhile, see lazy_ram_release() */
+        LeaveCriticalSection(&lazy_ram.lock);
+        return;
+    }
     now = LAZY_RAM_NOW();
     lazy_ram_wait_over_locked(now, true);
     lazy_ram_stats_locked(now, false, "");
     LeaveCriticalSection(&lazy_ram.lock);
 }
 
-/* The last word at exit. Never blocks: whoever holds the lock may be gone. */
+/*
+ * The last word at exit if the RAM was never freed (an exit() before the
+ * machine teardown). Never blocks: whoever holds the lock may be gone.
+ * After lazy_ram_release() there is nothing left to say here.
+ */
 static void lazy_ram_at_exit(void)
 {
     if (!lazy_ram.base || !TryEnterCriticalSection(&lazy_ram.lock)) {
@@ -679,6 +691,32 @@ static void lazy_ram_at_exit(void)
     }
     lazy_ram_stats_locked(LAZY_RAM_NOW(), true, "at exit: ");
     LeaveCriticalSection(&lazy_ram.lock);
+}
+
+/*
+ * qemu_anon_ram_free() of @ptr: true if it is the lazy RAM, which is then
+ * forgotten (the caller releases the range). On a normal shutdown this is
+ * pc_memory_teardown(), called by main_impl() in vl.c after the main loop,
+ * with the vCPUs stopped and the log still open; it clears lazy_ram.base, so
+ * the atexit() callback that follows has nothing left to log. The last
+ * statistics line is written here instead. Runs on the thread that frees the
+ * RAM; nobody waits while holding lazy_ram.lock, so taking it is fine.
+ */
+static bool lazy_ram_release(void *ptr)
+{
+    if (!ptr || ptr != lazy_ram.base) {
+        return false;
+    }
+    if (lazy_ram.stats_timer) {
+        /* No wait for a callback that runs now: it checks the base. */
+        DeleteTimerQueueTimer(NULL, lazy_ram.stats_timer, NULL);
+        lazy_ram.stats_timer = NULL;
+    }
+    EnterCriticalSection(&lazy_ram.lock);
+    lazy_ram_stats_locked(LAZY_RAM_NOW(), true, "at exit: ");
+    lazy_ram.base = NULL;
+    LeaveCriticalSection(&lazy_ram.lock);
+    return true;
 }
 
 /*
