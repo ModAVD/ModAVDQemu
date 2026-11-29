@@ -46,6 +46,7 @@
 #define LAZY_RAM_QUIET_MS       1000
 #define LAZY_RAM_LOG_STEP       ((uint64_t)512 << 20)
 #define LAZY_RAM_STATS_MS       60000
+#define LAZY_RAM_EXCEPTION_GIVE_UP 16
 
 /* The clock of every decision here; the harness moves it forward. */
 #ifndef LAZY_RAM_NOW
@@ -64,6 +65,7 @@ static struct {
     DWORD no_ensure_thread;     /* see qemu_win32_lazy_ram_ensure_suspend() */
     bool all;                   /* see qemu_win32_lazy_ram_commit_all() */
     void (*wait_notifier)(int waiting);
+    void (*describe_thread)(char *buf, size_t len);
     volatile LONG host_waiters; /* host side threads waiting for memory */
     HANDLE stats_timer;
     /* under the lock */
@@ -79,6 +81,13 @@ static struct {
     uint64_t test_limit, test_ms, test_since;
 } lazy_ram;
 
+/* The exception handler's last address on this thread. */
+static __thread struct {
+    uintptr_t page;
+    uint64_t last;
+    unsigned n;
+} lazy_ram_my_exception;
+
 void qemu_win32_lazy_ram_set_mode(int mode)
 {
     lazy_ram.mode = mode;
@@ -87,6 +96,24 @@ void qemu_win32_lazy_ram_set_mode(int mode)
 void qemu_win32_lazy_ram_set_wait_notifier(void (*notifier)(int waiting))
 {
     lazy_ram.wait_notifier = notifier;
+}
+
+void qemu_win32_lazy_ram_set_thread_describer(void (*describe)(char *buf,
+                                                                size_t len))
+{
+    lazy_ram.describe_thread = describe;
+}
+
+/* "thread 1234 (vCPU 2, holding the big QEMU lock)" */
+static void lazy_ram_describe_thread(char *buf, size_t len)
+{
+    char what[128] = "";
+
+    if (lazy_ram.describe_thread) {
+        lazy_ram.describe_thread(what, sizeof(what));
+    }
+    snprintf(buf, len, "thread %lu%s%s%s", GetCurrentThreadId(),
+             what[0] ? " (" : "", what, what[0] ? ")" : "");
 }
 
 static inline bool lazy_ram_has(const void *p)
@@ -527,6 +554,48 @@ static void lazy_ram_at_exit(void)
 }
 
 /*
+ * Review P3-1: an access violation that comes back on the same page right
+ * after the commit (somebody made it PAGE_NOACCESS or PAGE_GUARD) would
+ * loop for ever. LAZY_RAM_EXCEPTION_GIVE_UP times in a row on one thread,
+ * each within a second of the last, and the exception goes on to the crash
+ * handler, with a line in the log.
+ */
+static bool lazy_ram_exception_gives_up(const EXCEPTION_RECORD *rec,
+                                        void *where)
+{
+    uintptr_t page = (uintptr_t)where & ~(uintptr_t)4095;
+    static volatile LONG reported;
+
+    if (lazy_ram_my_exception.page != page ||
+        LAZY_RAM_NOW() - lazy_ram_my_exception.last >= 1000) {
+        lazy_ram_my_exception.page = page;
+        lazy_ram_my_exception.n = 1;
+        return false;
+    }
+    if (++lazy_ram_my_exception.n <= LAZY_RAM_EXCEPTION_GIVE_UP) {
+        return false;
+    }
+    lazy_ram_my_exception.page = 0;
+    lazy_ram_my_exception.n = 0;
+    if (InterlockedIncrement(&reported) <= 10) {
+        MEMORY_BASIC_INFORMATION mbi = { 0 };
+        char me[192];
+
+        VirtualQuery(where, &mbi, sizeof(mbi));
+        lazy_ram_describe_thread(me, sizeof(me));
+        error_report("MAS: lazy RAM: access violation at %p (RAM offset %zu "
+                     "KiB, %s) keeps coming back after the commit (%u times "
+                     "in a row on %s; state 0x%lx, protection 0x%lx): "
+                     "handing it to the crash handler", where,
+                     (size_t)(((uint8_t *)where - lazy_ram.base) >> 10),
+                     rec->ExceptionInformation[0] ? "write" : "read",
+                     (unsigned)LAZY_RAM_EXCEPTION_GIVE_UP + 1, me,
+                     (unsigned long)mbi.State, (unsigned long)mbi.Protect);
+    }
+    return true;
+}
+
+/*
  * Backstop for host code that reaches guest RAM without going through
  * qemu_ram_ptr_length() / address_space_map(): the access violation on a
  * reserved page commits the piece and the instruction is retried. Kernel
@@ -547,10 +616,14 @@ static LONG CALLBACK lazy_ram_exception(EXCEPTION_POINTERS *info)
     if (rec->ExceptionInformation[0] == 8 || !lazy_ram_has(where)) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
+    if (lazy_ram_exception_gives_up(rec, where)) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     /* Not trusting the bit: commit again, it costs one system call. */
     lazy_ram_commit_for_host(((uint8_t *)where - lazy_ram.base) /
                              LAZY_RAM_PIECE, &lazy_ram.by_exception,
                              "host (exception handler)", false);
+    lazy_ram_my_exception.last = LAZY_RAM_NOW();
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 

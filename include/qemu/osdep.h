@@ -324,6 +324,14 @@ void qemu_win32_lazy_ram_ensure(void *addr, size_t len);
  */
 void qemu_win32_lazy_ram_set_wait_notifier(void (*notifier)(int waiting));
 /*
+ * @describe writes a few words about the calling thread into @buf ("vCPU 2,
+ * holding the big QEMU lock"), for the log lines of a host side thread that
+ * has waited long for memory and of the exception handler giving up. It is
+ * called from those threads, also from an exception handler.
+ */
+void qemu_win32_lazy_ram_set_thread_describer(void (*describe)(char *buf,
+                                                                size_t len));
+/*
  * The conservative way out for a user of guest RAM that cannot be made to go
  * through qemu_win32_lazy_ram_ensure() (snapshot save and load work on whole
  * RAM blocks and let the kernel read and write them): commit all of the lazy
