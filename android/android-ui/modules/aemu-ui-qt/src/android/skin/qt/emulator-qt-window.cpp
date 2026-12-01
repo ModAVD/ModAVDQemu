@@ -979,14 +979,19 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
     mIgnoreWheelEvent =
             settings.value(Ui::Settings::DISABLE_MOUSE_WHEEL, false).toBool();
 
-    if (avdInfo_isDesktopApi36OrHigher(
-                getConsoleAgents()->settings->avdInfo()) &&
-            !settings.contains(Ui::Settings::DISABLE_PINCH_TO_ZOOM)) {
+    // MAS: the Ctrl two-finger hint is off by default for every AVD, not
+    // only desktop API 36+. Older builds stored false on every boot (the
+    // settings page saves what it reads), so turn it off once, then let a
+    // choice made later on the settings page stand.
+    static constexpr char kMasPinchDefaultApplied[] =
+            "set/masPinchToZoomOffApplied";
+    if (!settings.value(kMasPinchDefaultApplied, false).toBool()) {
         settings.setValue(Ui::Settings::DISABLE_PINCH_TO_ZOOM, true);
+        settings.setValue(kMasPinchDefaultApplied, true);
     }
 
     mDisablePinchToZoom =
-            settings.value(Ui::Settings::DISABLE_PINCH_TO_ZOOM, false).toBool();
+            settings.value(Ui::Settings::DISABLE_PINCH_TO_ZOOM, true).toBool();
     // set custom ADB path if saved
     bool autoFindAdb =
             settings.value(Ui::Settings::AUTO_FIND_ADB, true).toBool();

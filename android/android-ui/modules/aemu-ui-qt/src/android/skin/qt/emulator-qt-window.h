@@ -792,7 +792,7 @@ private:
     OnDemandProgressDialog mPushDialog;
 
     bool mIgnoreWheelEvent = false;
-    bool mDisablePinchToZoom = false;
+    bool mDisablePinchToZoom = true;
     bool mPauseAvdWhenMinimized = false;
     QTimer mWheelScrollTimer;
     QTimer mTrackpadAggregateTimer;
