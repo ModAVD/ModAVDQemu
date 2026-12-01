@@ -590,7 +590,8 @@ void EmulatorContainer::showEvent(QShowEvent* event) {
         applyLeanFrame();
         if (!mLeanFrameThemeConnected) {
             mLeanFrameThemeConnected = true;
-            // The dark border, if Windows changes it with the theme.
+            // The border, if Windows changes it with the theme, or the title
+            // bar follows Windows' app mode to the other theme (ModAVD#386).
             QObject::connect(QGuiApplication::styleHints(),
                              &QStyleHints::colorSchemeChanged, this, [this] {
                                  QTimer::singleShot(0, this,
@@ -696,7 +697,7 @@ void EmulatorContainer::stopResizeTimer() {
 void EmulatorContainer::applyLeanFrame() {
 #ifdef _WIN32
     if (mLeanFrame && internalWinId()) {
-        WindowsLeanFrame::apply(internalWinId());
+        WindowsLeanFrame::apply(internalWinId(), LeanTitleBar::darkTheme());
     }
 #endif
 }

@@ -18,16 +18,22 @@
 #include <QEvent>
 #include <QFontMetrics>
 #include <QFrame>
-#include <QGraphicsOpacityEffect>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QIconEngine>
 #include <QLabel>
+#include <QPaintDevice>
+#include <QPainter>
+#include <QPixmap>
 #include <QPoint>
 #include <QPushButton>
 #include <QRect>
 #include <QResizeEvent>
+#include <QSettings>
 #include <QSize>
 #include <QStyle>
+#include <QStyleHints>
 #include <QToolTip>
 
 #include <algorithm>
@@ -38,18 +44,96 @@
 
 namespace {
 
-// The palette of the lean window, the same as its navigation buttons had.
+namespace tb = android::lean_title_bar;
+
+// The button's icon name in the icon sets, without the set.
+constexpr char kIconProperty[] = "leanIcon";
+
+// The title bar's style sheet in the light or dark palette (ModAVD#386; the
+// colours are in lean_title_bar::palette(), kept the same as the manager's).
 // leanHot is the maximize / restore button's highlight while the window, not
-// Qt, sees the mouse over it.
-constexpr char kStyle[] =
-        "#leanTitleBar { background: #20212D; }"
-        "#leanTitleBar QLabel { color: #E8E8EC; background: transparent; }"
-        "#leanTitleBar QPushButton { background: #20212D; border: 0; }"
-        "#leanTitleBar QPushButton:hover { background: #303142; }"
-        "#leanTitleBar QPushButton[leanHot=\"true\"] { background: #303142; }"
-        "#leanTitleBar QPushButton:pressed { background: #3B3D52; }"
-        "#leanTitleBar QPushButton:disabled { background: #20212D; }"
-        "#leanTitleBarDivider { background: #3B3D52; border: 0; }";
+// Qt, sees the mouse over it. The close button turns red under the mouse.
+QString themeStyleSheet(const tb::Palette& p) {
+    return QStringLiteral(
+                   "#leanTitleBar { background: %1; }"
+                   "#leanTitleBar QLabel { color: %2; background: transparent; }"
+                   "#leanTitleBar QPushButton { background: %1; border: 0; }"
+                   "#leanTitleBar QPushButton:hover { background: %3; }"
+                   "#leanTitleBar QPushButton[leanHot=\"true\"] { background: %3; }"
+                   "#leanTitleBar QPushButton:pressed { background: %4; }"
+                   "#leanTitleBar QPushButton:disabled { background: %1; }"
+                   "#leanTitleBar #leanClose:hover { background: %6; }"
+                   "#leanTitleBar #leanClose:pressed { background: %7; }"
+                   "#leanTitleBar #leanClose:disabled { background: %1; }"
+                   "#leanTitleBarDivider { background: %5; border: 0; }")
+            .arg(QLatin1String(p.background), QLatin1String(p.text),
+                 QLatin1String(p.hover), QLatin1String(p.pressed),
+                 QLatin1String(p.divider), QLatin1String(tb::kCloseHover),
+                 QLatin1String(tb::kClosePressed));
+}
+
+// An icon whose disabled look is its own picture at |opacity| over the title
+// bar, in either theme (ModAVD#386), instead of what the style makes of it
+// from the application's palette, which follows neither theme. The
+// screenshot, rotate, back and home buttons are disabled while the guest
+// boots (ModAVD#387) and must still be seen to be there.
+class DimmedWhenDisabled final : public QIconEngine {
+public:
+    DimmedWhenDisabled(const QString& file, qreal opacity)
+        : mFile(file), mIcon(file), mOpacity(opacity) {}
+
+    QPixmap pixmap(const QSize& size,
+                   QIcon::Mode mode,
+                   QIcon::State state) override {
+        // |size| is in device pixels already.
+        QPixmap normal = mIcon.pixmap(size, 1.0, QIcon::Normal, state);
+        if (mode != QIcon::Disabled || normal.isNull()) {
+            return normal;
+        }
+        QPixmap dimmed(normal.size());
+        dimmed.fill(Qt::transparent);
+        QPainter painter(&dimmed);
+        painter.setOpacity(mOpacity);
+        painter.drawPixmap(0, 0, normal);
+        painter.end();
+        return dimmed;
+    }
+
+    void paint(QPainter* painter,
+               const QRect& rect,
+               QIcon::Mode mode,
+               QIcon::State state) override {
+        const qreal ratio =
+                painter->device() ? painter->device()->devicePixelRatio() : 1.0;
+        QPixmap shown = pixmap(rect.size() * ratio, mode, state);
+        shown.setDevicePixelRatio(ratio);
+        painter->drawPixmap(rect, shown);
+    }
+
+    QIconEngine* clone() const override {
+        return new DimmedWhenDisabled(mFile, mOpacity);
+    }
+
+private:
+    const QString mFile;
+    const QIcon mIcon;
+    const qreal mOpacity;
+};
+
+// Whether Windows has apps light (Settings > Personalization > Colors).
+bool systemAppsLight() {
+#ifdef _WIN32
+    const QSettings personalize(
+            QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\"
+                           "CurrentVersion\\Themes\\Personalize"),
+            QSettings::NativeFormat);
+    // Not there before Windows 10 1809, nor until the user has chosen: light.
+    return personalize.value(QStringLiteral("AppsUseLightTheme"), 1).toInt() !=
+           0;
+#else
+    return QGuiApplication::styleHints()->colorScheme() != Qt::ColorScheme::Dark;
+#endif
+}
 
 constexpr int kButtonWidth = 40;
 constexpr int kNavIconSize = 20;
@@ -57,11 +141,23 @@ constexpr int kWindowIconSize = 16;
 
 }  // namespace
 
+// static
+bool LeanTitleBar::darkTheme() {
+    // The manager passes its theme to the emulator it starts (ModAVD#386).
+    const QByteArray value = qgetenv("MODAVD_THEME");
+    const tb::Theme theme =
+            tb::themeFromEnv(value.isNull() ? nullptr : value.constData());
+    return tb::themeIsDark(theme,
+                           theme == tb::Theme::System ? systemAppsLight() : true);
+}
+
 LeanTitleBar::LeanTitleBar(QWidget* window, bool volumeShown)
     : QWidget(window), mWindow(window) {
     setObjectName(QStringLiteral("leanTitleBar"));
     setAttribute(Qt::WA_StyledBackground);
-    setStyleSheet(QString::fromLatin1(kStyle));
+    // Before the buttons, which take their icons from the theme.
+    mDark = darkTheme();
+    setStyleSheet(themeStyleSheet(tb::palette(mDark)));
     setFocusPolicy(Qt::NoFocus);
     setFixedHeight(kHeight);
 
@@ -99,6 +195,8 @@ LeanTitleBar::LeanTitleBar(QWidget* window, bool volumeShown)
     mMaximize = addButton("window_maximize", QString::fromUtf8("最大化"),
                           kWindowIconSize);
     mClose = addButton("close", QString::fromUtf8("关机"), kWindowIconSize);
+    mClose->setObjectName(QStringLiteral("leanClose"));
+    mClose->installEventFilter(this);
 
     using android::lean_title_bar::Item;
     for (Item item : android::lean_title_bar::items(volumeShown)) {
@@ -139,6 +237,38 @@ LeanTitleBar::LeanTitleBar(QWidget* window, bool volumeShown)
     updateTitle();
     updateIcon();
     updateMaximizeButton();
+
+    // With MODAVD_THEME=system the title bar follows Windows' app mode when
+    // the user changes it; Qt reads AppsUseLightTheme again then. The window's
+    // border follows it on its own (EmulatorContainer).
+    connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged,
+            this, [this] { applyTheme(); });
+}
+
+void LeanTitleBar::applyTheme() {
+    const bool dark = darkTheme();
+    if (dark == mDark) {
+        return;
+    }
+    mDark = dark;
+    setStyleSheet(themeStyleSheet(tb::palette(mDark)));
+    for (QPushButton* button : {mScreenshot, mVolume, mRotate, mBack, mHome,
+                                mMinimize, mMaximize, mClose}) {
+        if (button) {
+            updateButtonIcon(button);
+        }
+    }
+}
+
+void LeanTitleBar::updateButtonIcon(QPushButton* button) {
+    const tb::Palette& palette = tb::palette(mDark);
+    // The light set's cross is dark: the red behind it wants the white one.
+    const char* set = (button == mClose && mCloseHot && mClose->isEnabled())
+                              ? ":/dark/"
+                              : palette.iconSet;
+    button->setIcon(QIcon(new DimmedWhenDisabled(
+            QLatin1String(set) + button->property(kIconProperty).toString(),
+            palette.disabledOpacity)));
 }
 
 QPushButton* LeanTitleBar::addButton(const char* icon,
@@ -148,8 +278,9 @@ QPushButton* LeanTitleBar::addButton(const char* icon,
     button->setFocusPolicy(Qt::NoFocus);
     button->setFlat(true);
     button->setFixedSize(kButtonWidth, kHeight);
-    // The dark theme's icons are drawn light.
-    button->setIcon(QIcon(QStringLiteral(":/dark/") + QLatin1String(icon)));
+    // The light theme's icons are drawn dark, the dark theme's light.
+    button->setProperty(kIconProperty, QString::fromLatin1(icon));
+    updateButtonIcon(button);
     button->setIconSize(QSize(iconSize, iconSize));
     // No hover tool tip on the title bar buttons (the icons say it); the
     // name is still there for screen readers and UI Automation.
@@ -188,19 +319,9 @@ void LeanTitleBar::setBootCovered(bool covered) {
         return;
     }
     mBootCovered = covered;
+    // Disabled, they are greyed out by their icons (DimmedWhenDisabled) in
+    // either theme (ModAVD#386).
     updateGuestButtons();
-    for (QPushButton* button : {mScreenshot, mRotate, mBack, mHome, mVolume}) {
-        if (!button) {
-            continue;
-        }
-        if (covered) {
-            auto* dim = new QGraphicsOpacityEffect(button);
-            dim->setOpacity(0.4);
-            button->setGraphicsEffect(dim);
-        } else {
-            button->setGraphicsEffect(nullptr);
-        }
-    }
 }
 
 void LeanTitleBar::updateGuestButtons() {
@@ -258,9 +379,10 @@ void LeanTitleBar::updateMaximizeButton() {
     mShowsRestore = restore;
     const QString tip = restore ? QString::fromUtf8("还原")
                                 : QString::fromUtf8("最大化");
-    // The dark theme's icons are drawn light, as in addButton().
-    mMaximize->setIcon(QIcon(restore ? QStringLiteral(":/dark/window_restore")
-                                     : QStringLiteral(":/dark/window_maximize")));
+    mMaximize->setProperty(kIconProperty,
+                           restore ? QStringLiteral("window_restore")
+                                   : QStringLiteral("window_maximize"));
+    updateButtonIcon(mMaximize);
     // Screen readers and UI Automation hear of the new name.
     mMaximize->setAccessibleName(tip);
 }
@@ -284,6 +406,17 @@ void LeanTitleBar::setMaximizeButtonMouse(bool hot, bool down) {
 }
 
 bool LeanTitleBar::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == mClose) {
+        const QEvent::Type type = event->type();
+        if (type == QEvent::Enter || type == QEvent::Leave ||
+            type == QEvent::EnabledChange) {
+            if (type != QEvent::EnabledChange) {
+                mCloseHot = type == QEvent::Enter;
+            }
+            // White on the red hover, in the light theme too.
+            updateButtonIcon(mClose);
+        }
+    }
     if (watched == mWindow) {
         if (event->type() == QEvent::WindowStateChange ||
             event->type() == QEvent::Resize || event->type() == QEvent::Show) {

@@ -81,7 +81,7 @@ WindowsLeanFrame::WindowsLeanFrame(std::function<Geometry()> geometry,
       mMaxButton(std::move(maxButton)) {}
 
 // static
-void WindowsLeanFrame::apply(WId wid) {
+void WindowsLeanFrame::apply(WId wid, bool dark) {
     HWND hwnd = reinterpret_cast<HWND>(wid);
     if (!hwnd) {
         return;
@@ -116,10 +116,11 @@ void WindowsLeanFrame::apply(WId wid) {
         }
         if (setAttribute) {
             // DWMWA_USE_IMMERSIVE_DARK_MODE (19 before Windows 10 20H1): the
-            // border around the window.
-            const BOOL dark = TRUE;
-            if (FAILED(setAttribute(hwnd, 20, &dark, sizeof(dark)))) {
-                setAttribute(hwnd, 19, &dark, sizeof(dark));
+            // border around the window, dark or light as the title bar.
+            const BOOL immersiveDark = dark ? TRUE : FALSE;
+            if (FAILED(setAttribute(hwnd, 20, &immersiveDark,
+                                    sizeof(immersiveDark)))) {
+                setAttribute(hwnd, 19, &immersiveDark, sizeof(immersiveDark));
             }
             // DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND, Windows 11 only.
             const DWORD round = 2;

@@ -76,9 +76,10 @@ public:
 
     // Gives the native window |wid| its frame: the caption, resizable frame
     // and maximize box styles, the frame extended into the client area for
-    // the shadow, rounded corners on Windows 11 and the dark border. Safe to
-    // repeat, and repeated whenever Qt may have reset the window style.
-    static void apply(WId wid);
+    // the shadow, rounded corners on Windows 11 and a dark border when |dark|
+    // (the title bar's theme, ModAVD#386), else a light one. Safe to repeat,
+    // and repeated whenever Qt may have reset the window style.
+    static void apply(WId wid, bool dark);
 
     // Shows the window's system menu at the screen point (x, y) and carries
     // out the command picked.
