@@ -123,6 +123,7 @@ private:
 #else  // windows
 
 #include <windows.h>
+#include "android/skin/qt/windows-boot-cover.h"
 #include "host-common/FeatureControl.h"
 #include "android/skin/keycode.h"
 #include "android/skin/qt/emulator-qt-window.h"
@@ -164,6 +165,10 @@ public:
                 // In host IME text mode, a key the input method took arrives
                 // as VK_PROCESSKEY; leave it to the input method.
                 EmulatorQtWindow* window = EmulatorQtWindow::getInstance();
+                if (window && windowsBootCoverActive(window->hostImeKeyWindow())) {
+                    // Qt still receives system shortcuts such as Alt+F4.
+                    return false;
+                }
                 const bool imeTextMode = window && window->isHostImeTextMode();
                 const bool imeKey = imeTextMode && ev->wParam == VK_PROCESSKEY;
                 // Modifiers before the rename below; Qt reports no

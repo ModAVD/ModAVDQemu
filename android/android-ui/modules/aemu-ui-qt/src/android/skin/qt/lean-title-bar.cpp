@@ -18,6 +18,7 @@
 #include <QEvent>
 #include <QFontMetrics>
 #include <QFrame>
+#include <QGraphicsOpacityEffect>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
@@ -173,17 +174,44 @@ int LeanTitleBar::buttonsLeft() const {
 
 void LeanTitleBar::setButtonsEnabled(bool enabled) {
     mButtonsEnabled = enabled;
-    for (QPushButton* button :
-         {mScreenshot, mBack, mHome, mMinimize, mMaximize, mClose}) {
+    for (QPushButton* button : {mMinimize, mMaximize, mClose}) {
+        button->setEnabled(enabled);
+    }
+    updateGuestButtons();
+    if (!enabled) {
+        setMaximizeButtonMouse(false, false);
+    }
+}
+
+void LeanTitleBar::setBootCovered(bool covered) {
+    if (mBootCovered == covered) {
+        return;
+    }
+    mBootCovered = covered;
+    updateGuestButtons();
+    for (QPushButton* button : {mScreenshot, mRotate, mBack, mHome, mVolume}) {
+        if (!button) {
+            continue;
+        }
+        if (covered) {
+            auto* dim = new QGraphicsOpacityEffect(button);
+            dim->setOpacity(0.4);
+            button->setGraphicsEffect(dim);
+        } else {
+            button->setGraphicsEffect(nullptr);
+        }
+    }
+}
+
+void LeanTitleBar::updateGuestButtons() {
+    const bool enabled = mButtonsEnabled && !mBootCovered;
+    for (QPushButton* button : {mScreenshot, mBack, mHome}) {
         button->setEnabled(enabled);
     }
     if (mVolume) {
         mVolume->setEnabled(enabled && mVolumeAvailable);
     }
     mRotate->setEnabled(enabled && mRotateAvailable);
-    if (!enabled) {
-        setMaximizeButtonMouse(false, false);
-    }
 }
 
 void LeanTitleBar::setVolumeAvailable(bool available, const QString& reason) {
@@ -191,7 +219,7 @@ void LeanTitleBar::setVolumeAvailable(bool available, const QString& reason) {
     if (!mVolume) {
         return;
     }
-    mVolume->setEnabled(mButtonsEnabled && available);
+    updateGuestButtons();
     // Only a greyed-out button says why on hover.
     mVolume->setToolTip(available ? QString() : reason);
     mVolume->setAccessibleName(available ? QString::fromUtf8("音量") : reason);
@@ -199,7 +227,7 @@ void LeanTitleBar::setVolumeAvailable(bool available, const QString& reason) {
 
 void LeanTitleBar::setRotateAvailable(bool available, const QString& reason) {
     mRotateAvailable = available;
-    mRotate->setEnabled(mButtonsEnabled && available);
+    updateGuestButtons();
     // As the volume button: only a greyed-out button says why on hover.
     mRotate->setToolTip(available ? QString() : reason);
     mRotate->setAccessibleName(available ? QString::fromUtf8("旋转屏幕")
