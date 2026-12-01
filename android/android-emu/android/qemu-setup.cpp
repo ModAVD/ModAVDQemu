@@ -347,6 +347,17 @@ static bool setup_console_and_adb_ports(int console_port,
 }
 
 static void inject_timezone_boot_property() {
+    // ModAVD sets the guest time zone once, on the first boot after the
+    // instance is created; later boots run with MODAVD_KEEP_GUEST_TIMEZONE=1.
+    // Without qemu.timezone the guest's init.ranchu.rc trigger
+    // (vendor.qemu.timezone=*) never fires, so persist.sys.timezone keeps
+    // whatever the user picked in Android settings.
+    if (android::base::System::get()->envGet("MODAVD_KEEP_GUEST_TIMEZONE") ==
+        "1") {
+        dinfo("MODAVD_KEEP_GUEST_TIMEZONE=1: not setting boot property "
+              "qemu.timezone, the guest keeps its own time zone");
+        return;
+    }
     char tzname[64];
     char* end = tzname + sizeof(tzname);
     char* p = bufprint_zoneinfo_timezone(tzname, end);
