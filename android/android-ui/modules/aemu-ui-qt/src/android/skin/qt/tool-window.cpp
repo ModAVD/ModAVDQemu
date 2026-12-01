@@ -93,6 +93,7 @@
 #include "android/skin/qt/extended-pages/virtual-sensors-page.h"
 #include "android/skin/qt/extended-window.h"
 #include "android/lean-title-bar-logic.h"
+#include "android/skin/qt/lean-display-rotation.h"
 #include "android/skin/qt/lean-rotate.h"
 #include "android/skin/qt/lean-title-bar.h"
 #include "android/skin/qt/lean-volume.h"
@@ -1068,18 +1069,26 @@ void ToolWindow::rotateLeanWindow(int rotation) {
     // the safe shutdown puts it back to the start's.
     mEmulatorWindow->noteLeanGuestUserRotation(
             android::lean_title_bar::guestUserRotation(rotation));
-    if (!sUiEmuAgent || !sUiEmuAgent->sensors ||
-        rotation == mEmulatorWindow->skinRotation()) {
+    if (sUiEmuAgent && sUiEmuAgent->sensors) {
+        sUiEmuAgent->sensors->setCoarseOrientation(
+                skin_rotation_to_coarse_orientation(static_cast<SkinRotation>(rotation)));
+    }
+    if (mWatchingLeanRotation) {
         return;
     }
-    const auto to = static_cast<SkinRotation>(rotation);
-    // The window keeps its centre and stays on the screen once it has turned.
-    mEmulatorWindow->prepareLeanRotation();
-    // The way ROTATE_LEFT / ROTATE_RIGHT turn it: the device's orientation,
-    // which the virtual sensors page passes on to the window (rotateSkin).
-    sUiEmuAgent->sensors->setCoarseOrientation(
-            skin_rotation_to_coarse_orientation(to));
-    skin_winsys_touch_qt_extended_virtual_sensors();
+    // Boot sync has finished. An app may override the user rotation, so turn
+    // the skin only when the default display actually changes.
+    auto* adb = mEmulatorWindow->getAdbInterface();
+    if (!adb || adb->serialString().empty()) {
+        return;
+    }
+    mWatchingLeanRotation = true;
+    watchLeanDisplayRotation(this, QString::fromStdString(adb->adbPath()),
+            qEnvironmentVariable("ANDROID_ADB_SERVER_PORT"),
+            QString::fromStdString(adb->serialString()), [this](int rotation) {
+        const auto skin = static_cast<SkinRotation>((4 - rotation) % 4);
+        mEmulatorWindow->followGuestRotation(skin);
+    });
 }
 
 void ToolWindow::positionLeanTitleBar() {

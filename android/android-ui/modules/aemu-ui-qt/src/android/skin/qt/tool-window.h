@@ -252,6 +252,7 @@ private:
             mTouchpadWindow;
     std::unique_ptr<Ui::ToolControls> mToolsUi;
     LeanTitleBar* mLeanTitleBar = nullptr;
+    bool mWatchingLeanRotation = false;
     bool mStartedAdbStopProcess = false;
     ShortcutKeyStore<QtUICommand> mShortcutKeyStore;
     bool mIsExtendedWindowVisibleOnShow = false;
