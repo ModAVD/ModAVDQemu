@@ -67,6 +67,7 @@ class QStyle;
 #include <QPushButton>
 
 #include "android/skin/qt/lean-title-bar.h"
+#include "android/skin/qt/windows-boot-cover.h"
 #include "android/skin/qt/windows-lean-frame.h"
 #include "android/skin/qt/windows-native-window.h"
 #endif
@@ -127,6 +128,9 @@ static WindowsLeanFrame::Geometry leanFrameGeometry(
 
 EmulatorContainer::EmulatorContainer(EmulatorQtWindow* window)
     : mEmulatorWindow(window), mMessages(this) {
+#ifdef _WIN32
+    installWindowsBootCover(this, window);
+#endif
     mEventBuffer.reserve(kEventBufferSize);
     setFrameShape(QFrame::NoFrame);
     setWidget(window);
@@ -296,6 +300,9 @@ EmulatorContainer::~EmulatorContainer() {
 
 bool EmulatorContainer::event(QEvent* e) {
 #ifdef _WIN32
+    if (e->type() == QEvent::ScreenChangeInternal) {
+        updateLeanMargins();
+    }
     if (e->type() == QEvent::WinIdChange && mLeanFrame) {
         // A new native window gets the frame once Qt is done with it.
         QTimer::singleShot(0, this, [this] { applyLeanFrame(); });
@@ -578,6 +585,7 @@ bool EmulatorContainer::viewportEvent(QEvent* event) {
 
 void EmulatorContainer::showEvent(QShowEvent* event) {
 #ifdef _WIN32
+    updateLeanMargins();
     if (mLeanFrame) {
         applyLeanFrame();
         if (!mLeanFrameThemeConnected) {
@@ -719,6 +727,9 @@ void EmulatorContainer::updateLeanMargins() {
         inset = QMargins(logical(over.left), logical(over.top),
                          logical(over.right), logical(over.bottom));
     }
+    publishBootContentTop(internalWinId(),
+                          qRound((inset.top() + mLeanTitleBarHeight) *
+                                 devicePixelRatioF()));
 #endif
     const bool changed = inset != mLeanInset;
     mLeanInset = inset;

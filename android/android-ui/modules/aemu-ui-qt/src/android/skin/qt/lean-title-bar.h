@@ -44,6 +44,7 @@ public:
     // Where the buttons start, in logical pixels from the left edge.
     int buttonsLeft() const;
     void setButtonsEnabled(bool enabled);
+    void setBootCovered(bool covered);
 
     QPushButton* screenshotButton() const { return mScreenshot; }
     // Null without sound.
@@ -83,6 +84,7 @@ protected:
 
 private:
     QPushButton* addButton(const char* icon, const QString& tip, int iconSize);
+    void updateGuestButtons();
     void updateTitle();
     void updateIcon();
 
@@ -95,6 +97,7 @@ private:
     QPushButton* mRotate = nullptr;
     bool mRotateAvailable = true;
     bool mButtonsEnabled = true;
+    bool mBootCovered = false;
     QPushButton* mBack = nullptr;
     QPushButton* mHome = nullptr;
     QFrame* mDivider = nullptr;

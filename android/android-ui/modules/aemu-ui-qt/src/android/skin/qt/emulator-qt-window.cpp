@@ -153,6 +153,7 @@
 #include "android/skin/qt/mac-native-window.h"
 #else  // windows
 #include <windows.h>
+#include "android/skin/qt/windows-boot-cover.h"
 #endif
 
 using android::base::AutoLock;
@@ -4817,6 +4818,9 @@ void EmulatorQtWindow::startSafeShutdown() {
 }
 
 void EmulatorQtWindow::hideForSafeShutdown() {
+#ifdef _WIN32
+    publishWindowsBootClosing();
+#endif
     // The windows go away at once; Android keeps shutting down behind them
     // and the process exits on its own (or after the bounded sync).
     mHiddenForSafeShutdown = true;
