@@ -527,7 +527,7 @@ SettingsPage::SettingsPage(QWidget* parent)
     on_set_pauseAvdWhenMinimized_toggled(pauseAvdWhenMinimized);
 
     const auto disablePinchToZoom =
-            settings.value(Ui::Settings::DISABLE_PINCH_TO_ZOOM, false).toBool();
+            settings.value(Ui::Settings::DISABLE_PINCH_TO_ZOOM, true).toBool();
     mUi->set_disablePinchToZoom->setChecked(disablePinchToZoom);
     on_set_disablePinchToZoom_toggled(disablePinchToZoom);
 
