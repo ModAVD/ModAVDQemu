@@ -5035,7 +5035,25 @@ void EmulatorQtWindow::slot_nestedWarningMessageAccepted() {
     }
 }
 
+void EmulatorQtWindow::followGuestRotation(SkinRotation rot) {
+    mFollowGuestRotation = true;
+    if (rot != mOrientation) {
+        if ((rot & 1) != (mOrientation & 1)) {
+            prepareLeanRotation();
+        }
+        applySkinRotation(rot);
+    }
+}
+
 void EmulatorQtWindow::rotateSkin(SkinRotation rot) {
+    // The virtual sensors report the physical pose. A fixed-orientation app
+    // can draw in a different orientation in the lean window.
+    if (!mFollowGuestRotation) {
+        applySkinRotation(rot);
+    }
+}
+
+void EmulatorQtWindow::applySkinRotation(SkinRotation rot) {
     // Hack. Notify the parent container that we're rotating, so it doesn't
     // start a regular scaling timer: we know that the scale is correct as
     // it was correct before the rotation.
