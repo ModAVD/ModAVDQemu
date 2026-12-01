@@ -14,6 +14,7 @@
 #pragma once
 
 #include <QObject>
+#include <QProcess>
 
 #include <functional>
 #include <memory>
@@ -62,6 +63,8 @@ public:
                       WindowRotator rotateWindow,
                       InitialRotation initialRotation);
 
+    ~LeanRotateControl() override;
+
     // Disables the button for good when there is no adb or no adb server of
     // the manager's to talk to; called once the window is up, as the volume
     // control's. Otherwise starts setting the guest's display rotation to the
@@ -72,8 +75,11 @@ private:
     void startBootSync();
     void bootSyncDone(bool success);
     void rotate();
-    void guestRotated(int to, bool success);
+    void guestRotated(int to, bool portrait, bool success);
+    void waitForSave();
+    void saveFinished(bool success);
 
+    QProcess mSave;
     LeanTitleBar* mTitleBar;
     AdbGetter mAdb;
     TargetGetter mTarget;
@@ -83,6 +89,6 @@ private:
     bool mAdbUsable = true;
     // The guest is at the start's display rotation and has booted.
     bool mReady = false;
-    // A click's guest command has not come back yet.
+    // Keep clicks in order through the guest command and the config write.
     bool mRotating = false;
 };
