@@ -100,5 +100,46 @@ std::vector<std::string> resetUserRotationWords(int lastSet, int initial);
 // The adb arguments.
 std::vector<std::string> bootUserRotationArgs(int userRotation);
 
+// The title bar's light and dark looks (ModAVD#386), the manager's theme.
+enum class Theme {
+    System,
+    Light,
+    Dark,
+};
+
+// The theme MODAVD_THEME (|value|, null when not set) asks for: "light",
+// "dark" or "system", in any case. Anything else, or not set, is System.
+Theme themeFromEnv(const char* value);
+
+// Whether the title bar is drawn dark: Light and Dark as they say, System as
+// Windows has it for apps (AppsUseLightTheme, |systemAppsLight|).
+bool themeIsDark(Theme theme, bool systemAppsLight);
+
+// One look of the title bar: CSS colours for the Qt style sheet and the icon
+// set the buttons take their icons from.
+struct Palette {
+    const char* background;
+    const char* text;
+    // A button under the mouse, and pressed.
+    const char* hover;
+    const char* pressed;
+    const char* divider;
+    // ":/light/" (icons drawn dark) or ":/dark/" (icons drawn light).
+    const char* iconSet;
+    // A disabled button's icon is drawn at this opacity over the background:
+    // greyed out, but still there, as while the guest boots (ModAVD#387).
+    double disabledOpacity;
+};
+
+// The light or dark palette. Keep them the same as the manager's top bar
+// colours in internal/ui/web/app.css (ModAVDManager), so that the title bar
+// matches the manager and the boot cover it draws under the title bar.
+const Palette& palette(bool dark);
+
+// The close button under the mouse and pressed, in both themes: red with a
+// white cross (the ":/dark/" close icon), as Windows 11 draws it.
+extern const char kCloseHover[];
+extern const char kClosePressed[];
+
 }  // namespace lean_title_bar
 }  // namespace android

@@ -119,5 +119,75 @@ std::vector<std::string> bootUserRotationArgs(int userRotation) {
                     "x$(getprop sys.boot_completed) = x1 ]; do sleep 0.2; "
                     "done"};
 }
+
+Theme themeFromEnv(const char* value) {
+    if (!value) {
+        return Theme::System;
+    }
+    const auto is = [value](const char* word) {
+        size_t i = 0;
+        for (; word[i]; ++i) {
+            const char c = value[i];
+            const char lower = (c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c;
+            if (lower != word[i]) {
+                return false;
+            }
+        }
+        return value[i] == '\0';
+    };
+    if (is("light")) {
+        return Theme::Light;
+    }
+    if (is("dark")) {
+        return Theme::Dark;
+    }
+    return Theme::System;
+}
+
+bool themeIsDark(Theme theme, bool systemAppsLight) {
+    switch (theme) {
+        case Theme::Light:
+            return false;
+        case Theme::Dark:
+            return true;
+        case Theme::System:
+            break;
+    }
+    return !systemAppsLight;
+}
+
+// Keep these the same as the manager's top bar colours in ModAVDManager
+// internal/ui/web/app.css (ModAVD#386), light from :root, dark from
+// :root[data-theme="dark"]:
+//   background  --bg (the top bar's --top-bg is --bg at .86 over --bg)
+//   text        --text
+//   hover       --hover over --bg
+//   pressed     --press over --bg
+//   divider     --line-2
+const Palette& palette(bool dark) {
+    static const Palette kLight = {
+            "#F6F1EB",  // --bg
+            "#34221D",  // --text
+            "#EDE6E0",  // --hover, rgba(74, 44, 37, .055) over #F6F1EB
+            "#E7DFD9",  // --press, rgba(74, 44, 37, .09) over #F6F1EB
+            "#DCCDBF",  // --line-2
+            ":/light/",
+            0.5,
+    };
+    static const Palette kDark = {
+            "#16110F",  // --bg
+            "#F7EADB",  // --text
+            "#241E1B",  // --hover, rgba(253, 239, 220, .06) over #16110F
+            "#2D2724",  // --press, rgba(253, 239, 220, .1) over #16110F
+            "#43362E",  // --line-2
+            ":/dark/",
+            0.4,
+    };
+    return dark ? kDark : kLight;
+}
+
+const char kCloseHover[] = "#C42B1C";
+const char kClosePressed[] = "rgba(196, 43, 28, 0.9)";
+
 }  // namespace lean_title_bar
 }  // namespace android

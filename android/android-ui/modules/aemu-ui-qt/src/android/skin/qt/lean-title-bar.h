@@ -32,6 +32,10 @@ class QResizeEvent;
 // right (lean_title_bar::items()). It shows the title and icon of the window
 // it sits in. Moving the window by the title bar, and the system menu, are
 // the window's (WindowsLeanFrame); this only has the buttons.
+//
+// It is drawn light or dark as the manager's theme (ModAVD#386): MODAVD_THEME
+// is light, dark or system (the default); system follows Windows' app mode
+// and changes with it.
 class LeanTitleBar : public QWidget {
     Q_OBJECT
 
@@ -40,6 +44,10 @@ public:
     static constexpr int kHeight = 32;
 
     LeanTitleBar(QWidget* window, bool volumeShown);
+
+    // Whether the lean window is drawn dark now: MODAVD_THEME, and for system
+    // Windows' AppsUseLightTheme. The window's border follows it too.
+    static bool darkTheme();
 
     // Where the buttons start, in logical pixels from the left edge.
     int buttonsLeft() const;
@@ -84,6 +92,10 @@ protected:
 
 private:
     QPushButton* addButton(const char* icon, const QString& tip, int iconSize);
+    // Draws the title bar light or dark, as darkTheme() is now.
+    void applyTheme();
+    // The button's icon from the theme's icon set.
+    void updateButtonIcon(QPushButton* button);
     void updateGuestButtons();
     void updateTitle();
     void updateIcon();
@@ -108,4 +120,7 @@ private:
     // Whether the button shows restore.
     bool mShowsRestore = false;
     bool mMaximizeHot = false;
+    bool mDark = true;
+    // The mouse over the close button, which shows a white cross on red then.
+    bool mCloseHot = false;
 };

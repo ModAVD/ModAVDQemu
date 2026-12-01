@@ -66,6 +66,46 @@ TEST(LeanTitleBarLogic, AdbServerPortUsable) {
     EXPECT_FALSE(tb::adbServerPortUsable("20089 "));
 }
 
+TEST(LeanTitleBarLogic, ThemeFromEnv) {
+    // The manager passes MODAVD_THEME=light|dark|system (ModAVD#386).
+    EXPECT_EQ(tb::themeFromEnv("light"), tb::Theme::Light);
+    EXPECT_EQ(tb::themeFromEnv("dark"), tb::Theme::Dark);
+    EXPECT_EQ(tb::themeFromEnv("system"), tb::Theme::System);
+    EXPECT_EQ(tb::themeFromEnv("Light"), tb::Theme::Light);
+    EXPECT_EQ(tb::themeFromEnv("DARK"), tb::Theme::Dark);
+    // Not set, or not known: follow the system.
+    EXPECT_EQ(tb::themeFromEnv(nullptr), tb::Theme::System);
+    EXPECT_EQ(tb::themeFromEnv(""), tb::Theme::System);
+    EXPECT_EQ(tb::themeFromEnv("auto"), tb::Theme::System);
+    EXPECT_EQ(tb::themeFromEnv("lightx"), tb::Theme::System);
+    EXPECT_EQ(tb::themeFromEnv("ligh"), tb::Theme::System);
+    EXPECT_EQ(tb::themeFromEnv(" dark"), tb::Theme::System);
+}
+
+TEST(LeanTitleBarLogic, ThemeIsDark) {
+    EXPECT_FALSE(tb::themeIsDark(tb::Theme::Light, false));
+    EXPECT_FALSE(tb::themeIsDark(tb::Theme::Light, true));
+    EXPECT_TRUE(tb::themeIsDark(tb::Theme::Dark, false));
+    EXPECT_TRUE(tb::themeIsDark(tb::Theme::Dark, true));
+    // AppsUseLightTheme.
+    EXPECT_FALSE(tb::themeIsDark(tb::Theme::System, true));
+    EXPECT_TRUE(tb::themeIsDark(tb::Theme::System, false));
+}
+
+TEST(LeanTitleBarLogic, Palette) {
+    // Light draws the icons dark, dark draws them light.
+    EXPECT_STREQ(tb::palette(false).iconSet, ":/light/");
+    EXPECT_STREQ(tb::palette(true).iconSet, ":/dark/");
+    EXPECT_STRNE(tb::palette(false).background, tb::palette(true).background);
+    for (bool dark : {false, true}) {
+        const tb::Palette& p = tb::palette(dark);
+        EXPECT_STRNE(p.hover, p.background);
+        EXPECT_STRNE(p.pressed, p.hover);
+        EXPECT_GT(p.disabledOpacity, 0.0);
+        EXPECT_LT(p.disabledOpacity, 1.0);
+    }
+}
+
 TEST(LeanTitleBarLogic, ShowVolumePanelArgs) {
     // su first (the shell's own cmd media_session is refused on API 34), the
     // shell after; --adj same shows the panel without changing the volume.

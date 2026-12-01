@@ -59,6 +59,9 @@
         <file alias="home">images/light/System_Home_678.svg</file>
         <file alias="laptop_mode">images/light/laptop_mode.svg</file>
         <file alias="minimize">images/light/ic_remove_678_48dp.svg</file>
+        <!-- The lean title bar's maximize / restore button in the light theme (ModAVD#386) -->
+        <file alias="window_maximize">images/light/ic_window_maximize_678_48dp.svg</file>
+        <file alias="window_restore">images/light/ic_window_restore_678_48dp.svg</file>
         <file alias="more">images/light/ic_more_horiz_678_48dp.svg</file>
         <file alias="overview">images/light/System_Overview_678.svg</file>
         <file alias="meta">images/light/meta.svg</file>
