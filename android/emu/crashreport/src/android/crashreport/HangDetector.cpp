@@ -31,14 +31,17 @@ class HangDetector::LooperWatcher {
 public:
     LooperWatcher(base::Looper* looper,
                   std::chrono::milliseconds hangTimeout,
-                  std::chrono::milliseconds hangCheckTimeout);
+                  std::chrono::milliseconds hangCheckTimeout,
+                  std::chrono::milliseconds stillHangingLogInterval,
+                  OnHang onHang);
     ~LooperWatcher();
 
     LooperWatcher(LooperWatcher&&) = default;
 
     void startHangCheck();
     void cancelHangCheck();
-    void process(const HangCallback& hangCallback);
+    void process(const HangCallback& hangCallback,
+                 const EventListener& eventListener);
 
 private:
     void startHangCheckLocked();
@@ -56,15 +59,30 @@ private:
 
     static constexpr int kMaxHangCount = 2;
     int mHangCount = 0;
+
+    // MAS (ModAVD#352), used with OnHang::kKeepWatching.
+    const OnHang mOnHang;
+    const std::chrono::milliseconds mStillHangingLogInterval;
+    // When the heartbeat that went unanswered was posted.
+    std::chrono::high_resolution_clock::time_point mHangStartTime;
+    // When the hang was reported or last said to go on.
+    std::chrono::high_resolution_clock::time_point mHangLogTime;
+    // When the looper last ran a heartbeat.
+    std::chrono::high_resolution_clock::time_point mTaskCompleteTime;
+    bool mHangReported = false;
 };
 
 HangDetector::LooperWatcher::LooperWatcher(
         base::Looper* looper,
         std::chrono::milliseconds hangTimeout,
-        std::chrono::milliseconds hangCheckTimeout)
+        std::chrono::milliseconds hangCheckTimeout,
+        std::chrono::milliseconds stillHangingLogInterval,
+        OnHang onHang)
     : mLooper(looper),
       mTimeout(hangTimeout),
-      mhangCheckTimeout(hangCheckTimeout) {
+      mhangCheckTimeout(hangCheckTimeout),
+      mOnHang(onHang),
+      mStillHangingLogInterval(stillHangingLogInterval) {
     mLooper->addExitListener([this](base::Looper* looper) {
         {
             std::unique_lock<std::mutex> l(*mLock);
@@ -94,9 +112,14 @@ void HangDetector::LooperWatcher::cancelHangCheck() {
     }
     mIsTaskRunning = false;
     mLastCheckTime = std::chrono::high_resolution_clock::now();
+    // MAS (ModAVD#352): a canceled check is not a looper that responded
+    // again. The next check resets the count anyway.
+    mHangCount = 0;
+    mHangReported = false;
 }
 
-void HangDetector::LooperWatcher::process(const HangCallback& hangCallback) {
+void HangDetector::LooperWatcher::process(const HangCallback& hangCallback,
+                                          const EventListener& eventListener) {
     std::unique_lock<std::mutex> l(*mLock);
 
     if (mIsLooperExited) {
@@ -105,6 +128,28 @@ void HangDetector::LooperWatcher::process(const HangCallback& hangCallback) {
     }
 
     const auto now = std::chrono::high_resolution_clock::now();
+    const bool keepWatching = mOnHang == OnHang::kKeepWatching;
+    if (mIsTaskRunning && keepWatching && mHangReported) {
+        // MAS (ModAVD#352): reported already and its heartbeats are still
+        // queued: wait for them, saying once in a while that it goes on.
+        if (now - mHangLogTime < mStillHangingLogInterval) {
+            return;
+        }
+        mHangLogTime = now;
+        const auto hungFor =
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                        now - mHangStartTime);
+        const auto message = base::StringFormat(
+                "thread '%s' still not responding after %lld ms",
+                mLooper->name().data(),
+                static_cast<long long>(hungFor.count()));
+        l.unlock();
+        dwarning("%s", message);
+        if (eventListener) {
+            eventListener(Event::kStillHanging, hungFor, message);
+        }
+        return;
+    }
     if (mIsTaskRunning) {
         // Heuristic: If the looper watcher itself took much longer than
         // mTimeout to fire again, it's possible there was a system-wide
@@ -122,26 +167,66 @@ void HangDetector::LooperWatcher::process(const HangCallback& hangCallback) {
             const auto message = base::StringFormat(
                     "detected a hanging thread '%s'. No response for %d ms",
                     mLooper->name().data(), timePassed.count());
-            ++mHangCount;
-            mLock->unlock();
+            if (mHangCount == 0) {
+                mHangStartTime = mLastCheckTime;
+            }
+            const int hangCount = ++mHangCount;
+            // MAS (ModAVD#352): unlock through |l|. Upstream called
+            // mLock->unlock() and |l| unlocked again when it went out of
+            // scope; with the MSVC runtime the next thread to lock the mutex
+            // then never releases it. Only the crash right after hid that.
+            l.unlock();
 
             derror("%s%s", message,
                    android::base::IsDebuggerAttached()
                            ? ", ignored (debugger attached)"
                            : "");
+            if (eventListener) {
+                eventListener(Event::kHang, timePassed, message);
+            }
 
-            if (mHangCount >= kMaxHangCount && hangCallback &&
+            if (hangCount >= kMaxHangCount && hangCallback &&
                 !android::base::IsDebuggerAttached()) {
                 hangCallback(message);
+                if (keepWatching) {
+                    l.lock();
+                    mHangReported = hangCount == mHangCount;
+                    mHangLogTime = std::chrono::high_resolution_clock::now();
+                }
             } else {
                 // Start another hang check in case something happened to
                 // this previous event.
-                startHangCheckLocked();
+                l.lock();
+                if (!mIsLooperExited) {
+                    startHangCheckLocked();
+                }
             }
         }
-    } else if (now > mLastCheckTime + mhangCheckTimeout) {
-        mHangCount = 0;
-        startHangCheckLocked();
+    } else {
+        // MAS (ModAVD#352): it ran the heartbeat after a hang was logged.
+        std::string recovered;
+        std::chrono::milliseconds hungFor(0);
+        if (keepWatching && mHangCount > 0) {
+            hungFor = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    mTaskCompleteTime - mHangStartTime);
+            recovered = base::StringFormat(
+                    "thread '%s' is responding again after %lld ms",
+                    mLooper->name().data(),
+                    static_cast<long long>(hungFor.count()));
+            mHangCount = 0;
+            mHangReported = false;
+        }
+        if (now > mLastCheckTime + mhangCheckTimeout) {
+            mHangCount = 0;
+            startHangCheckLocked();
+        }
+        if (!recovered.empty()) {
+            l.unlock();
+            dwarning("%s", recovered);
+            if (eventListener) {
+                eventListener(Event::kRecovered, hungFor, recovered);
+            }
+        }
     }
 }
 
@@ -156,12 +241,18 @@ void HangDetector::LooperWatcher::startHangCheckLocked() {
 
 void HangDetector::LooperWatcher::taskComplete() {
     std::unique_lock<std::mutex> l(*mLock);
+    if (mIsTaskRunning) {
+        mTaskCompleteTime = std::chrono::high_resolution_clock::now();
+    }
     mIsTaskRunning = false;
 }
 
-HangDetector::HangDetector(HangCallback&& hangCallback, Timing timing)
+HangDetector::HangDetector(HangCallback&& hangCallback,
+                           Timing timing,
+                           OnHang onHang)
     : mHangCallback(std::move(hangCallback)),
       mTiming(timing),
+      mOnHang(onHang),
       mWorkerThread([this]() { workerThread(); }) {
     mWorkerThread.start();
 }
@@ -173,8 +264,10 @@ HangDetector::~HangDetector() {
 void HangDetector::addWatchedLooper(base::Looper* looper,
                                     std::chrono::milliseconds taskTimeout) {
     std::unique_lock<std::mutex> l(mLock);
-    mLoopers.emplace_back(
-            new LooperWatcher(looper, taskTimeout, mTiming.hangCheckTimeout));
+    mLoopers.emplace_back(new LooperWatcher(looper, taskTimeout,
+                                            mTiming.hangCheckTimeout,
+                                            mTiming.stillHangingLogInterval,
+                                            mOnHang));
     if (!mPaused && !mStopping) {
         mLoopers.back()->startHangCheck();
     }
@@ -239,11 +332,18 @@ void HangDetector::workerThread() {
             continue;
         }
         for (auto&& lw : mLoopers) {
-            lw->process(mHangCallback);
+            lw->process(mHangCallback, mEventListener);
         }
 
         // Check to see if any of the predicates evaluate to true.
-        for (const auto& predicate : mPredicates) {
+        for (size_t i = 0; i < mPredicates.size(); ++i) {
+            const auto& predicate = mPredicates[i];
+            // MAS (ModAVD#352): a predicate stays true once it is (see
+            // addPredicateCheck()); when the process lives on, report it
+            // once instead of every iteration.
+            if (mOnHang == OnHang::kKeepWatching && mPredicateReported[i]) {
+                continue;
+            }
             if (predicate.first()) {
                 const auto message = base::StringFormat(
                         "Failed hang detection predicate: '%s'",
@@ -255,16 +355,24 @@ void HangDetector::workerThread() {
                                : "");
                 if (mHangCallback && !android::base::IsDebuggerAttached()) {
                     mHangCallback(message);
+                    mPredicateReported[i] = true;
                 }
             }
         }
     }
 }
+
+void HangDetector::setEventListenerForTesting(EventListener&& listener) {
+    std::unique_lock<std::mutex> l(mLock);
+    mEventListener = std::move(listener);
+}
+
 HangDetector& HangDetector::addPredicateCheck(HangPredicate&& predicate,
                                               std::string&& msg) {
     std::unique_lock<std::mutex> l(mLock);
     mPredicates.emplace_back(
             std::make_pair(std::move(predicate), std::move(msg)));
+    mPredicateReported.push_back(false);
     return *this;
 }
 
