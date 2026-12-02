@@ -159,6 +159,25 @@ android_add_executable(
 android_upload_symbols(TARGET crash-me DIRECTORY ${ANDROID_SYMBOL_DIR})
 if(WINDOWS_MSVC_X86_64)
   message(WARNING "Windows tests have been disabled due to stability issues")
+  # MAS (ModAVD#352): the HangDetector tests on their own.
+  android_add_test(
+    TARGET android-emu-hangdetector_unittests
+    SRC android/crashreport/HangDetector_unittest.cpp
+    SOURCE_DIR test
+    DEPS android-emu-agents
+         android-emu-base
+         android-emu-base-headers
+         android-emu-base-process
+         android-emu-crashreport
+         android-emu-test-launcher
+         android-emu-utils
+         breakpad_common
+         breakpad_processor
+         crashpad_client
+         crashpad_handler_lib
+         nlohmann_json::nlohmann_json)
+  target_compile_options(android-emu-hangdetector_unittests
+                         PRIVATE -Wno-extern-c-compat)
 else()
   android_add_test(
     TARGET android-emu-crashreport-testing
