@@ -18,6 +18,7 @@
 #include <functional>
 #include <iosfwd>
 #include <memory>
+#include <mutex>
 #include <ostream>
 #include <string>
 #include <unordered_map>
@@ -84,6 +85,12 @@ public:
     // The following two functions write a dump of current process state.
     // Both pass the |message| to the dump writer, so it is sent together with
     // the dump file
+    // MAS (ModAVD#352): GenerateDump() returns at once and writes the dump
+    // from a thread of its own, at most once per process, and only when the
+    // crash handler is running; any other call does nothing, not even the
+    // annotation. The hang detector calls it unless
+    // ANDROID_EMU_HANG_CRASH=1 (then GenerateDumpAndDie()) or
+    // ANDROID_EMU_HANG_DUMP=0 (then nothing but the log line).
     // GenerateDumpAndDie() also doesn't return - it terminates process in a
     // fastest possible way. The process doesn't show/print any message to the
     // user with the possible exception of "Segmentation fault".
@@ -114,6 +121,7 @@ private:
     std::vector<std::unique_ptr<Annotation>> mAnnotations;
     DefaultAnnotationStreambuf mAnnotationBuf{"internal-msg"};
     std::ostream mAnnotationLog{&mAnnotationBuf};
+    std::mutex mAnnotationLogLock;  // MAS (ModAVD#352)
     bool mInitialized{false};
 };
 

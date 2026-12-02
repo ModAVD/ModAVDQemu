@@ -16,10 +16,14 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <atomic>
+#include <exception>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <ostream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -37,6 +41,7 @@
 #include "client/crash_report_database.h"
 #include "client/crashpad_client.h"
 #include "client/settings.h"
+#include "client/simulate_crash.h"
 #include "host-common/crash-handler.h"
 #include "mini_chromium/base/files/file_path.h"
 #include "util/misc/uuid.h"
@@ -85,9 +90,37 @@ void CrashReporter::AppendDump(const char* message) {
 
 HangDetector& CrashReporter::hangDetector() {
     if (!mHangDetector) {
-        mHangDetector = std::make_unique<HangDetector>([](auto message) {
-            CrashReporter::get()->GenerateDumpAndDie(c_str(message));
-        });
+        // MAS (ModAVD#352): a thread that stops responding no longer ends the
+        // emulator. When the whole host stalls (graphics driver, hypervisor)
+        // the emulator is not deadlocked and carries on once the host does;
+        // killing it only loses what the guest has not written back yet.
+        // Log it, keep one minidump, keep watching.
+        //   ANDROID_EMU_HANG_CRASH=1: upstream behaviour, dump and die.
+        //   ANDROID_EMU_HANG_DUMP=0: log only, no minidump.
+        if (System::get()->envGet("ANDROID_EMU_HANG_CRASH") == "1") {
+            dinfo("ANDROID_EMU_HANG_CRASH=1: a hanging thread ends the "
+                  "emulator.");
+            mHangDetector = std::make_unique<HangDetector>([](auto message) {
+                CrashReporter::get()->GenerateDumpAndDie(c_str(message));
+            });
+        } else {
+            const bool dump =
+                    System::get()->envGet("ANDROID_EMU_HANG_DUMP") != "0";
+            if (!dump) {
+                dinfo("ANDROID_EMU_HANG_DUMP=0: no minidump for a hanging "
+                      "thread.");
+            }
+            // Without a dump nothing more than the ERROR line already in the
+            // log: annotations repeated at every hang would fill up.
+            mHangDetector = std::make_unique<HangDetector>(
+                    [dump](auto message) {
+                        if (dump) {
+                            CrashReporter::get()->GenerateDump(c_str(message));
+                        }
+                    },
+                    HangDetector::defaultTiming(),
+                    HangDetector::OnHang::kKeepWatching);
+        }
     }
 
     return *mHangDetector;
@@ -97,7 +130,40 @@ CrashReporter* CrashReporter::get() {
 }
 
 void CrashReporter::GenerateDump(const char* message) {
-    mAnnotationLog << message;
+    // MAS (ModAVD#352): a minidump without ending the process, at most one
+    // per process: they all go to one database that keeps only the newest
+    // few, and must not push out the dump of a real crash. The message goes
+    // into the annotations only with that dump: they are 8 KiB, and the
+    // reason of a later real crash must still fit.
+    //
+    // The caller may be the hang detector's thread holding its locks, and
+    // DumpWithoutCrash() waits for crashpad_handler without a timeout while
+    // the handler suspends the whole process to write the dump. So it runs
+    // on a thread of its own and this returns at once.
+    static std::atomic<bool> sDumpStarted{false};
+    if (!active() || sDumpStarted.exchange(true)) {
+        return;
+    }
+    passDumpMessage(message);
+    auto dump = [] {
+        dinfo("Writing a minidump of the emulator without ending it.");
+        CRASHPAD_SIMULATE_CRASH();
+        // It also returns when crashpad_handler could not be reached; that
+        // is logged on its own.
+        dinfo("Request for a minidump of the running emulator returned.");
+    };
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+    try {
+        std::thread(dump).detach();
+    } catch (const std::exception& e) {
+        sDumpStarted.store(false);
+        dwarning("Could not start a thread for the minidump: %s", e.what());
+    }
+#else
+    // Built with -fno-exceptions (not Windows): failing to start a thread
+    // aborts, as any other std::thread here does.
+    std::thread(dump).detach();
+#endif
 }
 
 static const char* formatConsent(CrashConsent::Consent c) {
@@ -151,6 +217,9 @@ void CrashReporter::SetExitMode(const char* message) {
 }
 
 void CrashReporter::passDumpMessage(const char* message) {
+    // MAS (ModAVD#352): the hang detector's thread writes here too now,
+    // while other threads may append theirs.
+    std::lock_guard<std::mutex> l(mAnnotationLogLock);
     mAnnotationLog << message;
 }
 

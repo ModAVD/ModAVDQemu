@@ -57,13 +57,48 @@ public:
         const std::chrono::milliseconds hangLoopIterationTimeout;
         // Timeout between hang checks.
         const std::chrono::milliseconds hangCheckTimeout;
+        // MAS (ModAVD#352): with OnHang::kKeepWatching, the shortest time
+        // between two "still not responding" lines for one looper.
+        const std::chrono::milliseconds stillHangingLogInterval =
+                std::chrono::minutes(1);
+    };
+
+    // MAS (ModAVD#352): what happens once |hangCallback| has been called for
+    // a looper that stopped responding.
+    enum class OnHang {
+        // Upstream: the callback is not expected to return (it crashes the
+        // process), the looper is not checked again.
+        kStop,
+        // The callback returns and the looper stays watched: while it hangs,
+        // a "still not responding" line at most once per
+        // |stillHangingLogInterval|, one line when it responds again, then
+        // its checks start over so the next hang is reported too. A
+        // predicate that holds is reported once.
+        kKeepWatching,
     };
 
     using HangCallback = std::function<void(std::string_view message)>;
     using HangPredicate = std::function<bool()>;
 
-    HangDetector(HangCallback&& hangCallback, Timing timing = defaultTiming());
+    // MAS (ModAVD#352): what a looper watcher logged, so tests need not
+    // parse the log. |duration| is how long the looper has not responded.
+    enum class Event { kHang, kStillHanging, kRecovered };
+    using EventListener = std::function<void(Event event,
+                                             std::chrono::milliseconds duration,
+                                             std::string_view message)>;
+
+    static constexpr Timing defaultTiming() {
+        return {.hangLoopIterationTimeout = std::chrono::seconds(5),
+                .hangCheckTimeout = std::chrono::seconds(15)};
+    }
+
+    HangDetector(HangCallback&& hangCallback,
+                 Timing timing = defaultTiming(),
+                 OnHang onHang = OnHang::kStop);
     ~HangDetector();
+
+    // Called on the detector's thread, after the line is logged.
+    void setEventListenerForTesting(EventListener&& listener);
 
     void addWatchedLooper(
             base::Looper* looper,
@@ -86,11 +121,6 @@ private:
     void workerThread();
 
 private:
-    static constexpr Timing defaultTiming() {
-        return {.hangLoopIterationTimeout = std::chrono::seconds(5),
-                .hangCheckTimeout = std::chrono::seconds(15)};
-    }
-
     std::chrono::milliseconds hangTimeoutMs();
 
     // A class that watches a single looper.
@@ -99,8 +129,12 @@ private:
     const HangCallback mHangCallback;
 
     const Timing mTiming;
+    const OnHang mOnHang;
+    EventListener mEventListener;
     std::vector<std::unique_ptr<LooperWatcher>> mLoopers;
     std::vector<std::pair<HangPredicate, std::string>> mPredicates;
+    // Parallel to |mPredicates|: the callback was called for it.
+    std::vector<bool> mPredicateReported;
     std::vector<std::unique_ptr<StatefulHangdetector>> mRegistered;
 
     int mPaused = 0;
