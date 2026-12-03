@@ -770,9 +770,15 @@ void multitouch_update(MTESource source,
         }
         _touch_down(mts_state, &data->u.multi_touch_point, dx, dy);
     } else if (data->type == kEventTouchUpdate) {
-        _touch_update(mts_state, &data->u.multi_touch_point, dx, dy, slot_index);
+        // A full device can refuse a contact's down. Its later events still
+        // arrive with that source id and have no guest slot to update.
+        if (slot_index >= 0) {
+            _touch_update(mts_state, &data->u.multi_touch_point, dx, dy, slot_index);
+        }
     } else if (data->type == kEventTouchEnd) {
-        _touch_release(mts_state, slot_index);
+        if (slot_index >= 0) {
+            _touch_release(mts_state, slot_index);
+        }
     } else {
         assert(1 == 2 && "Event type not supported");
         return;

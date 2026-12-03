@@ -318,6 +318,8 @@ extern WinsysPreferredGlesApiLevel skin_winsys_get_preferred_gles_apilevel() {
     return WINSYS_GLESAPILEVEL_PREFERENCE_AUTO;
 }
 
+void skin_winsys_keymap_guest_state(bool, bool) {}
+
 extern void skin_winsys_quit_request() {
     D(__FUNCTION__);
 

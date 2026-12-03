@@ -58,6 +58,8 @@ typedef enum {
     kEventAddDisplay,
     kEventRemoveDisplay,
     kEventSetFoldedSkin,
+    kEventKeymapModifierDown,
+    kEventKeymapModifierUp,
 } SkinEventType;
 
 // The numeric values represent the bit positions in the button state
