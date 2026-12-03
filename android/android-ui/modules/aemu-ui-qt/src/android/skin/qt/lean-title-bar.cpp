@@ -40,6 +40,7 @@
 #include <utility>
 
 #include "android/lean-title-bar-logic.h"
+#include "android/skin/qt/modavd-keymap-editor.h"
 #include "android/lean-window-frame.h"
 
 namespace {
@@ -151,7 +152,7 @@ bool LeanTitleBar::darkTheme() {
                            theme == tb::Theme::System ? systemAppsLight() : true);
 }
 
-LeanTitleBar::LeanTitleBar(QWidget* window, bool volumeShown)
+LeanTitleBar::LeanTitleBar(QWidget* window, bool volumeShown, bool keymapShown)
     : QWidget(window), mWindow(window) {
     setObjectName(QStringLiteral("leanTitleBar"));
     setAttribute(Qt::WA_StyledBackground);
@@ -175,6 +176,12 @@ LeanTitleBar::LeanTitleBar(QWidget* window, bool volumeShown)
     mTitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     mTitle->setTextFormat(Qt::PlainText);
     layout->addWidget(mTitle, 1, Qt::AlignVCenter);
+
+    if (keymapShown) {
+        mKeymap = addButton("keyboard", modavdKeymapEditorTitle(), kWindowIconSize);
+        mKeymap->setObjectName(QStringLiteral("modavdKeymapButton"));
+        layout->addWidget(mKeymap);
+    }
 
     // The screenshot and volume icons are drawn at the window buttons' size,
     // as on the side toolbar.
@@ -252,7 +259,7 @@ void LeanTitleBar::applyTheme() {
     }
     mDark = dark;
     setStyleSheet(themeStyleSheet(tb::palette(mDark)));
-    for (QPushButton* button : {mScreenshot, mVolume, mRotate, mBack, mHome,
+    for (QPushButton* button : {mKeymap, mScreenshot, mVolume, mRotate, mBack, mHome,
                                 mMinimize, mMaximize, mClose}) {
         if (button) {
             updateButtonIcon(button);
@@ -290,7 +297,8 @@ QPushButton* LeanTitleBar::addButton(const char* icon,
 
 int LeanTitleBar::buttonsLeft() const {
     // The first button shown; back or home may be hidden for some AVDs.
-    for (QWidget* widget : {static_cast<QWidget*>(mScreenshot),
+    for (QWidget* widget : {static_cast<QWidget*>(mKeymap),
+                            static_cast<QWidget*>(mScreenshot),
                             static_cast<QWidget*>(mVolume),
                             static_cast<QWidget*>(mRotate),
                             static_cast<QWidget*>(mBack),
@@ -326,6 +334,7 @@ void LeanTitleBar::setBootCovered(bool covered) {
 
 void LeanTitleBar::updateGuestButtons() {
     const bool enabled = mButtonsEnabled && !mBootCovered;
+    if (mKeymap) mKeymap->setEnabled(enabled);
     for (QPushButton* button : {mScreenshot, mBack, mHome}) {
         button->setEnabled(enabled);
     }

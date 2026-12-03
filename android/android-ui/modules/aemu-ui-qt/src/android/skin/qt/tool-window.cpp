@@ -96,6 +96,8 @@
 #include "android/skin/qt/lean-display-rotation.h"
 #include "android/skin/qt/lean-rotate.h"
 #include "android/skin/qt/lean-title-bar.h"
+#include "android/skin/qt/modavd-keymap-editor.h"
+#include "android/skin/qt/modavd-keymap-save.h"
 #include "android/skin/qt/lean-volume.h"
 #include "android/skin/qt/posture-selection-dialog.h"
 #include "android/skin/qt/qt-settings.h"
@@ -986,7 +988,8 @@ void ToolWindow::createLeanTitleBar() {
     const bool volumeShown = android::lean_title_bar::volumeButtonShown(
             options->audio, options->no_audio || options->noaudio);
     mLeanTitleBar = new LeanTitleBar(mEmulatorWindow->containerWindow(),
-                                     volumeShown);
+                                    volumeShown, modavd::keymap::hasEditorContext());
+    attachModavdKeymapEditor(mLeanTitleBar->keymapButton(), mEmulatorWindow);
     // Room for it from the start, before the guest screen is placed.
     mEmulatorWindow->containerWindow()->setLeanTitleBarHeight(
             LeanTitleBar::kHeight);
