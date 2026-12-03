@@ -17,6 +17,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
+#include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -414,6 +415,7 @@ class KeymapEditor : public QDialog {
     void changeParameter(int value);
     void proceed(const std::function<void()>& next);
     void save(bool enable, const std::function<void(bool)>& next = {});
+    void saveCopy(const std::function<void()>& next = {});
     void pause();
 
     QJsonArray bindings() const;
@@ -431,6 +433,7 @@ class KeymapEditor : public QDialog {
     std::optional<Drag> mDrag;
     bool mBusy = false;
     bool mCollapsed = false;
+    bool mSnapshotPaused = false;
 
     QLabel* mRuntime = nullptr;
     QLabel* mNotice = nullptr;
@@ -452,6 +455,7 @@ class KeymapEditor : public QDialog {
     QSlider* mOpacity = nullptr;
     QPushButton* mSave = nullptr;
     QPushButton* mEnable = nullptr;
+    QPushButton* mCopy = nullptr;
     QPushButton* mPause = nullptr;
     QPushButton* mCancel = nullptr;
 };
@@ -591,6 +595,7 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
     mCancel = button(finishing, ui("Cancel", "取消"), [this] { reject(); });
     mSave = button(finishing, ui("Save", "保存"),
                    [this] { save(mSaved.value("enabled").toBool()); });
+    mCopy = button(finishing, ui("Save a copy…", "另存副本…"), [this] { saveCopy(); });
     mEnable = button(finishing, ui("Save and enable", "保存并启用"), [this] {
         save(true, [this](bool applied) {
             if (applied) {
@@ -598,6 +603,10 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
             }
         });
     });
+    const bool standalone = modavd::keymap::isStandaloneSnapshot();
+    mSave->setVisible(!standalone);
+    mEnable->setVisible(!standalone);
+    mCopy->setVisible(standalone);
     layout->addLayout(finishing);
     setMinimumWidth(320);
     setTabOrder(mProfiles, mClone);
@@ -650,6 +659,7 @@ void KeymapEditor::openEditor() {
 }
 
 void KeymapEditor::reloadDraft() {
+    mCopy->setVisible(modavd::keymap::isStandaloneSnapshot());
     mLoadError.clear();
     mSaved = modavd::keymap::loadDocument(&mLoadError);
     mNotice->clear();
@@ -760,6 +770,7 @@ void KeymapEditor::refresh() {
     mOpacity->setEnabled(mHints->isChecked());
     mSave->setEnabled(!mBusy && valid && mDraft != mSaved);
     mEnable->setEnabled(!mBusy && hasProfile && compatible);
+    mCopy->setEnabled(!mBusy && valid);
     mPause->setEnabled(!mBusy && valid);
     mCancel->setEnabled(!mBusy);
     if (!valid) {
@@ -1179,14 +1190,20 @@ void KeymapEditor::proceed(const std::function<void()>& next) {
                     ui("This draft has unsaved changes.", "草稿中有未保存的修改。"),
                     QMessageBox::NoButton, this);
     auto* saveButton =
-        box.addButton(ui("Save and continue", "保存并继续"), QMessageBox::AcceptRole);
+        box.addButton(modavd::keymap::isStandaloneSnapshot()
+                          ? ui("Save a copy and continue", "另存副本并继续")
+                          : ui("Save and continue", "保存并继续"), QMessageBox::AcceptRole);
     auto* discard =
         box.addButton(ui("Discard changes", "放弃修改"), QMessageBox::DestructiveRole);
     auto* cancel = box.addButton(ui("Keep editing", "继续编辑"), QMessageBox::RejectRole);
     box.setDefaultButton(cancel);
     box.exec();
     if (box.clickedButton() == saveButton) {
-        save(mSaved.value("enabled").toBool(), [next](bool) { next(); });
+        if (modavd::keymap::isStandaloneSnapshot()) {
+            saveCopy(next);
+        } else {
+            save(mSaved.value("enabled").toBool(), [next](bool) { next(); });
+        }
     } else if (box.clickedButton() == discard) {
         mUndo.clear();
         applyDraft(mSaved);
@@ -1235,6 +1252,7 @@ void KeymapEditor::save(bool enable, const std::function<void(bool)>& next) {
             mBusy = false;
             if (!error.isEmpty()) {
                 refresh();
+                mCopy->show();
                 mNotice->setText(error);
                 return;
             }
@@ -1247,6 +1265,7 @@ void KeymapEditor::save(bool enable, const std::function<void(bool)>& next) {
             const bool applied =
                 reloaded &&
                 (!enablesMapping || viewportMatches(mWindow, selectedProfile(saved)));
+            mCopy->hide();
             mSaved = std::move(saved);
             mUndo.clear();
             applyDraft(mSaved);
@@ -1259,8 +1278,49 @@ void KeymapEditor::save(bool enable, const std::function<void(bool)>& next) {
         });
 }
 
+void KeymapEditor::saveCopy(const std::function<void()>& next) {
+    if (mBusy || mDraft.isEmpty()) {
+        return;
+    }
+    const bool standalone = modavd::keymap::isStandaloneSnapshot();
+    QFileDialog picker(this, standalone ? ui("Save a keymap snapshot", "另存按键映射快照")
+                                        : ui("Export draft profiles", "导出草稿方案"));
+    picker.setAcceptMode(QFileDialog::AcceptSave);
+    picker.setNameFilter(standalone
+        ? ui("Keymap snapshots (*.snapshot.json)", "按键映射快照 (*.snapshot.json)")
+        : ui("ModAVD keymaps (*.modavd-keymap.json)", "ModAVD 按键方案 (*.modavd-keymap.json)"));
+    picker.setDefaultSuffix(standalone ? "snapshot.json" : "modavd-keymap.json");
+    picker.setOption(QFileDialog::DontConfirmOverwrite);
+    if (!picker.exec()) {
+        return;
+    }
+    const QString path = picker.selectedFiles().first();
+    mBusy = true;
+    refresh();
+    modavd::keymap::saveDraftCopy(this, path, mDraft, [this, next, path](QString error) {
+        mBusy = false;
+        if (error.isEmpty() && modavd::keymap::isStandaloneSnapshot()) {
+            mSaved = mDraft;
+        }
+        refresh();
+        mNotice->setText(error.isEmpty() ? ui("Saved a copy to %1", "副本已保存到 %1").arg(path)
+                                         : error);
+        if (error.isEmpty() && next) {
+            next();
+        }
+    });
+}
+
 void KeymapEditor::pause() {
     if (mBusy || mSaved.isEmpty()) {
+        return;
+    }
+    if (modavd::keymap::isStandaloneSnapshot()) {
+        mSnapshotPaused = !mSnapshotPaused;
+        mWindow->setKeymapPaused(mSnapshotPaused);
+        mPause->setText(mSnapshotPaused ? ui("Resume", "恢复") : ui("Pause", "暂停"));
+        mNotice->setText(mSnapshotPaused ? ui("Paused for this session.", "本次会话已暂停。")
+                                         : ui("Session pause cleared.", "已取消本次会话暂停。"));
         return;
     }
     mWindow->setKeymapPaused(true);
@@ -1282,6 +1342,9 @@ void KeymapEditor::pause() {
         mBusy = false;
         if (!error.isEmpty()) {
             refresh();
+            if (mDraft != mSaved) {
+                mCopy->show();
+            }
             mNotice->setText(
                 ui("Paused for this session. %1", "本次会话已暂停。%1").arg(error));
             return;
