@@ -1,0 +1,304 @@
+// Copyright 2026 ModAVD contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+#include "android/skin/qt/modavd-keymap-save.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLocale>
+#include <QProcess>
+#include <QTimer>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+#include <utility>
+
+namespace modavd::keymap {
+namespace {
+
+QString message(const char* english, const char* chinese) {
+    return QString::fromUtf8(QLocale::system().language() == QLocale::Chinese ? chinese
+                                                                              : english);
+}
+
+QString documentPath() { return qEnvironmentVariable("MODAVD_KEYMAP_DOCUMENT"); }
+
+QJsonObject parseDocument(const QByteArray& bytes) {
+    if (bytes.size() > kMaxDocumentBytes) {
+        return {};
+    }
+    const QJsonObject document = QJsonDocument::fromJson(bytes).object();
+    if (document.value("schemaVersion").toInt() != 1 ||
+        document.value("revision").toInteger(-1) < 0 ||
+        !document.value("enabled").isBool() ||
+        !document.value("activeProfileId").isString() ||
+        !document.value("profiles").isArray()) {
+        return {};
+    }
+    return document;
+}
+
+#ifdef _WIN32
+class ChildProcessScope {
+   public:
+    ChildProcessScope() : mJob(CreateJobObjectW(nullptr, nullptr)) {
+        if (mJob) {
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if (!SetInformationJobObject(mJob, JobObjectExtendedLimitInformation, &limits,
+                                         sizeof(limits))) {
+                CloseHandle(mJob);
+                mJob = nullptr;
+            }
+        }
+        SIZE_T size = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+        mAttributes = static_cast<PPROC_THREAD_ATTRIBUTE_LIST>(
+            HeapAlloc(GetProcessHeap(), 0, size));
+        if (mAttributes && !InitializeProcThreadAttributeList(mAttributes, 1, 0, &size)) {
+            HeapFree(GetProcessHeap(), 0, mAttributes);
+            mAttributes = nullptr;
+        }
+    }
+
+    ~ChildProcessScope() {
+        if (mJob) {
+            CloseHandle(mJob);
+        }
+        if (mAttributes) {
+            DeleteProcThreadAttributeList(mAttributes);
+            HeapFree(GetProcessHeap(), 0, mAttributes);
+        }
+    }
+
+    void restrictHandles(QProcess::CreateProcessArguments* args) {
+        mStartup.StartupInfo = *args->startupInfo;
+        mHandles[0] = mStartup.StartupInfo.hStdInput;
+        mHandles[1] = mStartup.StartupInfo.hStdOutput;
+        mHandles[2] = mStartup.StartupInfo.hStdError;
+        if (!mJob || !mAttributes ||
+            !UpdateProcThreadAttribute(mAttributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                       mHandles, sizeof(mHandles), nullptr, nullptr)) {
+            // Fail process creation without ever falling back to broad inheritance.
+            args->applicationName = L"?";
+            args->inheritHandles = FALSE;
+            return;
+        }
+        mStartup.StartupInfo.cb = sizeof(mStartup);
+        mStartup.lpAttributeList = mAttributes;
+        args->startupInfo = &mStartup.StartupInfo;
+        args->flags |= EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_SUSPENDED;
+        mProcess = args->processInformation;
+    }
+
+    bool resume() const {
+        return mProcess && AssignProcessToJobObject(mJob, mProcess->hProcess) &&
+               ResumeThread(mProcess->hThread) != DWORD(-1);
+    }
+
+   private:
+    HANDLE mJob = nullptr;
+    HANDLE mHandles[3]{};
+    PPROC_THREAD_ATTRIBUTE_LIST mAttributes = nullptr;
+    STARTUPINFOEXW mStartup{};
+    PROCESS_INFORMATION* mProcess = nullptr;
+};
+
+class SaveProcess : public QProcess {
+   public:
+    SaveProcess(QObject* owner, std::function<void(QJsonObject, QString)> finished)
+        : QProcess(owner), mFinished(std::move(finished)) {
+        setCreateProcessArgumentsModifier([this](CreateProcessArguments* args) {
+            args->applicationName = reinterpret_cast<const wchar_t*>(mExecutable.utf16());
+            mChild.restrictHandles(args);
+        });
+        mDeadline.setSingleShot(true);
+        connect(&mDeadline, &QTimer::timeout, this, [this] {
+            abortSave(message("Saving timed out. Your draft is still open.",
+                              "保存超时，草稿仍然保留。"));
+        });
+        connect(this, &QProcess::errorOccurred, this, [this](ProcessError error) {
+            if (error == FailedToStart) {
+                complete({}, message("Could not start the ModAVD keymap CLI.",
+                                     "无法启动 ModAVD 按键映射命令行。"));
+            } else if (error == WriteError) {
+                abortSave(message("Could not send the draft to ModAVD.",
+                                  "无法将草稿发送给 ModAVD。"));
+            }
+        });
+        connect(this, &QProcess::readyReadStandardOutput, this, [this] {
+            mOutput += readAllStandardOutput();
+            if (mOutput.size() > kMaxDocumentBytes) {
+                abortSave(message("The response from ModAVD is too large.",
+                                  "ModAVD 返回的数据过大。"));
+            }
+        });
+        connect(this, &QProcess::readyReadStandardError, this, [this] {
+            mErrors += readAllStandardError();
+            if (mErrors.size() > 65536) {
+                abortSave(message("ModAVD returned too much error output.",
+                                  "ModAVD 返回的错误信息过多。"));
+            }
+        });
+        connect(this, qOverload<int, ExitStatus>(&QProcess::finished), this,
+                [this](int code, ExitStatus status) {
+                    if (!mFailure.isEmpty()) {
+                        complete({}, mFailure);
+                        return;
+                    }
+                    mOutput += readAllStandardOutput();
+                    mErrors += readAllStandardError();
+                    if (status != NormalExit || code != 0) {
+                        const QString details =
+                            QString::fromUtf8(mErrors.left(2048)).trimmed();
+                        complete({}, details.isEmpty()
+                                         ? message("ModAVD could not save the draft.",
+                                                   "ModAVD 无法保存草稿。")
+                                         : details);
+                        return;
+                    }
+                    const QJsonObject saved = parseDocument(mOutput);
+                    complete(
+                        saved,
+                        saved.isEmpty()
+                            ? message("ModAVD returned an invalid save response. Reload "
+                                      "before retrying.",
+                                      "ModAVD 返回了无效的保存结果。重试前请重新加载。")
+                            : QString());
+                });
+    }
+
+    ~SaveProcess() override {
+        // QProcess waits for a running child in its destructor. Its signals
+        // must not reach callbacks owned by the editor being destroyed.
+        disconnect(this, nullptr, this, nullptr);
+        if (state() != NotRunning) {
+            kill();
+        }
+    }
+
+    void begin(const QString& cli, const QStringList& args, QByteArray bytes) {
+        connect(this, &QProcess::started, this, [this, bytes = std::move(bytes)] {
+            if (!mChild.resume()) {
+                abortSave(message("Could not isolate the ModAVD keymap CLI.",
+                                  "无法隔离 ModAVD 按键映射命令行。"));
+                return;
+            }
+            if (write(bytes) != bytes.size()) {
+                abortSave(message("Could not send the draft to ModAVD.",
+                                  "无法将草稿发送给 ModAVD。"));
+                return;
+            }
+            closeWriteChannel();
+        });
+        mExecutable = QDir::toNativeSeparators(cli);
+        mDeadline.start(10000);
+        start(cli, args);
+    }
+
+   private:
+    void abortSave(QString reason) {
+        if (mFailure.isEmpty()) {
+            mFailure = std::move(reason);
+        }
+        kill();
+    }
+
+    void complete(QJsonObject document, QString error) {
+        mDeadline.stop();
+        if (!mFinished) {
+            return;
+        }
+        auto finished = std::move(mFinished);
+        deleteLater();
+        finished(std::move(document), std::move(error));
+    }
+
+    ChildProcessScope mChild;
+    std::function<void(QJsonObject, QString)> mFinished;
+    QTimer mDeadline;
+    QString mExecutable;
+    QByteArray mOutput;
+    QByteArray mErrors;
+    QString mFailure;
+};
+#endif
+
+}  // namespace
+
+bool hasEditorContext() {
+#ifdef _WIN32
+    return QDir::isAbsolutePath(documentPath());
+#else
+    return false;
+#endif
+}
+
+QJsonObject loadDocument(QString* error) {
+    QFile file(documentPath());
+    if (!file.exists()) {
+        return {{"schemaVersion", 1},      {"revision", 0},      {"enabled", false},
+                {"activeProfileId", ""},   {"showHints", false}, {"hintOpacity", 0.75},
+                {"profiles", QJsonArray{}}};
+    }
+    if (!file.open(QIODevice::ReadOnly)) {
+        *error = message("Could not read the keymap document.", "无法读取按键映射文件。");
+        return {};
+    }
+    const QJsonObject document = parseDocument(file.read(kMaxDocumentBytes + 1));
+    if (document.isEmpty()) {
+        *error = message("The keymap document has an invalid or unsupported format.",
+                         "按键映射文件的格式无效或不受支持。");
+    }
+    return document;
+}
+
+void saveDocument(QObject* owner, const QJsonObject& document,
+                  std::function<void(QJsonObject, QString)> finished) {
+#ifdef _WIN32
+    const QString cli = qEnvironmentVariable("MODAVD_KEYMAP_CLI");
+    const QString root = qEnvironmentVariable("MODAVD_KEYMAP_ROOT");
+    bool validInstance = false;
+    const int instance =
+        qEnvironmentVariableIntValue("MODAVD_KEYMAP_INSTANCE", &validInstance);
+    if (QDir::isAbsolutePath(cli) && QFileInfo(cli).isFile() &&
+        QDir::isAbsolutePath(root) && validInstance && instance >= 0) {
+        const QByteArray bytes = QJsonDocument(document).toJson(QJsonDocument::Compact);
+        if (bytes.size() > kMaxDocumentBytes) {
+            finished({},
+                     message("The keymap document is too large.", "按键映射文件过大。"));
+            return;
+        }
+        auto* process = new SaveProcess(owner, std::move(finished));
+        process->begin(cli,
+                       {"--root", root, "keymap", "save", QString::number(instance),
+                        "--expect-revision",
+                        QString::number(document.value("revision").toInteger())},
+                       bytes);
+        return;
+    }
+#else
+    Q_UNUSED(owner);
+    Q_UNUSED(document);
+#endif
+    finished({},
+             message("The ModAVD keymap CLI is unavailable. Your draft is still open.",
+                     "ModAVD 按键映射命令行不可用，草稿仍然保留。"));
+}
+
+}  // namespace modavd::keymap

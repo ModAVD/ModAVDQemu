@@ -37,6 +37,9 @@ android_qt_lib(
       android/skin/qt/left-hand-dialog.cpp
       android/skin/qt/left-hand-dialog.ui
       android/skin/qt/ModalOverlay.cpp
+      android/skin/qt/modavd-keymap-capture.cpp
+      android/skin/qt/modavd-keymap-editor.cpp
+      android/skin/qt/modavd-keymap-save.cpp
       android/skin/qt/mouse-event-handler.cpp
       android/skin/qt/multi-display-widget.cpp
       android/skin/qt/native-event-filter-factory.cpp

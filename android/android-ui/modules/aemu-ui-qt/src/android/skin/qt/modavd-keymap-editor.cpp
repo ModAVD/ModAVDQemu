@@ -1,0 +1,1315 @@
+// Copyright 2026 ModAVD contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+#include "android/skin/qt/modavd-keymap-editor.h"
+
+#include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QInputDialog>
+#include <QJsonArray>
+#include <QKeySequence>
+#include <QLabel>
+#include <QLineEdit>
+#include <QLineF>
+#include <QListWidget>
+#include <QLocale>
+#include <QMenu>
+#include <QMessageBox>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPointer>
+#include <QPushButton>
+#include <QScreen>
+#include <QSet>
+#include <QSignalBlocker>
+#include <QSlider>
+#include <QSpinBox>
+#include <QUndoStack>
+#include <QUuid>
+#include <QVBoxLayout>
+
+#include <algorithm>
+#include <functional>
+#include <optional>
+#include <utility>
+
+#include "android/skin/qt/emulator-container.h"
+#include "android/skin/qt/emulator-qt-window.h"
+#include "android/skin/qt/modavd-keymap-capture.h"
+#include "android/skin/qt/modavd-keymap-save.h"
+#include "android/skin/qt/modavd-keymap.h"
+
+namespace {
+
+QString ui(const char* english, const char* chinese) {
+    return QString::fromUtf8(QLocale::system().language() == QLocale::Chinese ? chinese
+                                                                              : english);
+}
+
+struct Direction {
+    const char* field;
+    const char* defaultCode;
+    const char* name;
+    const char* chinese;
+};
+
+constexpr Direction kDirections[] = {{"up", "KeyW", "Up", "上"},
+                                     {"down", "KeyS", "Down", "下"},
+                                     {"left", "KeyA", "Left", "左"},
+                                     {"right", "KeyD", "Right", "右"}};
+
+QJsonObject selectedProfile(const QJsonObject& document) {
+    const auto id = document.value("activeProfileId");
+    for (const auto& profile : document.value("profiles").toArray()) {
+        if (profile.toObject().value("id") == id) {
+            return profile.toObject();
+        }
+    }
+    return {};
+}
+
+void replaceProfile(QJsonObject* document, const QJsonObject& profile) {
+    auto profiles = document->value("profiles").toArray();
+    for (qsizetype i = 0; i < profiles.size(); ++i) {
+        if (profiles.at(i).toObject().value("id") == profile.value("id")) {
+            profiles.replace(i, profile);
+            document->insert("profiles", profiles);
+            return;
+        }
+    }
+}
+
+QString actionLabel(const QJsonObject& action) {
+    const QString type = action.value("type").toString();
+    if (type == "tap") {
+        return ui("Tap", "点按");
+    }
+    if (type == "hold") {
+        return ui("Hold", "按住");
+    }
+    if (type == "swipe") {
+        return ui("Swipe", "滑动");
+    }
+    if (type == "joystick") {
+        return ui("Joystick", "摇杆");
+    }
+    if (type == "systemKey") {
+        return action.value("key") == "HOME" ? ui("Android Home", "Android 主页")
+                                             : ui("Android Back", "Android 返回");
+    }
+    return ui("Unsupported action", "不支持的动作");
+}
+
+QString keyLabel(QString code) {
+    if (code.startsWith("Key")) {
+        return code.mid(3);
+    }
+    if (code.startsWith("Digit")) {
+        return code.mid(5);
+    }
+    if (code == "Control") {
+        return QStringLiteral("Ctrl");
+    }
+    if (code == "MouseRight") {
+        return ui("Right mouse", "鼠标右键");
+    }
+    if (code == "MouseBack") {
+        return ui("Mouse Back", "鼠标后退侧键");
+    }
+    if (code == "MouseForward") {
+        return ui("Mouse Forward", "鼠标前进侧键");
+    }
+    if (code.startsWith("Arrow")) {
+        return code.mid(5);
+    }
+    return code;
+}
+
+QString triggerLabel(const QJsonObject& trigger) {
+    if (trigger.value("type") == "directional") {
+        QStringList keys;
+        for (const auto& direction : kDirections) {
+            keys << keyLabel(trigger.value(direction.field).toString());
+        }
+        return keys.join(QLatin1Char('/'));
+    }
+    if (trigger.value("type") == "modifier") {
+        return keyLabel(trigger.value("key").toString());
+    }
+    QStringList keys;
+    for (const auto& modifier : trigger.value("modifiers").toArray()) {
+        keys << keyLabel(modifier.toString());
+    }
+    if (trigger.value("code").isString()) {
+        keys << keyLabel(trigger.value("code").toString());
+    }
+    return keys.isEmpty() ? ui("Unbound", "未绑定") : keys.join(QLatin1Char('+'));
+}
+
+QSet<QString> modifiers(const QJsonObject& trigger) {
+    QSet<QString> result;
+    for (const auto& modifier : trigger.value("modifiers").toArray()) {
+        result.insert(modifier.toString());
+    }
+    return result;
+}
+
+QSet<QString> unmodifiedCodes(const QJsonObject& trigger) {
+    QSet<QString> result;
+    if (trigger.value("type") == "directional") {
+        for (const auto& direction : kDirections) {
+            result.insert(trigger.value(direction.field).toString());
+        }
+    } else if (trigger.value("type") == "button" &&
+               trigger.value("modifiers").toArray().isEmpty()) {
+        result.insert(trigger.value("code").toString());
+    }
+    return result;
+}
+
+bool conflicts(const QJsonObject& a, const QJsonObject& b) {
+    const auto aType = a.value("type");
+    const auto bType = b.value("type");
+    if (aType == "modifier") {
+        const auto key = a.value("key").toString();
+        return (bType == "modifier" && b.value("key") == key) ||
+               (a.value("mode") == "immediateHold" && modifiers(b).contains(key));
+    }
+    if (bType == "modifier") {
+        return conflicts(b, a);
+    }
+    if (aType == "directional" || bType == "directional") {
+        return unmodifiedCodes(a).intersects(unmodifiedCodes(b));
+    }
+    return aType == "button" && bType == "button" && a.value("code") == b.value("code") &&
+           a.value("device") == b.value("device") && modifiers(a) == modifiers(b);
+}
+
+QJsonArray pointJson(QPointF point) { return {point.x(), point.y()}; }
+
+QPointF pixelPoint(const QRect& rect, const QJsonValue& value) {
+    const QJsonArray point = value.toArray();
+    if (point.size() != 2) {
+        return {};
+    }
+    return {rect.x() + std::max(0, rect.width() - 1) * point.at(0).toDouble(),
+            rect.y() + std::max(0, rect.height() - 1) * point.at(1).toDouble()};
+}
+
+QPointF joystickPoint(QPointF point, qreal radius, QSize size) {
+    const qreal shortEdge = std::min(size.width(), size.height());
+    const qreal xInset = radius * shortEdge / size.width();
+    const qreal yInset = radius * shortEdge / size.height();
+    return {std::clamp(point.x(), xInset, 1.0 - xInset),
+            std::clamp(point.y(), yInset, 1.0 - yInset)};
+}
+
+QPointF normalizedPoint(const QRect& rect, QPointF point) {
+    return {
+        std::clamp((point.x() - rect.x()) / std::max(1, rect.width() - 1), 0.0, 1.0),
+        std::clamp((point.y() - rect.y()) / std::max(1, rect.height() - 1), 0.0, 1.0)};
+}
+
+constexpr const char* kHandleFields[] = {"point", "from", "to", "center"};
+constexpr qreal kHandleRadius = 16;
+
+QString freshId() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
+
+QJsonObject viewportFor(const EmulatorQtWindow* window) {
+    const QSize size = window->keymapGuestSize();
+    return {{"displayId", 0},
+            {"width", size.width()},
+            {"height", size.height()},
+            {"rotation", window->keymapGuestRotation()}};
+}
+
+bool viewportMatches(const EmulatorQtWindow* window, const QJsonObject& profile) {
+    return modavdKeymapViewportMatches(profile.value("viewport").toObject(),
+                                       window->keymapGuestSize(),
+                                       window->keymapGuestRotation());
+}
+
+class Canvas : public QWidget {
+   public:
+    explicit Canvas(EmulatorQtWindow* window) : QWidget(window) {
+        setAttribute(Qt::WA_NoSystemBackground);
+        setMouseTracking(true);
+        hide();
+    }
+
+    void display(QRect content, QJsonArray bindings, QString selected, bool editing,
+                 qreal opacity) {
+        setGeometry(content);
+        mBindings = std::move(bindings);
+        mSelected = std::move(selected);
+        mEditing = editing;
+        mOpacity = opacity;
+        setAttribute(Qt::WA_TransparentForMouseEvents, !mEditing);
+        setVisible(!content.isEmpty() && (mEditing || !mBindings.isEmpty()));
+        raise();
+        update();
+    }
+
+    std::function<void(QPointF, bool)> movePoint;
+
+   protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setOpacity(mEditing ? 1 : mOpacity);
+        for (const auto& entry : mBindings) {
+            const auto binding = entry.toObject();
+            const auto action = binding.value("action").toObject();
+            const bool selected = binding.value("id") == mSelected;
+            const QColor outline = selected ? QColor(118, 215, 255) : Qt::white;
+            painter.setPen(QPen(outline, selected ? 2.5 : 1.5));
+            painter.setBrush(Qt::NoBrush);
+            if (mEditing && action.value("type") == "swipe") {
+                painter.drawLine(pixelPoint(rect(), action.value("from")),
+                                 pixelPoint(rect(), action.value("to")));
+            }
+            if (mEditing && action.value("type") == "joystick") {
+                const qreal radius =
+                    action.value("radius").toDouble() * std::min(width(), height());
+                painter.drawEllipse(pixelPoint(rect(), action.value("center")), radius,
+                                    radius);
+            }
+            for (const char* field : kHandleFields) {
+                const auto point = action.value(field);
+                if (!point.isArray() || (!mEditing && field == QByteArray("to"))) {
+                    continue;
+                }
+                const QPointF at = pixelPoint(rect(), point);
+                const auto trigger = binding.value("trigger").toObject();
+                QString label = field == QByteArray("to") ? QStringLiteral("→")
+                                                          : triggerLabel(trigger);
+                if (trigger.isEmpty()) {
+                    label = QStringLiteral("+");
+                }
+                const qreal labelWidth = std::max(
+                    qreal(32), qreal(fontMetrics().horizontalAdvance(label) + 12));
+                const QRectF tag(at.x() - labelWidth / 2, at.y() - kHandleRadius,
+                                 labelWidth, kHandleRadius * 2);
+                painter.setBrush(QColor(20, 24, 31, 235));
+                painter.drawRoundedRect(tag, kHandleRadius, kHandleRadius);
+                painter.drawText(tag, Qt::AlignCenter, label);
+            }
+        }
+    }
+
+    bool event(QEvent* event) override {
+        if (mEditing &&
+            (event->type() == QEvent::ContextMenu || event->type() == QEvent::Wheel ||
+             event->type() == QEvent::MouseButtonDblClick)) {
+            event->accept();
+            return true;
+        }
+        return QWidget::event(event);
+    }
+
+    void mousePressEvent(QMouseEvent* event) override {
+        event->accept();
+        if (event->button() == Qt::LeftButton && movePoint) {
+            mPressed = true;
+            movePoint(event->position(), false);
+        }
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override {
+        event->accept();
+        if (mPressed && movePoint) {
+            movePoint(event->position(), false);
+        }
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        event->accept();
+        if (mPressed && event->button() == Qt::LeftButton) {
+            mPressed = false;
+            if (movePoint) {
+                movePoint(event->position(), true);
+            }
+        }
+    }
+
+   private:
+    QJsonArray mBindings;
+    QString mSelected;
+    bool mEditing = false;
+    bool mPressed = false;
+    qreal mOpacity = 0.75;
+};
+
+class DraftEdit : public QUndoCommand {
+   public:
+    DraftEdit(QJsonObject before, QJsonObject after,
+              std::function<void(QJsonObject)> apply)
+        : mBefore(std::move(before)),
+          mAfter(std::move(after)),
+          mApply(std::move(apply)) {}
+
+    void undo() override { mApply(mBefore); }
+    void redo() override { mApply(mAfter); }
+
+   private:
+    QJsonObject mBefore;
+    QJsonObject mAfter;
+    std::function<void(QJsonObject)> mApply;
+};
+
+class KeymapEditor : public QDialog {
+   public:
+    explicit KeymapEditor(EmulatorQtWindow* window);
+    ~KeymapEditor() override { delete mCanvas.data(); }
+    void openEditor();
+
+   protected:
+    void reject() override;
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
+    bool eventFilter(QObject* source, QEvent* event) override;
+
+   private:
+    struct Drag {
+        QJsonObject before;
+        qsizetype binding;
+        const char* field;
+    };
+
+    QPushButton* button(QHBoxLayout* row, const QString& caption,
+                        const std::function<void()>& click);
+    void closeToGuest(DialogCode result, bool switchToGameControls = false);
+    void reloadDraft();
+    void refresh();
+    void refreshBinding();
+    void refreshCanvas();
+    void updateRuntimeStatus();
+    void applyDraft(QJsonObject document);
+    void edit(QJsonObject after);
+    void editProfile(QJsonObject profile);
+    void chooseProfile(int index);
+    void addProfile(bool duplicate);
+    void renameProfile();
+    void deleteProfile();
+    void adaptProfile();
+    void addControl(QString type);
+    void addBinding(QJsonObject action, QJsonObject trigger = {});
+    void movePoint(QPointF at, bool released);
+    void recordBinding();
+    void deleteBinding();
+    void changeParameter(int value);
+    void proceed(const std::function<void()>& next);
+    void save(bool enable, const std::function<void(bool)>& next = {});
+    void pause();
+
+    QJsonArray bindings() const;
+    qsizetype bindingIndex() const;
+    void updateBinding(QJsonArray updated);
+
+    const QPointer<EmulatorQtWindow> mWindow;
+    const QPointer<Canvas> mCanvas;
+    QUndoStack mUndo;
+    QJsonObject mSaved;
+    QJsonObject mDraft;
+    QString mSelection;
+    QString mPlacing;
+    QString mLoadError;
+    std::optional<Drag> mDrag;
+    bool mBusy = false;
+    bool mCollapsed = false;
+
+    QLabel* mRuntime = nullptr;
+    QLabel* mNotice = nullptr;
+    QWidget* mBody = nullptr;
+    QComboBox* mProfiles = nullptr;
+    QPushButton* mClone = nullptr;
+    QPushButton* mNew = nullptr;
+    QPushButton* mRename = nullptr;
+    QPushButton* mReload = nullptr;
+    QPushButton* mDeleteProfile = nullptr;
+    QPushButton* mAdapt = nullptr;
+    QPushButton* mAdd = nullptr;
+    QListWidget* mBindings = nullptr;
+    QPushButton* mRecord = nullptr;
+    QPushButton* mDeleteBinding = nullptr;
+    QLabel* mParameterLabel = nullptr;
+    QSpinBox* mParameter = nullptr;
+    QCheckBox* mHints = nullptr;
+    QSlider* mOpacity = nullptr;
+    QPushButton* mSave = nullptr;
+    QPushButton* mEnable = nullptr;
+    QPushButton* mPause = nullptr;
+    QPushButton* mCancel = nullptr;
+};
+
+KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
+    : QDialog(window->containerWindow(), Qt::Tool),
+      mWindow(window),
+      mCanvas(new Canvas(window)) {
+    setWindowTitle(modavdKeymapEditorTitle());
+    auto* layout = new QVBoxLayout(this);
+    mRuntime = new QLabel(this);
+    mRuntime->setWordWrap(true);
+    mRuntime->setTextFormat(Qt::PlainText);
+    layout->addWidget(mRuntime);
+
+    auto* quick = new QHBoxLayout;
+    auto* collapse = new QPushButton(ui("Collapse", "收起"), this);
+    collapse->setAutoDefault(false);
+    quick->addWidget(collapse);
+    connect(collapse, &QPushButton::clicked, this, [this, collapse] {
+        mCollapsed = !mCollapsed;
+        mBody->setVisible(!mCollapsed);
+        collapse->setText(mCollapsed ? ui("Expand", "展开") : ui("Collapse", "收起"));
+        adjustSize();
+    });
+    button(quick, ui("Return to game controls", "返回游戏控制"), [this] {
+        proceed([this] { closeToGuest(Rejected, true); });
+    });
+    quick->addStretch();
+    layout->addLayout(quick);
+
+    mBody = new QWidget(this);
+    auto* body = new QVBoxLayout(mBody);
+    body->setContentsMargins(0, 0, 0, 0);
+    layout->addWidget(mBody);
+
+    auto* profileForm = new QFormLayout;
+    mProfiles = new QComboBox(mBody);
+    profileForm->addRow(ui("&Profile", "方案(&P)"), mProfiles);
+    connect(mProfiles, &QComboBox::activated, this, &KeymapEditor::chooseProfile);
+    body->addLayout(profileForm);
+
+    auto* profileActions = new QHBoxLayout;
+    mNew = button(profileActions, ui("New", "新建"), [this] { addProfile(false); });
+    mClone =
+        button(profileActions, ui("Duplicate", "复制"), [this] { addProfile(true); });
+    mRename = button(profileActions, ui("Rename", "重命名"), [this] { renameProfile(); });
+    mDeleteProfile =
+        button(profileActions, ui("Delete", "删除"), [this] { deleteProfile(); });
+    body->addLayout(profileActions);
+
+    auto* adjust = new QHBoxLayout;
+    mAdapt = button(adjust, ui("Adapt to current view", "适配当前画面"),
+                    [this] { adaptProfile(); });
+    body->addLayout(adjust);
+
+    mBindings = new QListWidget(mBody);
+    mBindings->setAccessibleName(ui("Bindings", "按键绑定"));
+    mBindings->setSelectionMode(QAbstractItemView::SingleSelection);
+    mBindings->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    mBindings->setMinimumHeight(96);
+    body->addWidget(mBindings);
+    connect(mBindings, &QListWidget::currentItemChanged, this,
+            [this](QListWidgetItem* current) {
+                mSelection = current ? current->data(Qt::UserRole).toString() : QString();
+                refreshBinding();
+                refreshCanvas();
+            });
+
+    auto* controls = new QHBoxLayout;
+    mAdd = new QPushButton(ui("Add control", "添加控件"), mBody);
+    auto* addMenu = new QMenu(mAdd);
+    for (const char* type : {"tap", "hold", "swipe", "joystick"}) {
+        addMenu->addAction(actionLabel({{"type", type}}), this,
+                           [this, type] { addControl(type); });
+    }
+    addMenu->addSeparator();
+    for (const char* key : {"BACK", "HOME"}) {
+        const QJsonObject action{{"type", "systemKey"}, {"key", key}};
+        addMenu->addAction(actionLabel(action), this,
+                           [this, action] { addBinding(action); });
+    }
+    mAdd->setMenu(addMenu);
+    controls->addWidget(mAdd);
+    mRecord =
+        button(controls, ui("Record binding", "录入按键"), [this] { recordBinding(); });
+    mDeleteBinding =
+        button(controls, ui("Remove control", "移除控件"), [this] { deleteBinding(); });
+    body->addLayout(controls);
+
+    auto* preferences = new QFormLayout;
+    mParameterLabel = new QLabel(mBody);
+    mParameter = new QSpinBox(mBody);
+    mParameterLabel->setBuddy(mParameter);
+    preferences->addRow(mParameterLabel, mParameter);
+    connect(mParameter, &QSpinBox::valueChanged, this, &KeymapEditor::changeParameter);
+    mHints = new QCheckBox(ui("Show key hints", "显示按键提示"), mBody);
+    preferences->addRow(mHints);
+    connect(mHints, &QCheckBox::toggled, this, [this](bool enabled) {
+        QJsonObject document = mDraft;
+        document.insert("showHints", enabled);
+        edit(document);
+    });
+    mOpacity = new QSlider(Qt::Horizontal, mBody);
+    mOpacity->setRange(0, 100);
+    mOpacity->setSingleStep(5);
+    preferences->addRow(ui("Hint &opacity", "提示透明度(&O)"), mOpacity);
+    connect(mOpacity, &QSlider::valueChanged, this, [this](int percent) {
+        QJsonObject document = mDraft;
+        document.insert("hintOpacity", percent / 100.0);
+        edit(document);
+    });
+    body->addLayout(preferences);
+
+    auto* history = new QHBoxLayout;
+    auto* undo = button(history, ui("Undo", "撤销"), [this] { mUndo.undo(); });
+    undo->setShortcut(QKeySequence::Undo);
+    undo->setEnabled(false);
+    connect(&mUndo, &QUndoStack::canUndoChanged, undo, &QPushButton::setEnabled);
+    auto* redo = button(history, ui("Redo", "重做"), [this] { mUndo.redo(); });
+    redo->setShortcut(QKeySequence::Redo);
+    redo->setEnabled(false);
+    connect(&mUndo, &QUndoStack::canRedoChanged, redo, &QPushButton::setEnabled);
+    mReload = button(history, ui("Reload", "重新加载"),
+                     [this] { proceed([this] { reloadDraft(); }); });
+    history->addStretch();
+    body->addLayout(history);
+
+    mNotice = new QLabel(this);
+    mNotice->setTextFormat(Qt::PlainText);
+    mNotice->setWordWrap(true);
+    layout->addWidget(mNotice);
+
+    auto* finishing = new QHBoxLayout;
+    mPause = button(finishing, ui("Pause", "暂停"), [this] { pause(); });
+    finishing->addStretch();
+    mCancel = button(finishing, ui("Cancel", "取消"), [this] { reject(); });
+    mSave = button(finishing, ui("Save", "保存"),
+                   [this] { save(mSaved.value("enabled").toBool()); });
+    mEnable = button(finishing, ui("Save and enable", "保存并启用"), [this] {
+        save(true, [this](bool applied) {
+            if (applied) {
+                closeToGuest(Accepted);
+            }
+        });
+    });
+    layout->addLayout(finishing);
+    setMinimumWidth(320);
+    setTabOrder(mProfiles, mClone);
+
+    mCanvas->movePoint = [this](QPointF at, bool released) { movePoint(at, released); };
+    mWindow->installEventFilter(this);
+    connect(mWindow, &EmulatorQtWindow::keymapStatusChanged, this, [this] {
+        updateRuntimeStatus();
+        refreshCanvas();
+        if (isVisible() && !mDraft.isEmpty()) {
+            const auto profile = selectedProfile(mDraft);
+            const bool matches = viewportMatches(mWindow, profile);
+            mAdapt->setVisible(!profile.isEmpty() && !matches);
+            mAdapt->setEnabled(!mWindow->keymapGuestSize().isEmpty());
+            mEnable->setEnabled(!mBusy && matches);
+        }
+    });
+    updateRuntimeStatus();
+    refreshCanvas();
+}
+
+QPushButton* KeymapEditor::button(QHBoxLayout* row, const QString& caption,
+                                  const std::function<void()>& click) {
+    auto* result = new QPushButton(caption, this);
+    result->setAutoDefault(false);
+    row->addWidget(result);
+    connect(result, &QPushButton::clicked, this, click);
+    return result;
+}
+
+void KeymapEditor::openEditor() {
+    if (!isVisible()) {
+        reloadDraft();
+        adjustSize();
+        const QWidget* anchor = mWindow->containerWindow();
+        const QRect available = anchor->screen()->availableGeometry();
+        const QRect frame = anchor->frameGeometry();
+        const int right = frame.right() + 8;
+        const int left = frame.left() - width() - 8;
+        const int x = right + width() <= available.right() ? right
+                      : left >= available.left()
+                          ? left
+                          : std::max(available.left(), frame.right() - width() - 8);
+        move(x, std::clamp(frame.top(), available.top(),
+                           std::max(available.top(), available.bottom() - height())));
+        show();
+    }
+    raise();
+    activateWindow();
+}
+
+void KeymapEditor::reloadDraft() {
+    mLoadError.clear();
+    mSaved = modavd::keymap::loadDocument(&mLoadError);
+    mNotice->clear();
+    mUndo.clear();
+    mSelection.clear();
+    applyDraft(mSaved);
+}
+
+void KeymapEditor::reject() {
+    proceed([this] { closeToGuest(Rejected); });
+}
+
+void KeymapEditor::closeToGuest(DialogCode result, bool switchToGameControls) {
+    const QPointer<EmulatorContainer> guest = mWindow ? mWindow->containerWindow() : nullptr;
+    const auto* active = QApplication::activeWindow();
+    const bool editorWasVisible = isVisible();
+    const bool editorOwnedFocus = active == this ||
+        (active && active->parentWidget() == this && !active->isVisible());
+    QDialog::done(result);
+    if (!editorWasVisible || !mWindow || !guest || !guest->isVisible() || guest->isMinimized() ||
+        QCoreApplication::closingDown() || mWindow->safeShutdownInProgress()) {
+        return;
+    }
+    if (switchToGameControls) {
+        mWindow->returnToGameControls();
+    }
+    if (QApplication::activeModalWidget()) {
+        return;
+    }
+    if (editorOwnedFocus && QApplication::applicationState() == Qt::ApplicationActive) {
+        guest->activateWindow();
+    }
+    guest->setFocus(Qt::OtherFocusReason);
+}
+
+void KeymapEditor::showEvent(QShowEvent* event) {
+    QDialog::showEvent(event);
+    mWindow->setKeymapEditing(true);
+    refreshCanvas();
+}
+
+void KeymapEditor::hideEvent(QHideEvent* event) {
+    QDialog::hideEvent(event);
+    if (mWindow) {
+        mWindow->setKeymapEditing(false);
+        refreshCanvas();
+    }
+}
+
+bool KeymapEditor::eventFilter(QObject* source, QEvent* event) {
+    if (source == mWindow &&
+        (event->type() == QEvent::Resize || event->type() == QEvent::Show ||
+         event->type() == QEvent::Move)) {
+        refreshCanvas();
+    }
+    return QDialog::eventFilter(source, event);
+}
+
+void KeymapEditor::updateRuntimeStatus() {
+    const QString status = mWindow->keymapStatus();
+    if (mRuntime->text() != status) {
+        mRuntime->setText(status);
+    }
+}
+
+void KeymapEditor::refresh() {
+    const QSignalBlocker profileSignals(mProfiles);
+    const QSignalBlocker bindingSignals(mBindings);
+    const QSignalBlocker hintSignals(mHints);
+    const QSignalBlocker opacitySignals(mOpacity);
+    const QJsonObject profile = selectedProfile(mDraft);
+    const bool valid = !mDraft.isEmpty();
+    const bool hasProfile = !profile.isEmpty();
+    const bool compatible = hasProfile && viewportMatches(mWindow, profile);
+    mBody->setEnabled(!mBusy);
+    mProfiles->clear();
+    for (const auto& entry : mDraft.value("profiles").toArray()) {
+        const auto item = entry.toObject();
+        mProfiles->addItem(item.value("name").toString(), item.value("id").toString());
+    }
+    mProfiles->setCurrentIndex(
+        mProfiles->findData(mDraft.value("activeProfileId").toString()));
+    mNew->setEnabled(valid);
+    mReload->setEnabled(!mBusy);
+    mProfiles->setEnabled(mProfiles->count() > 0);
+    mClone->setEnabled(hasProfile);
+    mRename->setEnabled(hasProfile);
+    mDeleteProfile->setEnabled(hasProfile);
+    mAdapt->setVisible(hasProfile && !compatible);
+    mAdd->setEnabled(hasProfile);
+    mAdapt->setEnabled(!mWindow->keymapGuestSize().isEmpty());
+    mBindings->clear();
+    for (const auto& entry : bindings()) {
+        const auto binding = entry.toObject();
+        const auto id = binding.value("id").toString();
+        const auto action = actionLabel(binding.value("action").toObject());
+        const auto trigger = triggerLabel(binding.value("trigger").toObject());
+        auto* item = new QListWidgetItem(QStringLiteral("%1 · %2").arg(action, trigger),
+                                         mBindings);
+        item->setData(Qt::UserRole, id);
+        if (id == mSelection) {
+            mBindings->setCurrentItem(item);
+        }
+    }
+    mHints->setEnabled(valid);
+    mHints->setChecked(mDraft.value("showHints").toBool());
+    mOpacity->setValue(qRound(mDraft.value("hintOpacity").toDouble(0.75) * 100));
+    mOpacity->setEnabled(mHints->isChecked());
+    mSave->setEnabled(!mBusy && valid && mDraft != mSaved);
+    mEnable->setEnabled(!mBusy && hasProfile && compatible);
+    mPause->setEnabled(!mBusy && valid);
+    mCancel->setEnabled(!mBusy);
+    if (!valid) {
+        mNotice->setText(mLoadError);
+    }
+    refreshBinding();
+    refreshCanvas();
+}
+
+QJsonArray KeymapEditor::bindings() const {
+    return selectedProfile(mDraft).value("bindings").toArray();
+}
+
+qsizetype KeymapEditor::bindingIndex() const {
+    const auto items = bindings();
+    for (qsizetype i = 0; i < items.size(); ++i) {
+        if (items.at(i).toObject().value("id") == mSelection) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void KeymapEditor::refreshBinding() {
+    const QSignalBlocker block(mParameter);
+    const auto selected = bindingIndex();
+    const auto action =
+        selected < 0 ? QJsonObject()
+                     : bindings().at(selected).toObject().value("action").toObject();
+    const auto type = action.value("type");
+    mRecord->setEnabled(selected >= 0);
+    mDeleteBinding->setEnabled(selected >= 0);
+    const bool joystick = type == "joystick";
+    const bool timed = type == "tap" || type == "swipe";
+    mParameterLabel->setVisible(joystick || timed);
+    mParameter->setVisible(joystick || timed);
+    if (joystick) {
+        mParameterLabel->setText(ui("Joystick &radius", "摇杆半径(&R)"));
+        mParameter->setRange(1, 50);
+        mParameter->setSuffix(QStringLiteral(" %"));
+        mParameter->setValue(qRound(action.value("radius").toDouble() * 100));
+    } else if (timed) {
+        mParameterLabel->setText(ui("&Duration", "时长(&D)"));
+        mParameter->setRange(1, 10000);
+        mParameter->setSuffix(QStringLiteral(" ms"));
+        mParameter->setValue(action.value("durationMs").toInt());
+    }
+}
+
+void KeymapEditor::refreshCanvas() {
+    if (!mCanvas) {
+        return;
+    }
+    const bool editing = isVisible();
+    const auto& document = editing ? mDraft : mWindow->keymapDocument();
+    const auto profile = selectedProfile(document);
+    const bool show = (editing || document.value("showHints").toBool()) &&
+                      viewportMatches(mWindow, profile);
+    mCanvas->display(mWindow->keymapContentRect(),
+                     show ? profile.value("bindings").toArray() : QJsonArray(),
+                     editing ? mSelection : QString(), editing,
+                     std::clamp(document.value("hintOpacity").toDouble(0.75), 0.0, 1.0));
+}
+
+void KeymapEditor::applyDraft(QJsonObject document) {
+    mDraft = std::move(document);
+    if (!mDraft.isEmpty()) {
+        mDraft.insert("revision", mSaved.value("revision"));
+        mDraft.insert("enabled", mSaved.value("enabled"));
+    }
+    mPlacing.clear();
+    mDrag.reset();
+    refresh();
+}
+
+void KeymapEditor::edit(QJsonObject after) {
+    if (after != mDraft) {
+        mNotice->clear();
+        mUndo.push(new DraftEdit(mDraft, std::move(after), [this](QJsonObject value) {
+            applyDraft(std::move(value));
+        }));
+    }
+}
+
+void KeymapEditor::editProfile(QJsonObject profile) {
+    auto document = mDraft;
+    replaceProfile(&document, profile);
+    edit(document);
+}
+
+void KeymapEditor::chooseProfile(int index) {
+    const QString id = mProfiles->itemData(index).toString();
+    if (id.isEmpty() || mDraft.value("activeProfileId") == id) {
+        return;
+    }
+    refresh();
+    proceed([this, id] {
+        if (mProfiles->findData(id) >= 0) {
+            auto document = mDraft;
+            document.insert("activeProfileId", id);
+            mSelection.clear();
+            edit(document);
+        }
+    });
+}
+
+void KeymapEditor::addProfile(bool duplicate) {
+    auto profile = duplicate ? selectedProfile(mDraft) : QJsonObject();
+    if (!duplicate && mWindow->keymapGuestSize().isEmpty()) {
+        mNotice->setText(
+            ui("Wait for the Android display to appear.", "请等待 Android 画面出现。"));
+        return;
+    }
+    bool ok = false;
+    const QString proposed =
+        duplicate ? ui("%1 copy", "%1 副本").arg(profile.value("name").toString())
+                  : ui("New profile", "新方案");
+    const QString name =
+        QInputDialog::getText(this, windowTitle(), ui("Profile name", "方案名称"),
+                              QLineEdit::Normal, proposed, &ok)
+            .trimmed();
+    if (!ok || name.isEmpty()) {
+        return;
+    }
+    if (!duplicate) {
+        profile.insert("viewport", viewportFor(mWindow));
+        profile.insert("bindings", QJsonArray{});
+    }
+    const QString id = freshId();
+    profile.insert("id", id);
+    profile.insert("name", name);
+    auto document = mDraft;
+    auto profiles = document.value("profiles").toArray();
+    profiles.append(profile);
+    document.insert("profiles", profiles);
+    document.insert("activeProfileId", id);
+    mSelection.clear();
+    edit(document);
+}
+
+void KeymapEditor::renameProfile() {
+    auto profile = selectedProfile(mDraft);
+    bool ok = false;
+    const QString name =
+        QInputDialog::getText(this, windowTitle(), ui("Profile name", "方案名称"),
+                              QLineEdit::Normal, profile.value("name").toString(), &ok)
+            .trimmed();
+    if (ok && !name.isEmpty()) {
+        profile.insert("name", name);
+        editProfile(profile);
+    }
+}
+
+void KeymapEditor::deleteProfile() {
+    const auto id = mDraft.value("activeProfileId");
+    auto document = mDraft;
+    QJsonArray profiles;
+    for (const auto& entry : document.value("profiles").toArray()) {
+        if (entry.toObject().value("id") != id) {
+            profiles.append(entry);
+        }
+    }
+    document.insert("profiles", profiles);
+    document.insert("activeProfileId",
+                    profiles.isEmpty()
+                        ? QString()
+                        : profiles.first().toObject().value("id").toString());
+    mSelection.clear();
+    edit(document);
+}
+
+void KeymapEditor::adaptProfile() {
+    if (mWindow->keymapGuestSize().isEmpty()) {
+        return;
+    }
+    auto profile = selectedProfile(mDraft);
+    profile.insert("viewport", viewportFor(mWindow));
+    editProfile(profile);
+    mNotice->setText(
+        ui("Check the control positions before saving.", "保存前请检查各控件的位置。"));
+}
+
+void KeymapEditor::addControl(QString type) {
+    const auto profile = selectedProfile(mDraft);
+    if (!viewportMatches(mWindow, profile)) {
+        mNotice->setText(ui("Adapt this profile to the current Android view first.",
+                            "请先把此方案适配到当前 Android 画面。"));
+        return;
+    }
+    mPlacing = std::move(type);
+    mNotice->setText(ui("Click the Android view to place the control.",
+                        "点击 Android 画面放置控件。"));
+}
+
+void KeymapEditor::addBinding(QJsonObject action, QJsonObject trigger) {
+    QJsonArray updated = bindings();
+    mSelection = freshId();
+    updated.append(
+        QJsonObject{{"id", mSelection}, {"action", action}, {"trigger", trigger}});
+    updateBinding(updated);
+}
+
+void KeymapEditor::movePoint(QPointF at, bool released) {
+    if (mBusy || !viewportMatches(mWindow, selectedProfile(mDraft))) {
+        if (mDrag) {
+            applyDraft(mDrag->before);
+        }
+        return;
+    }
+    const QRect content = mCanvas->rect();
+    const QPointF point = normalizedPoint(content, at);
+    if (!mPlacing.isEmpty()) {
+        if (!released) {
+            return;
+        }
+        QJsonObject action{{"type", mPlacing}};
+        QJsonObject trigger;
+        if (mPlacing == "joystick") {
+            constexpr qreal radius = 0.12;
+            action.insert("center", pointJson(joystickPoint(point, radius,
+                                                            mWindow->keymapGuestSize())));
+            action.insert("radius", radius);
+            trigger.insert("type", "directional");
+            for (const auto& direction : kDirections) {
+                trigger.insert(direction.field, direction.defaultCode);
+            }
+        } else if (mPlacing == "swipe") {
+            action.insert("from", pointJson(point));
+            action.insert(
+                "to", pointJson({point.x() + (point.x() > 0.7 ? -0.2 : 0.2), point.y()}));
+            action.insert("durationMs", 250);
+        } else {
+            action.insert("point", pointJson(point));
+            if (mPlacing == "tap") {
+                action.insert("durationMs", 50);
+            }
+        }
+        addBinding(action, trigger);
+        return;
+    }
+
+    QJsonArray items = bindings();
+    if (!mDrag && !released) {
+        const char* closestField = nullptr;
+        qsizetype closestBinding = -1;
+        qreal distance = 25;
+        for (qsizetype i = 0; i < items.size(); ++i) {
+            const auto action = items.at(i).toObject().value("action").toObject();
+            for (const char* field : kHandleFields) {
+                if (!action.value(field).isArray()) {
+                    continue;
+                }
+                const qreal candidate =
+                    QLineF(pixelPoint(content, action.value(field)), at).length();
+                if (candidate < distance) {
+                    distance = candidate;
+                    closestField = field;
+                    closestBinding = i;
+                }
+            }
+        }
+        if (closestBinding < 0) {
+            return;
+        }
+        mDrag = Drag{mDraft, closestBinding, closestField};
+        mSelection = items.at(closestBinding).toObject().value("id").toString();
+        refresh();
+        return;
+    }
+    if (!mDrag) {
+        return;
+    }
+    auto binding = items.at(mDrag->binding).toObject();
+    auto action = binding.value("action").toObject();
+    const QPointF adjusted = action.value("type") == "joystick"
+                                 ? joystickPoint(point, action.value("radius").toDouble(),
+                                                 mWindow->keymapGuestSize())
+                                 : point;
+    action.insert(mDrag->field, pointJson(adjusted));
+    binding.insert("action", action);
+    items.replace(mDrag->binding, binding);
+    auto profile = selectedProfile(mDraft);
+    profile.insert("bindings", items);
+    replaceProfile(&mDraft, profile);
+    if (released) {
+        const QJsonObject after = mDraft;
+        mDraft = mDrag->before;
+        mDrag.reset();
+        edit(after);
+    } else {
+        refreshCanvas();
+    }
+}
+
+void KeymapEditor::recordBinding() {
+    auto items = bindings();
+    const auto index = bindingIndex();
+    if (index < 0) {
+        return;
+    }
+    auto binding = items.at(index).toObject();
+    const auto action = binding.value("action").toObject();
+    auto trigger = binding.value("trigger").toObject();
+    if (action.value("type") == "joystick") {
+        QStringList names;
+        for (const auto& direction : kDirections) {
+            names << ui(direction.name, direction.chinese);
+        }
+        bool ok = false;
+        const QString name = QInputDialog::getItem(this, windowTitle(),
+                                                   ui("Joystick direction", "摇杆方向"),
+                                                   names, 0, false, &ok);
+        if (!ok) {
+            return;
+        }
+        const Direction& direction = kDirections[names.indexOf(name)];
+        const auto recorded = captureModavdKeymapTrigger(this, name, false);
+        if (recorded.isEmpty()) {
+            return;
+        }
+        const auto code = recorded.value("code");
+        for (const auto& other : kDirections) {
+            if (&other != &direction && trigger.value(other.field) == code) {
+                mNotice->setText(ui("Two joystick directions cannot share a key.",
+                                    "两个摇杆方向不能使用同一个按键。"));
+                return;
+            }
+        }
+        trigger.insert(direction.field, code);
+    } else {
+        trigger = captureModavdKeymapTrigger(this, {}, action.value("type") == "hold");
+        if (trigger.isEmpty()) {
+            return;
+        }
+    }
+
+    QStringList duplicateLabels;
+    QJsonArray updated;
+    for (qsizetype i = 0; i < items.size(); ++i) {
+        auto item = items.at(i).toObject();
+        const auto current = item.value("trigger").toObject();
+        if (i == index) {
+            item.insert("trigger", trigger);
+        } else if (conflicts(trigger, current)) {
+            duplicateLabels << actionLabel(item.value("action").toObject()) +
+                                   QStringLiteral(" · ") + triggerLabel(current);
+            continue;
+        }
+        updated.append(item);
+    }
+    if (!duplicateLabels.isEmpty()) {
+        const auto response = QMessageBox::question(
+            this, ui("Binding conflict", "绑定冲突"),
+            ui("Remove these conflicting controls to use the new binding?\n%1",
+               "要移除以下冲突控件并使用新绑定吗？\n%1")
+                .arg(duplicateLabels.join(QLatin1Char('\n'))),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (response != QMessageBox::Yes) {
+            return;
+        }
+    }
+    updateBinding(updated);
+}
+
+void KeymapEditor::deleteBinding() {
+    const auto index = bindingIndex();
+    if (index >= 0) {
+        auto items = bindings();
+        items.removeAt(index);
+        mSelection.clear();
+        updateBinding(items);
+    }
+}
+
+void KeymapEditor::changeParameter(int value) {
+    const auto index = bindingIndex();
+    if (index < 0) {
+        return;
+    }
+    auto items = bindings();
+    auto binding = items.at(index).toObject();
+    auto action = binding.value("action").toObject();
+    if (action.value("type") == "joystick") {
+        const qreal radius = value / 100.0;
+        const auto viewport = selectedProfile(mDraft).value("viewport").toObject();
+        const QSize size(viewport.value("width").toInt(),
+                         viewport.value("height").toInt());
+        const auto center = action.value("center").toArray();
+        action.insert("radius", radius);
+        if (!size.isEmpty() && center.size() == 2) {
+            const QPointF point(center.at(0).toDouble(), center.at(1).toDouble());
+            action.insert("center", pointJson(joystickPoint(point, radius, size)));
+        }
+    } else {
+        action.insert("durationMs", value);
+    }
+    binding.insert("action", action);
+    items.replace(index, binding);
+    updateBinding(items);
+}
+
+void KeymapEditor::updateBinding(QJsonArray updated) {
+    auto profile = selectedProfile(mDraft);
+    profile.insert("bindings", updated);
+    editProfile(profile);
+}
+
+void KeymapEditor::proceed(const std::function<void()>& next) {
+    if (mBusy) {
+        return;
+    }
+    if (mDraft == mSaved) {
+        next();
+        return;
+    }
+    QMessageBox box(QMessageBox::Question, windowTitle(),
+                    ui("This draft has unsaved changes.", "草稿中有未保存的修改。"),
+                    QMessageBox::NoButton, this);
+    auto* saveButton =
+        box.addButton(ui("Save and continue", "保存并继续"), QMessageBox::AcceptRole);
+    auto* discard =
+        box.addButton(ui("Discard changes", "放弃修改"), QMessageBox::DestructiveRole);
+    auto* cancel = box.addButton(ui("Keep editing", "继续编辑"), QMessageBox::RejectRole);
+    box.setDefaultButton(cancel);
+    box.exec();
+    if (box.clickedButton() == saveButton) {
+        save(mSaved.value("enabled").toBool(), [next](bool) { next(); });
+    } else if (box.clickedButton() == discard) {
+        mUndo.clear();
+        applyDraft(mSaved);
+        next();
+    }
+}
+
+void KeymapEditor::save(bool enable, const std::function<void(bool)>& next) {
+    if (mBusy || mDraft.isEmpty()) {
+        return;
+    }
+    const auto profile = selectedProfile(mDraft);
+    const auto controls = profile.value("bindings").toArray();
+    for (qsizetype i = 0; i < controls.size(); ++i) {
+        const auto control = controls.at(i).toObject();
+        if (control.value("trigger").toObject().isEmpty()) {
+            mSelection = control.value("id").toString();
+            refresh();
+            mNotice->setText(ui("Record a binding for %1.", "请为“%1”录入按键。")
+                                 .arg(actionLabel(control.value("action").toObject())));
+            return;
+        }
+        for (qsizetype j = 0; j < i; ++j) {
+            const auto other = controls.at(j).toObject();
+            const auto trigger = control.value("trigger").toObject();
+            if (!conflicts(trigger, other.value("trigger").toObject())) {
+                continue;
+            }
+            mSelection = control.value("id").toString();
+            refresh();
+            mNotice->setText(ui("The %1 control has a conflicting binding (%2).",
+                                "“%1”控件的按键绑定与其他控件冲突（%2）。")
+                                 .arg(actionLabel(control.value("action").toObject()),
+                                      triggerLabel(trigger)));
+            return;
+        }
+    }
+    auto document = mDraft;
+    const bool enablesMapping = enable && !profile.isEmpty();
+    document.insert("enabled", enablesMapping);
+    mBusy = true;
+    mNotice->setText(ui("Saving…", "正在保存…"));
+    refresh();
+    modavd::keymap::saveDocument(
+        this, document, [this, next, enablesMapping](QJsonObject saved, QString error) {
+            mBusy = false;
+            if (!error.isEmpty()) {
+                refresh();
+                mNotice->setText(error);
+                return;
+            }
+            const bool reloaded =
+                mWindow->reloadKeymap() &&
+                mWindow->keymapDocument().value("revision") == saved.value("revision");
+            if (enablesMapping && reloaded) {
+                mWindow->setKeymapPaused(false);
+            }
+            const bool applied =
+                reloaded &&
+                (!enablesMapping || viewportMatches(mWindow, selectedProfile(saved)));
+            mSaved = std::move(saved);
+            mUndo.clear();
+            applyDraft(mSaved);
+            mNotice->setText(applied ? ui("Saved.", "已保存。")
+                                     : ui("Saved. The mapping has not been applied.",
+                                          "已保存，映射尚未生效。"));
+            if (next) {
+                next(applied);
+            }
+        });
+}
+
+void KeymapEditor::pause() {
+    if (mBusy || mSaved.isEmpty()) {
+        return;
+    }
+    mWindow->setKeymapPaused(true);
+    if (!mSaved.value("enabled").toBool()) {
+        const auto& runtime = mWindow->keymapDocument();
+        if (runtime.value("revision") == mSaved.value("revision") &&
+            runtime.value("enabled").isBool() && !runtime.value("enabled").toBool()) {
+            mWindow->setKeymapPaused(false);
+        }
+        mNotice->setText(ui("Mapping paused.", "映射已暂停。"));
+        return;
+    }
+    auto paused = mSaved;
+    paused.insert("enabled", false);
+    mBusy = true;
+    refresh();
+    mNotice->setText(ui("Saving paused state…", "正在保存暂停状态…"));
+    modavd::keymap::saveDocument(this, paused, [this](QJsonObject saved, QString error) {
+        mBusy = false;
+        if (!error.isEmpty()) {
+            refresh();
+            mNotice->setText(
+                ui("Paused for this session. %1", "本次会话已暂停。%1").arg(error));
+            return;
+        }
+        mSaved = std::move(saved);
+        if (mWindow->reloadKeymap() &&
+            mWindow->keymapDocument().value("revision") == mSaved.value("revision")) {
+            mWindow->setKeymapPaused(false);
+        }
+        applyDraft(mDraft);
+        mNotice->setText(ui("Mapping paused.", "映射已暂停。"));
+    });
+}
+
+}  // namespace
+
+QString modavdKeymapEditorTitle() { return ui("Key mapping", "按键映射"); }
+
+void attachModavdKeymapEditor(QPushButton* button, EmulatorQtWindow* window) {
+    if (!button || !modavd::keymap::hasEditorContext()) {
+        return;
+    }
+    auto* editor = new KeymapEditor(window);
+    QObject::connect(button, &QPushButton::clicked, editor, &KeymapEditor::openEditor);
+    const auto updateDescription = [button, window] {
+        button->setAccessibleDescription(window->keymapStatus());
+    };
+    QObject::connect(window, &EmulatorQtWindow::keymapStatusChanged, button,
+                     updateDescription);
+    updateDescription();
+}

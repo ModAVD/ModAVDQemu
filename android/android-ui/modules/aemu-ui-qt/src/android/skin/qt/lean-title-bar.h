@@ -43,7 +43,7 @@ public:
     // Logical pixels.
     static constexpr int kHeight = 32;
 
-    LeanTitleBar(QWidget* window, bool volumeShown);
+    LeanTitleBar(QWidget* window, bool volumeShown, bool keymapShown);
 
     // Whether the lean window is drawn dark now: MODAVD_THEME, and for system
     // Windows' AppsUseLightTheme. The window's border follows it too.
@@ -54,6 +54,7 @@ public:
     void setButtonsEnabled(bool enabled);
     void setBootCovered(bool covered);
 
+    QPushButton* keymapButton() const { return mKeymap; }
     QPushButton* screenshotButton() const { return mScreenshot; }
     // Null without sound.
     QPushButton* volumeButton() const { return mVolume; }
@@ -103,6 +104,7 @@ private:
     QWidget* mWindow;
     QLabel* mIcon = nullptr;
     QLabel* mTitle = nullptr;
+    QPushButton* mKeymap = nullptr;
     QPushButton* mScreenshot = nullptr;
     QPushButton* mVolume = nullptr;
     bool mVolumeAvailable = true;
