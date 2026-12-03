@@ -108,6 +108,9 @@ ModavdKeymap::ModavdKeymap(QString path, Output output, Clock clock)
     mTimer.setTimerType(Qt::PreciseTimer);
     QObject::connect(&mTimer, &QTimer::timeout, &mTimer, [this] { tick(); });
     if (!mPath.isEmpty()) {
+        mReadRetry.setSingleShot(true);
+        QObject::connect(&mReadRetry, &QTimer::timeout, &mReadRetry,
+                         [this] { readDocument(false); });
         mWatcher.addPath(QFileInfo(mPath).absolutePath());
         QObject::connect(&mWatcher, &QFileSystemWatcher::fileChanged, &mWatcher,
                          [this] { reload(); });
@@ -208,6 +211,10 @@ void ModavdKeymap::setError(const QString& error) {
 }
 
 bool ModavdKeymap::reload() {
+    return readDocument(true);
+}
+
+bool ModavdKeymap::readDocument(bool retryOnReadError) {
     QFile file(mPath);
     QJsonObject doc;
     if (mPath.isEmpty() || !file.exists()) {
@@ -215,10 +222,17 @@ bool ModavdKeymap::reload() {
                {"activeProfileId", ""}, {"profiles", QJsonArray()}};
     } else {
         if (!mWatcher.files().contains(mPath)) mWatcher.addPath(mPath);
-        if (file.open(QIODevice::ReadOnly) && file.size() <= 8 * 1024 * 1024)
-            doc = QJsonDocument::fromJson(file.read(8 * 1024 * 1024 + 1)).object();
+        if (file.open(QIODevice::ReadOnly) && file.size() <= 8 * 1024 * 1024) {
+            const auto bytes = file.read(8 * 1024 * 1024 + 1);
+            if (file.error() == QFileDevice::NoError) doc = QJsonDocument::fromJson(bytes).object();
+        }
+        if (retryOnReadError && file.error() != QFileDevice::NoError) {
+            if (!mReadRetry.isActive()) mReadRetry.start(200);
+            return false;
+        }
     }
-    if (!doc.isEmpty() && mDocument == doc && mError.isEmpty()) return true;
+    mReadRetry.stop();
+    if (!doc.isEmpty() && mDocument == doc) return true;
     cancel();
     QJsonObject active;
     const auto activeId = doc["activeProfileId"].toString();

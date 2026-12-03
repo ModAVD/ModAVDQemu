@@ -43,6 +43,7 @@ public:
     void cancel();
     bool editing() const { return mEditing; }
     bool compatible() const;
+    bool hintsVisible() const { return ready() && !mTextMode && mDocument["showHints"].toBool(); }
     const QJsonObject& document() const { return mDocument; }
     QString status(bool chinese) const;
 
@@ -89,6 +90,7 @@ private:
         std::optional<WheelMotion> wheel;
     };
 
+    bool readDocument(bool retryOnReadError);
     bool parseRules(const QJsonObject& profile, QVector<Rule>* rules) const;
     bool ready() const;
     int match(const QString& code, int mods, int* direction) const;
@@ -104,6 +106,7 @@ private:
     QString mPath;
     Output mOutput;
     QFileSystemWatcher mWatcher;
+    QTimer mReadRetry;
     QTimer mTimer;
     Clock mNow;
     qint64 mNextTick = 0;
