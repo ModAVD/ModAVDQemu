@@ -4283,6 +4283,10 @@ const QJsonObject& EmulatorQtWindow::keymapDocument() const {
     return mKeymap ? mKeymap->document() : empty;
 }
 
+bool EmulatorQtWindow::keymapHintsVisible() const {
+    return mKeymap && mKeymap->hintsVisible();
+}
+
 QString EmulatorQtWindow::keymapStatus() const {
     const bool zh = QLocale::system().language() == QLocale::Chinese;
     return mKeymap ? mKeymap->status(zh) :

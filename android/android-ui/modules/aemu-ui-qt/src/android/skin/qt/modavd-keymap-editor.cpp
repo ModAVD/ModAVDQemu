@@ -24,7 +24,6 @@
 #include <QJsonArray>
 #include <QKeySequence>
 #include <QLabel>
-#include <QLineEdit>
 #include <QLineF>
 #include <QListWidget>
 #include <QLocale>
@@ -254,22 +253,29 @@ bool viewportMatches(const EmulatorQtWindow* window, const QJsonObject& profile)
 
 class Canvas : public QWidget {
    public:
-    explicit Canvas(EmulatorQtWindow* window) : QWidget(window) {
-        setAttribute(Qt::WA_NoSystemBackground);
+    explicit Canvas(EmulatorQtWindow* window)
+        : QWidget(window, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus |
+                          Qt::WindowTransparentForInput | Qt::NoDropShadowWindowHint) {
+        setAttribute(Qt::WA_ShowWithoutActivating);
+        setAttribute(Qt::WA_TranslucentBackground);
         setMouseTracking(true);
         hide();
     }
 
     void display(QRect content, QJsonArray bindings, QString selected, bool editing,
                  qreal opacity) {
-        setGeometry(content);
+        auto* guest = parentWidget();
+        if (mEditing != editing) setWindowFlag(Qt::WindowTransparentForInput, !editing);
+        setGeometry(QRect(guest->mapToGlobal(content.topLeft()), content.size()));
+        const QRegion visible = guest->visibleRegion().intersected(content).translated(-content.topLeft());
+        if (visible == rect()) clearMask();
+        else setMask(visible);
         mBindings = std::move(bindings);
         mSelected = std::move(selected);
         mEditing = editing;
         mOpacity = opacity;
-        setAttribute(Qt::WA_TransparentForMouseEvents, !mEditing);
-        setVisible(!content.isEmpty() && (mEditing || !mBindings.isEmpty()));
-        raise();
+        setVisible(guest->isVisible() && !guest->window()->isMinimized() &&
+                   !visible.isEmpty() && (mEditing || !mBindings.isEmpty()));
         update();
     }
 
@@ -278,6 +284,8 @@ class Canvas : public QWidget {
    protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
+        // A fully transparent pixel in a layered Windows window passes clicks through.
+        if (mEditing) painter.fillRect(rect(), QColor(0, 0, 0, 1));
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setOpacity(mEditing ? 1 : mOpacity);
         for (const auto& entry : mBindings) {
@@ -411,6 +419,7 @@ class KeymapEditor : public QDialog {
     void edit(QJsonObject after);
     void editProfile(QJsonObject profile);
     void chooseProfile(int index);
+    QString requestProfileName(const QString& initial, const QString& currentId = {});
     void addProfile(bool duplicate);
     void renameProfile();
     void deleteProfile();
@@ -630,6 +639,7 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
 
     mCanvas->movePoint = [this](QPointF at, bool released) { movePoint(at, released); };
     mWindow->installEventFilter(this);
+    mWindow->containerWindow()->installEventFilter(this);
     connect(mWindow, &EmulatorQtWindow::keymapStatusChanged, this, [this] {
         updateRuntimeStatus();
         refreshCanvas();
@@ -708,8 +718,8 @@ void KeymapEditor::closeToGuest(DialogCode result, bool switchToGameControls) {
     }
     if (editorOwnedFocus && QApplication::applicationState() == Qt::ApplicationActive) {
         guest->activateWindow();
+        guest->setFocus(Qt::OtherFocusReason);
     }
-    guest->setFocus(Qt::OtherFocusReason);
 }
 
 void KeymapEditor::showEvent(QShowEvent* event) {
@@ -727,8 +737,9 @@ void KeymapEditor::hideEvent(QHideEvent* event) {
 }
 
 bool KeymapEditor::eventFilter(QObject* source, QEvent* event) {
-    if (source == mWindow &&
+    if (mWindow && (source == mWindow || source == mWindow->containerWindow()) &&
         (event->type() == QEvent::Resize || event->type() == QEvent::Show ||
+         event->type() == QEvent::Hide || event->type() == QEvent::WindowStateChange ||
          event->type() == QEvent::Move)) {
         refreshCanvas();
     }
@@ -847,7 +858,7 @@ void KeymapEditor::refreshCanvas() {
     const bool editing = isVisible();
     const auto& document = editing ? mDraft : mWindow->keymapDocument();
     const auto profile = selectedProfile(document);
-    const bool show = (editing || document.value("showHints").toBool()) &&
+    const bool show = (editing || mWindow->keymapHintsVisible()) &&
                       viewportMatches(mWindow, profile);
     mCanvas->display(mWindow->keymapContentRect(),
                      show ? profile.value("bindings").toArray() : QJsonArray(),
@@ -901,6 +912,43 @@ void KeymapEditor::chooseProfile(int index) {
     });
 }
 
+QString KeymapEditor::requestProfileName(const QString& initial, const QString& currentId) {
+    QStringList names;
+    for (const auto entry : mDraft.value("profiles").toArray()) {
+        const auto profile = entry.toObject();
+        if (profile.value("id").toString() != currentId) {
+            names.append(profile.value("name").toString());
+        }
+    }
+    QString proposed = initial;
+    for (int n = 2; names.contains(proposed, Qt::CaseInsensitive); ++n) {
+        proposed = QStringLiteral("%1 %2").arg(initial).arg(n);
+    }
+    QInputDialog prompt(this);
+    prompt.setWindowTitle(windowTitle());
+    prompt.setLabelText(ui("Profile name", "方案名称"));
+    prompt.setTextValue(proposed);
+    while (prompt.exec() == QDialog::Accepted) {
+        const QString name = prompt.textValue();
+        if (name.isEmpty() || name.toUcs4().size() > 128) {
+            prompt.setLabelText(ui("Enter a profile name of 1 to 128 characters.",
+                                   "请输入 1 到 128 个字符的方案名称。"));
+        } else if (name != name.trimmed() ||
+                   std::any_of(name.cbegin(), name.cend(), [](QChar c) {
+                       return c.category() == QChar::Other_Control;
+                   })) {
+            prompt.setLabelText(ui("Remove leading or trailing whitespace and control characters.",
+                                   "请移除名称首尾的空白和名称中的控制字符。"));
+        } else if (names.contains(name, Qt::CaseInsensitive)) {
+            prompt.setLabelText(ui("This profile name is already in use. Choose another.",
+                                   "已有同名方案，请换一个名称。"));
+        } else {
+            return name;
+        }
+    }
+    return {};
+}
+
 void KeymapEditor::addProfile(bool duplicate) {
     auto profile = duplicate ? selectedProfile(mDraft) : QJsonObject();
     if (!duplicate && mWindow->keymapGuestSize().isEmpty()) {
@@ -908,15 +956,11 @@ void KeymapEditor::addProfile(bool duplicate) {
             ui("Wait for the Android display to appear.", "请等待 Android 画面出现。"));
         return;
     }
-    bool ok = false;
-    const QString proposed =
+    const QString base =
         duplicate ? ui("%1 copy", "%1 副本").arg(profile.value("name").toString())
                   : ui("New profile", "新方案");
-    const QString name =
-        QInputDialog::getText(this, windowTitle(), ui("Profile name", "方案名称"),
-                              QLineEdit::Normal, proposed, &ok)
-            .trimmed();
-    if (!ok || name.isEmpty()) {
+    const QString name = requestProfileName(base);
+    if (name.isEmpty()) {
         return;
     }
     if (!duplicate) {
@@ -937,12 +981,9 @@ void KeymapEditor::addProfile(bool duplicate) {
 
 void KeymapEditor::renameProfile() {
     auto profile = selectedProfile(mDraft);
-    bool ok = false;
-    const QString name =
-        QInputDialog::getText(this, windowTitle(), ui("Profile name", "方案名称"),
-                              QLineEdit::Normal, profile.value("name").toString(), &ok)
-            .trimmed();
-    if (ok && !name.isEmpty()) {
+    const QString name = requestProfileName(profile.value("name").toString(),
+                                            profile.value("id").toString());
+    if (!name.isEmpty()) {
         profile.insert("name", name);
         editProfile(profile);
     }

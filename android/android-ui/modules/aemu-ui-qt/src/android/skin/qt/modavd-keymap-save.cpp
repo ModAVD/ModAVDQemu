@@ -41,11 +41,7 @@ QString message(const char* english, const char* chinese) {
 
 QString documentPath() { return qEnvironmentVariable("MODAVD_KEYMAP_DOCUMENT"); }
 
-QJsonObject parseDocument(const QByteArray& bytes) {
-    if (bytes.size() > kMaxDocumentBytes) {
-        return {};
-    }
-    const QJsonObject document = QJsonDocument::fromJson(bytes).object();
+QJsonObject checkedDocument(const QJsonObject& document) {
     if (document.value("schemaVersion").toInt() != 1 ||
         document.value("revision").toInteger(-1) < 0 ||
         !document.value("enabled").isBool() ||
@@ -57,6 +53,9 @@ QJsonObject parseDocument(const QByteArray& bytes) {
 }
 
 #ifdef _WIN32
+// The CLI wraps a compact document in {"ok":true,"data":...} and a newline.
+constexpr auto kMaxReplyBytes = kMaxDocumentBytes + sizeof("{\"ok\":true,\"data\":}\n");
+
 class ChildProcessScope {
    public:
     ChildProcessScope() : mJob(CreateJobObjectW(nullptr, nullptr)) {
@@ -146,7 +145,7 @@ class SaveProcess : public QProcess {
         });
         connect(this, &QProcess::readyReadStandardOutput, this, [this] {
             mOutput += readAllStandardOutput();
-            if (mOutput.size() > kMaxDocumentBytes) {
+            if (mOutput.size() > kMaxReplyBytes) {
                 abortSave(message("The response from ModAVD is too large.",
                                   "ModAVD 返回的数据过大。"));
             }
@@ -166,16 +165,35 @@ class SaveProcess : public QProcess {
                     }
                     mOutput += readAllStandardOutput();
                     mErrors += readAllStandardError();
+                    if (mOutput.size() > kMaxReplyBytes) {
+                        complete({}, message("The response from ModAVD is too large.",
+                                             "ModAVD 返回的数据过大。"));
+                        return;
+                    }
+                    const auto reply = QJsonDocument::fromJson(mOutput).object();
                     if (status != NormalExit || code != 0) {
-                        const QString details =
-                            QString::fromUtf8(mErrors.left(2048)).trimmed();
+                        const auto error = reply.value("error").toObject();
+                        const auto reason = error.value("details").toObject().value("reason");
+                        if (reason == "revision_conflict") {
+                            complete({}, message("The saved profiles changed. Save a copy of your draft before reloading.",
+                                                 "方案已被其他操作更新。请先另存草稿，再重新加载。"));
+                            return;
+                        }
+                        if (reason == "locked") {
+                            complete({}, message("The instance configuration is busy. Try saving again.",
+                                                 "实例配置正被占用，请稍后重试保存。"));
+                            return;
+                        }
+                        const QString details = error.value("message").toString(
+                            QString::fromUtf8(mErrors.left(2048)).trimmed()).left(2048);
                         complete({}, details.isEmpty()
                                          ? message("ModAVD could not save the draft.",
                                                    "ModAVD 无法保存草稿。")
                                          : details);
                         return;
                     }
-                    const QJsonObject saved = parseDocument(mOutput);
+                    const QJsonObject saved = reply.value("ok").toBool()
+                        ? checkedDocument(reply.value("data").toObject()) : QJsonObject();
                     complete(
                         saved,
                         saved.isEmpty()
@@ -195,7 +213,7 @@ class SaveProcess : public QProcess {
         }
     }
 
-    void begin(const QString& cli, const QStringList& args, QByteArray bytes) {
+    void begin(const QString& cli, const QStringList& args, QByteArray bytes, int timeoutMs = 10000) {
         connect(this, &QProcess::started, this, [this, bytes = std::move(bytes)] {
             if (!mChild.resume()) {
                 abortSave(message("Could not isolate the ModAVD keymap CLI.",
@@ -210,8 +228,8 @@ class SaveProcess : public QProcess {
             closeWriteChannel();
         });
         mExecutable = QDir::toNativeSeparators(cli);
-        mDeadline.start(10000);
-        start(cli, args);
+        mDeadline.start(timeoutMs);
+        start(cli, args + QStringList{"--json"});
     }
 
    private:
@@ -382,7 +400,9 @@ QJsonObject loadDocument(QString* error) {
         *error = message("Could not read the keymap document.", "无法读取按键映射文件。");
         return {};
     }
-    const QJsonObject document = parseDocument(file.read(kMaxDocumentBytes + 1));
+    const auto bytes = file.read(kMaxDocumentBytes + 1);
+    const auto document = bytes.size() <= kMaxDocumentBytes
+        ? checkedDocument(QJsonDocument::fromJson(bytes).object()) : QJsonObject();
     if (document.isEmpty()) {
         *error = message("The keymap document has an invalid or unsupported format.",
                          "按键映射文件的格式无效或不受支持。");
@@ -411,7 +431,7 @@ void saveDocument(QObject* owner, const QJsonObject& document,
                        {"--root", root, "keymap", "save", QString::number(instance),
                         "--expect-revision",
                         QString::number(document.value("revision").toInteger())},
-                       bytes);
+                       bytes, 15000);  // The CLI waits up to ten seconds for the instance config lock.
         return;
     }
 #else
