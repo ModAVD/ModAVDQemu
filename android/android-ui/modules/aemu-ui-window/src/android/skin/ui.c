@@ -292,12 +292,14 @@ bool skin_ui_process_events(SkinUI* ui) {
             break;
 
         case kEventKeyDown:
+        case kEventKeymapModifierDown:
             DE("EVENT: kEventKeyDown scancode=%d mod=0x%x",
                ev.u.key.keycode, ev.u.key.mod);
             skin_keyboard_process_event(ui->keyboard, &ev, 1);
             break;
 
         case kEventKeyUp:
+        case kEventKeymapModifierUp:
             DE("EVENT: kEventKeyUp scancode=%d mod=0x%x",
                ev.u.key.keycode, ev.u.key.mod);
             skin_keyboard_process_event(ui->keyboard, &ev, 0);

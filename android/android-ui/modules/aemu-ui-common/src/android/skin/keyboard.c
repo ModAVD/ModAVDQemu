@@ -45,6 +45,7 @@ struct SkinKeyboard {
     SkinKeycodeBuffer keycodes[1];
 
     bool hw_arc;
+    int keymap_modifiers;
 };
 
 #define DEFAULT_ANDROID_CHARMAP "qwerty2"
@@ -266,9 +267,36 @@ static void process_modifier_key(SkinKeyboard* kb, SkinEvent* ev, int down) {
     }
 }
 
+static int keymap_modifier_bit(int code) {
+    switch (code) {
+        case LINUX_KEY_RIGHTSHIFT: return kKeyModRShift;
+        case LINUX_KEY_RIGHTCTRL: return kKeyModRCtrl;
+        case LINUX_KEY_RIGHTALT: return kKeyModRAlt;
+        default: return keycode_to_mod(code);
+    }
+}
+
+static int held_keymap_modifier_groups(const SkinKeyboard* kb) {
+    const int groups[] = {kKeyModLShift | kKeyModRShift, kKeyModLCtrl | kKeyModRCtrl,
+                          kKeyModLAlt | kKeyModRAlt};
+    int mask = 0;
+    for (unsigned i = 0; i < sizeof(groups) / sizeof(groups[0]); ++i)
+        if (kb->keymap_modifiers & groups[i]) mask |= groups[i];
+    return mask;
+}
+
 void skin_keyboard_process_event(SkinKeyboard* kb, SkinEvent* ev, int down) {
+    if (ev->type == kEventKeymapModifierDown || ev->type == kEventKeymapModifierUp) {
+        const int bit = keymap_modifier_bit(ev->u.key.keycode);
+        if (down) kb->keymap_modifiers |= bit;
+        else kb->keymap_modifiers &= ~bit;
+        skin_keyboard_add_key_event(kb, ev->u.key.keycode, down);
+        skin_keyboard_flush(kb);
+        return;
+    }
     if (ev->type == kEventTextInput &&
         !feature_is_enabled(kFeature_QtRawKeyboardInput)) {
+        const int first = kb->keycodes->keycode_count;
         SkinKeyMod mod = 0;
         if (kb->hw_arc) {
             /* skin_keyboard_process_unicode_event will generate capslock
@@ -323,6 +351,18 @@ void skin_keyboard_process_event(SkinKeyboard* kb, SkinEvent* ev, int down) {
             skin_keyboard_add_key_event(kb, LINUX_KEY_LEFTSHIFT, 1);
         }
 
+        if (kb->keymap_modifiers) {
+            // Text and charmap conversion can generate modifier pairs around a
+            // character. A host-owned modifier stays down until its physical up.
+            const int held = held_keymap_modifier_groups(kb);
+            int keep = first;
+            for (int i = first; i < kb->keycodes->keycode_count; ++i) {
+                const int code = kb->keycodes->keycodes[i];
+                if (!(keymap_modifier_bit(code & 0x3ff) & held))
+                    kb->keycodes->keycodes[keep++] = code;
+            }
+            kb->keycodes->keycode_count = keep;
+        }
         skin_keyboard_flush(kb);
     } else if (ev->type == kEventKeyDown || ev->type == kEventKeyUp) {
         int keycode = ev->u.key.keycode;
@@ -348,7 +388,8 @@ void skin_keyboard_process_event(SkinKeyboard* kb, SkinEvent* ev, int down) {
         }
 
         /* first, try the keyboard-mode-independent keys */
-        const int code = skin_keyboard_key_to_code(kb, keycode, mod, down);
+        const int code = skin_keyboard_key_to_code(kb, keycode,
+                kb->keymap_modifiers ? mod & ~held_keymap_modifier_groups(kb) : mod, down);
         if (code == 0) {
             return;
         }

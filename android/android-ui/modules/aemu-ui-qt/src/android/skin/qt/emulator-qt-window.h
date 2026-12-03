@@ -27,6 +27,7 @@
 // #include "android/skin/qt/car-cluster-window.h"
 #include "android/skin/qt/emulator-container.h"
 #include "android/skin/qt/emulator-overlay.h"
+#include "android/skin/qt/modavd-keymap.h"
 #include "android/skin/qt/error-dialog.h"
 // #include "android/skin/qt/extended-pages/car-cluster-connector/car-cluster-connector.h"
 // #include "android/skin/qt/multi-display-widget.h"
@@ -224,6 +225,7 @@ signals:
     void runOnUiThread(RunOnUiThreadFunc f, QSemaphore* semaphore = NULL);
     void updateRotation(SkinRotation rotation);
     void layoutChanged(SkinRotation rot);
+    void keymapStatusChanged();
 
     void showMessage(QString text, Ui::OverlayMessageType icon, int timeoutMs);
     void showMessageWithDismissCallback(QString text,
@@ -326,6 +328,18 @@ public:
     // took it (VK_PROCESSKEY in text mode), and Qt drops it.
     void hostImeNativeKeyUp(quint32 nativeScancode, bool takenByIme);
     // The native window that gets this window's key messages.
+    QRect keymapContentRect() const;
+    QSize keymapGuestSize() const;
+    int keymapGuestRotation() const;
+    QString keymapStatus() const;
+    const QJsonObject& keymapDocument() const;
+    void setKeymapEditing(bool editing);
+    bool keymapEditing() const;
+    void setKeymapPaused(bool paused);
+    void returnToGameControls();
+    bool reloadKeymap();
+    void keymapGuestState(bool running, bool reset);
+    bool routeKeymapScan(int scan, bool down, bool repeat, bool target);
     WId hostImeKeyWindow() const { return mContainer.effectiveWinId(); }
 
     void panHorizontal(bool left);
@@ -575,6 +589,10 @@ private:
     void hostImeReleaseRawKey(const HostImeKey& key);
     void hostImeUpdateCursor();
     QRect hostImeCursorRect() const;
+    std::unique_ptr<ModavdKeymap> mKeymap;
+    SkinEvent mLastKeymapPen{};
+    bool mKeymapSuppressMenu = false;
+    bool mKeymapGameOverride = false;
 
     void maskWindowFrame();
     // Sizes the window for a guest screen that went from |guestBefore| to

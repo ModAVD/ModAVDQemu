@@ -1,0 +1,121 @@
+// Copyright 2026 ModAVD contributors. SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <QElapsedTimer>
+#include <QFileSystemWatcher>
+#include <QHash>
+#include <QJsonObject>
+#include <QPointF>
+#include <optional>
+#include <array>
+#include <QSize>
+#include <QTimer>
+#include <functional>
+
+QString modavdKeymapCodeForScan(int scan);
+bool modavdKeymapViewportMatches(const QJsonObject& viewport, QSize size,
+                                 int rotation);
+
+class ModavdKeymap final {
+public:
+    enum class Touch { Down, Move, Up };
+    enum Modifier { Shift = 1, Control = 2, Alt = 4 };
+    struct Output {
+        std::function<void(Touch, int, QPointF)> touch;
+        std::function<void(int, bool)> key;
+        std::function<void()> changed;
+        std::function<void(int, QPointF)> nativeUp;
+        std::function<void()> nativePenUp;
+    };
+
+    ModavdKeymap(QString path, Output output);
+    bool reload();
+    void viewportChanged(QSize size, int rotation);
+    void setEditing(bool editing);
+    void setPaused(bool paused);
+    void setTextMode(bool textMode);
+    void prepareNativeInput();
+    std::optional<int> nativeTouch(quintptr device, int id, Touch phase, QPointF position);
+    bool nativePen(Touch phase, bool inContact);
+    void cancelNativeTouches(std::optional<quintptr> device = {});
+    void inputLost();
+    void guestState(bool running, bool reset);
+    void cancel();
+    bool editing() const { return mEditing; }
+    bool compatible() const;
+    const QJsonObject& document() const { return mDocument; }
+    QString status(bool chinese) const;
+
+    // id identifies the physical switch, including left/right modifiers.
+    // Mouse ids are negative. Only a new press in the content area can bind.
+    bool input(int id, const QString& code, int mods, bool down, bool repeat,
+               bool inContent, bool reserved, bool otherHeld = false);
+
+private:
+    enum class Action { Tap, Hold, Swipe, Joystick, Back, Home };
+    struct Rule {
+        QString code;
+        QStringList directions;  // up, down, left, right
+        int mods = 0;
+        int modifier = 0;
+        bool immediate = false;
+        Action action = Action::Tap;
+        QPointF from, to;
+        double radius = 0;
+        int duration = 0;
+    };
+    enum class Owner { Native, Action, Modifier, Wait };
+    struct Press {
+        Owner owner = Owner::Native;
+        int rule = -1;
+        int modifier = 0;
+        int direction = -1;
+        quint64 order = 0;
+        bool guestDown = false;
+        bool isolated = false;
+    };
+    struct Contact {
+        int id;
+        QPointF position;
+        qint64 start;
+    };
+
+    bool parseRules(const QJsonObject& profile, QVector<Rule>* rules) const;
+    bool ready() const;
+    int match(const QString& code, int mods, int* direction) const;
+    void start(int rule);
+    void end(int rule);
+    void move(int rule, QPointF position);
+    void updateJoystick(int rule);
+    void tick();
+    bool release(int id, bool complete);
+    void setError(const QString& error);
+
+    QString mPath;
+    Output mOutput;
+    QFileSystemWatcher mWatcher;
+    QTimer mTimer;
+    QElapsedTimer mClock;
+    QJsonObject mDocument, mProfile;
+    QVector<Rule> mRules;
+    QHash<int, Press> mPresses;
+    struct NativeContact {
+        quintptr device = 0;
+        int point = 0;
+        QPointF pos;
+    };
+    std::array<NativeContact, 10> mNativeTouches{};
+    QVector<std::pair<int, QPointF>> mPendingNativeUps;
+    bool mNativePenDown = false;
+    bool mPendingPenUp = false;
+    QHash<int, Contact> mContacts;
+    QVector<Contact> mPendingTouchUps;
+    QVector<int> mPendingKeyUps;
+    QSize mSize;
+    int mRotation = 0;
+    int mDeferredModifiers = 0;
+    quint64 mOrder = 0;
+    bool mEditing = false, mPaused = false, mTextMode = false;
+    bool mGuestRunning = true;
+    QString mError;
+};

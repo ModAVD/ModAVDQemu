@@ -70,6 +70,8 @@ SkinEvent createSkinEvent(SkinEventType t) {
     e.type = t;
     switch (t) {
         case kEventKeyDown:
+        case kEventKeymapModifierDown:
+        case kEventKeymapModifierUp:
         case kEventKeyUp:
             e.u.key = {};
             break;

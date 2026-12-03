@@ -23,6 +23,7 @@ android_qt_lib(
       android/skin/qt/emulator-container.cpp
       android/skin/qt/emulator-overlay.cpp
       android/skin/qt/emulator-qt-window.cpp
+      android/skin/qt/modavd-keymap.cpp
       android/skin/qt/event-qt.cpp
       android/skin/qt/extended-window.cpp
       android/skin/qt/extended.ui

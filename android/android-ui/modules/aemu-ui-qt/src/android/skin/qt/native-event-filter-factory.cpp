@@ -169,6 +169,14 @@ public:
                     // Qt still receives system shortcuts such as Alt+F4.
                     return false;
                 }
+                if (window && window->routeKeymapScan(nativeScancode, true,
+                        (ev->lParam & (1 << 30)) != 0,
+                        ev->hwnd == reinterpret_cast<HWND>(window->hostImeKeyWindow()))) {
+                    if (result) *result = 0;
+                    return true;
+                }
+                // The editor and its capture control receive the original Qt event.
+                if (window && window->keymapEditing()) return false;
                 const bool imeTextMode = window && window->isHostImeTextMode();
                 const bool imeKey = imeTextMode && ev->wParam == VK_PROCESSKEY;
                 // Modifiers before the rename below; Qt reports no
@@ -226,6 +234,15 @@ public:
                 // the usual way still has to be released in the guest.
                 EmulatorQtWindow* window = EmulatorQtWindow::getInstance();
                 if (window) {
+                    if (window->routeKeymapScan((ev->lParam >> 16) & 0x1ff,
+                                                false, false, false)) {
+                        if (result) *result = 0;
+                        return true;
+                    }
+                    if (window->keymapEditing()) {
+                        window->hostImeNativeKeyUp((ev->lParam >> 16) & 0x1ff, true);
+                        return false;
+                    }
                     window->hostImeNativeKeyUp(
                             (ev->lParam >> 16) & 0x1ff,
                             window->isHostImeTextMode() &&

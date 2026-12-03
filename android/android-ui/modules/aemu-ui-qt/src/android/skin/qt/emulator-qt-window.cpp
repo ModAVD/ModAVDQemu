@@ -121,6 +121,8 @@
 #include <QTabletEvent>
 #include <QToolTip>
 #include <QTouchEvent>
+#include <QContextMenuEvent>
+#include <QLocale>
 #include <QWindow>
 #include <Qt>
 #include <QtCore>
@@ -1015,6 +1017,7 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
         if (stage == Snapshotter::Stage::Start) {
             runOnUiThread([this, op]() {
                 AutoLock lock(mSnapshotStateLock);
+                if (mKeymap) mKeymap->inputLost();
                 mShouldShowSnapshotModalOverlay = true;
                 QTimer::singleShot(500, QApplication::instance(), [this, op]() {
                     AutoLock lock(mSnapshotStateLock);
@@ -1077,6 +1080,69 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
         queueSkinEvent(createMouseTrackingSkinEvent(kEventMouseStartTracking));
     }
 
+#ifdef _WIN32
+    const auto keymapPath = qEnvironmentVariable("MODAVD_KEYMAP_DOCUMENT");
+    if (QDir::isAbsolutePath(keymapPath) &&
+        !getConsoleAgents()->settings->android_cmdLineOptions()->grpc_ui) {
+        ModavdKeymap::Output output;
+        output.touch = [this](ModavdKeymap::Touch phase, int id, QPointF position) {
+            const QRect display = keymapContentRect();
+            const QPoint local(display.left() + qRound(position.x() * (display.width() - 1)),
+                               display.top() + qRound(position.y() * (display.height() - 1)));
+            const QPoint global = mapToGlobal(local);
+            const bool up = phase == ModavdKeymap::Touch::Up;
+            auto event = createSkinEvent(up ? kEventTouchEnd :
+                phase == ModavdKeymap::Touch::Down ? kEventTouchBegin : kEventTouchUpdate);
+            auto& p = event.u.multi_touch_point;
+            p.id = id;
+            p.x = local.x();
+            p.y = local.y();
+            p.x_global = global.x();
+            p.y_global = global.y();
+            p.pressure = up ? 0 : MTS_PRESSURE_RANGE_MAX / 2;
+            p.touch_minor = p.touch_major = 4;
+            p.display_id = 0;
+            p.skip_sync = false;
+            queueSkinEvent(std::move(event));
+        };
+        output.key = [this](int key, bool down) {
+            const bool navigation = key == LINUX_KEY_BACK || key == LINUX_KEY_HOME;
+            const auto type = navigation ? (down ? kEventKeyDown : kEventKeyUp)
+                                         : (down ? kEventKeymapModifierDown : kEventKeymapModifierUp);
+            auto event = createSkinEvent(type);
+            event.u.key.keycode = key;
+            event.u.key.mod = 0;
+            queueSkinEvent(std::move(event));
+        };
+        output.nativeUp = [this](int id, QPointF position) {
+            auto event = createSkinEvent(kEventTouchEnd);
+            auto& point = event.u.multi_touch_point;
+            point.id = id;
+            point.x = qRound(position.x());
+            point.y = qRound(position.y());
+            const auto global = mapToGlobal(position.toPoint());
+            point.x_global = global.x();
+            point.y_global = global.y();
+            point.display_id = 0;
+            point.pressure = 0;
+            point.skip_sync = false;
+            queueSkinEvent(std::move(event));
+        };
+        output.nativePenUp = [this] {
+            auto event = mLastKeymapPen;
+            event.type = kEventPenRelease;
+            event.u.pen.pressure = 0;
+            event.u.pen.button_pressed = false;
+            event.u.pen.skip_sync = false;
+            mPenTouchState = TouchState::NOT_TOUCHING;
+            queueSkinEvent(std::move(event));
+        };
+        output.changed = [this] { emit keymapStatusChanged(); };
+        mKeymap = std::make_unique<ModavdKeymap>(keymapPath, std::move(output));
+        mKeymap->guestState(false, false);
+        mKeymap->reload();
+    }
+#endif
     // Follow what the guest input method reports. The callback runs on the
     // thread that holds the VM lock; the destructor removes it before |this|
     // goes away. The cursor QRect carries the guest's left, top, right and
@@ -1105,6 +1171,7 @@ EmulatorQtWindow* EmulatorQtWindow::getInstance() {
 }
 
 EmulatorQtWindow::~EmulatorQtWindow() {
+    if (mKeymap) mKeymap->inputLost();
     // adb commands of the safe shutdown may still complete; they no longer
     // reach the window.
     mSafeShutdown->detach();
@@ -1140,6 +1207,7 @@ EmulatorQtWindow::~EmulatorQtWindow() {
 }
 
 void EmulatorQtWindow::focusOutEvent(QFocusEvent* event) {
+    if (mKeymap) mKeymap->inputLost();
     for (auto& key : mHeldModifiers) {
         SkinEvent skin_event = createSkinEvent(kEventKeyUp);
         skin_event.u.key.keycode = key;
@@ -1266,6 +1334,7 @@ void EmulatorQtWindow::slot_gpuWarningMessageAccepted() {
 }
 
 void EmulatorQtWindow::closeEvent(QCloseEvent* event) {
+    if (mKeymap) mKeymap->inputLost();
     // make sure to use the close button on tool window. Once Qt quits, the
     // tool window may be gone already; see slot_clearInstance.
     if (mToolWindow && !mToolWindow->isLeanToolbar() && isMainThreadRunning() &&
@@ -2174,6 +2243,7 @@ void EmulatorQtWindow::setPauseAvdWhenMinimized(bool pause) {
 }
 
 void EmulatorQtWindow::showMinimized() {
+    if (mKeymap) mKeymap->inputLost();
 #ifndef _WIN32
     // For Mac and Linux, ensure that the window has a frame and
     // minimize buttons while it is minimized.
@@ -2220,68 +2290,112 @@ void EmulatorQtWindow::showMinimized() {
 
 void EmulatorQtWindow::handleTouchPoints(const QTouchEvent& touch,
                                          uint32_t displayId) {
-    unsigned char nrOfPoints = 0;
-    unsigned char lastValidTouchPointIndex = 0;
-    for (int i = touch.touchPoints().count() - 1; i >= 0; --i) {
-        if (touch.touchPoints()[i].state() != QEventPoint::Stationary) {
-            lastValidTouchPointIndex = i;
-            break;
-        }
-    }
-    for (auto const& elem : touch.touchPoints()) {
-        SkinEvent skin_event;
-        bool eventSet = false;
-        if (elem.state() == QEventPoint::Pressed) {
-            skin_event = createSkinEvent(kEventTouchBegin);
-            eventSet = true;
-        } else if (elem.state() == QEventPoint::Updated) {
-            skin_event = createSkinEvent(kEventTouchUpdate);
-            eventSet = true;
-        } else if (elem.state() == QEventPoint::Released) {
-            skin_event = createSkinEvent(kEventTouchEnd);
-            eventSet = true;
-        }
-        if (eventSet) {
-            bool lasElementFound = false;
-            skin_event.u.multi_touch_point.x = elem.pos().x();
-            skin_event.u.multi_touch_point.y = elem.pos().y();
-            skin_event.u.multi_touch_point.x_global = elem.screenPos().x();
-            skin_event.u.multi_touch_point.y_global = elem.screenPos().y();
-            skin_event.u.multi_touch_point.id = elem.id();
-            skin_event.u.multi_touch_point.pressure =
-                    (int)(elem.pressure() * MTS_PRESSURE_RANGE_MAX);
-            skin_event.u.multi_touch_point.touch_minor =
-                    std::min(elem.ellipseDiameters().rheight(),
-                             elem.ellipseDiameters().rwidth());
-            skin_event.u.multi_touch_point.touch_major =
-                    std::max(elem.ellipseDiameters().rheight(),
-                             elem.ellipseDiameters().rwidth());
-            skin_event.u.multi_touch_point.orientation = elem.rotation();
-            if (nrOfPoints == lastValidTouchPointIndex) {
-                skin_event.u.multi_touch_point.skip_sync = false;
-                lasElementFound = true;
-            } else {
-                skin_event.u.multi_touch_point.skip_sync = true;
-            }
-            skin_event.u.multi_touch_point.display_id = displayId;
-
-            queueSkinEvent(std::move(skin_event));
-            if (lasElementFound) {
+    QVector<SkinEvent> changes;
+    const auto device = reinterpret_cast<quintptr>(touch.pointingDevice());
+    for (const auto& elem : touch.points()) {
+        auto type = kEventTouchUpdate;
+        auto phase = ModavdKeymap::Touch::Move;
+        switch (elem.state()) {
+            case QEventPoint::Pressed:
+                type = kEventTouchBegin;
+                phase = ModavdKeymap::Touch::Down;
                 break;
-            }
+            case QEventPoint::Released:
+                type = kEventTouchEnd;
+                phase = ModavdKeymap::Touch::Up;
+                break;
+            case QEventPoint::Updated: break;
+            default: continue;
         }
-        ++nrOfPoints;
+        int id = elem.id();
+        if (mKeymap && displayId == 0) {
+            auto owned = mKeymap->nativeTouch(device, id, phase, elem.position());
+            if (!owned) continue;
+            id = *owned;
+        }
+
+        auto event = createSkinEvent(type);
+        auto& p = event.u.multi_touch_point;
+        p.x = elem.position().x();
+        p.y = elem.position().y();
+        p.x_global = elem.globalPosition().x();
+        p.y_global = elem.globalPosition().y();
+        p.id = id;
+        p.pressure = int(elem.pressure() * MTS_PRESSURE_RANGE_MAX);
+        p.touch_minor = std::min(elem.ellipseDiameters().height(), elem.ellipseDiameters().width());
+        p.touch_major = std::max(elem.ellipseDiameters().height(), elem.ellipseDiameters().width());
+        p.orientation = elem.rotation();
+        p.display_id = displayId;
+        p.skip_sync = true;
+        changes.append(event);
     }
+    if (!changes.empty()) changes.last().u.multi_touch_point.skip_sync = false;
+    for (auto& event : changes) queueSkinEvent(std::move(event));
 }
 
 bool EmulatorQtWindow::event(QEvent* ev) {
+    if (mKeymap) {
+        switch (ev->type()) {
+            case QEvent::Hide:
+            case QEvent::WindowDeactivate:
+                mKeymap->inputLost();
+                break;
+            case QEvent::ContextMenu:
+                if (mKeymap->editing() || (mKeymapSuppressMenu &&
+                    static_cast<QContextMenuEvent*>(ev)->reason() == QContextMenuEvent::Mouse)) {
+                    mKeymapSuppressMenu = false;
+                    return true;
+                }
+                break;
+            case QEvent::MouseButtonPress:
+            case QEvent::MouseButtonDblClick:
+            case QEvent::MouseButtonRelease: {
+                auto* mouse = static_cast<QMouseEvent*>(ev);
+                if (mKeymap->editing()) return true;
+                if (mouse->source() != Qt::MouseEventNotSynthesized) break;
+                const bool down = ev->type() != QEvent::MouseButtonRelease;
+                QString code;
+                switch (mouse->button()) {
+                    case Qt::RightButton: code = "MouseRight"; break;
+                    case Qt::BackButton: code = "MouseBack"; break;
+                    case Qt::ForwardButton: code = "MouseForward"; break;
+                    default: break;
+                }
+                const auto qtMods = mouse->modifiers();
+                int mods = (qtMods.testFlag(Qt::ShiftModifier) ? ModavdKeymap::Shift : 0) |
+                           (qtMods.testFlag(Qt::ControlModifier) ? ModavdKeymap::Control : 0) |
+                           (qtMods.testFlag(Qt::AltModifier) ? ModavdKeymap::Alt : 0);
+                const bool used = mKeymap->input(-int(mouse->button()), code, mods, down,
+                    false, keymapContentRect().contains(mouse->position().toPoint()),
+                    qtMods.testFlag(Qt::MetaModifier));
+                if (down && mouse->button() == Qt::RightButton) mKeymapSuppressMenu = used;
+                if (used) return true;
+                break;
+            }
+            case QEvent::MouseMove:
+            case QEvent::Wheel:
+            case QEvent::KeyPress:
+            case QEvent::KeyRelease:
+                if (mKeymap->editing()) return true;
+                break;
+            default: break;
+        }
+    }
     if (ev->type() == QEvent::TouchBegin || ev->type() == QEvent::TouchUpdate ||
-        ev->type() == QEvent::TouchEnd) {
+        ev->type() == QEvent::TouchEnd || ev->type() == QEvent::TouchCancel) {
         QTouchEvent* touchEvent = static_cast<QTouchEvent*>(ev);
         // b/216383452 Only process multitouch events generated from touch
         // screen.
         if (touchEvent->device()->type() ==
             QInputDevice::DeviceType::TouchScreen) {
+            if (ev->type() == QEvent::TouchCancel) {
+                if (mKeymap) {
+                    mKeymap->cancelNativeTouches(
+                            reinterpret_cast<quintptr>(touchEvent->pointingDevice()));
+                    return true;
+                }
+                return QFrame::event(ev);
+            }
             handleTouchPoints(*touchEvent);
             return true;
         }
@@ -2377,6 +2491,10 @@ void EmulatorQtWindow::startThread(StartFunction f, int argc, char** argv) {
 }
 
 void EmulatorQtWindow::slot_clearInstance() {
+    if (mKeymap) {
+        mKeymap->inputLost();
+        mKeymap.reset();
+    }
     // Qt is quitting. When Windows ends the session, it then closes the
     // windows itself, after the tool window below is gone: the close events
     // must not read the tool window or quit again.
@@ -2619,6 +2737,7 @@ void EmulatorQtWindow::queueSkinEvent(SkinEvent event) {
 
 void EmulatorQtWindow::slot_updateRotation(SkinRotation rotation) {
     mOrientation = rotation;
+    if (mKeymap) mKeymap->viewportChanged(keymapGuestSize(), keymapGuestRotation());
     mScreenMaskChanged = true;
     emit(layoutChanged(rotation));
 
@@ -2632,6 +2751,7 @@ void EmulatorQtWindow::slot_releaseBitmap(SkinSurface* s,
                                           QSemaphore* semaphore) {
     QSemaphoreReleaser semReleaser(semaphore);
     if (mBackingSurface == s) {
+        if (mKeymap) mKeymap->viewportChanged({}, keymapGuestRotation());
         mBackingSurface = NULL;
         mBackingBitmapChanged = true;
     }
@@ -2699,7 +2819,9 @@ void EmulatorQtWindow::slot_requestUpdate(QRect rect, QSemaphore* semaphore) {
 void EmulatorQtWindow::slot_setDeviceGeometry(QRect rect,
                                               QSemaphore* semaphore) {
     QSemaphoreReleaser semReleaser(semaphore);
+    if (rect == mDeviceGeometry) return;
     mDeviceGeometry = rect;
+    if (mKeymap) emit keymapStatusChanged();
 }
 
 void EmulatorQtWindow::slot_setWindowPos(int x, int y, QSemaphore* semaphore) {
@@ -3486,6 +3608,11 @@ void EmulatorQtWindow::handleMouseEvent(SkinEventType type,
 void EmulatorQtWindow::handlePenEvent(SkinEventType type,
                                       const QTabletEvent* event,
                                       bool skipSync) {
+    if (mKeymap) {
+        const auto phase = type == kEventPenPress ? ModavdKeymap::Touch::Down :
+                type == kEventPenRelease ? ModavdKeymap::Touch::Up : ModavdKeymap::Touch::Move;
+        if (!mKeymap->nativePen(phase, event->pressure() > 0 || event->buttons() != Qt::NoButton)) return;
+    }
     SkinEvent skin_event = createSkinEvent(type);
     skin_event.u.pen.tracking_id = event->uniqueId();
     skin_event.u.pen.pressure =
@@ -3501,6 +3628,7 @@ void EmulatorQtWindow::handlePenEvent(SkinEventType type,
     skin_event.u.pen.x_global = event->globalPos().x();
     skin_event.u.pen.y_global = event->globalPos().y();
     skin_event.u.pen.skip_sync = skipSync;
+    if (mKeymap) mLastKeymapPen = skin_event;
 
     queueSkinEvent(std::move(skin_event));
 }
@@ -3730,7 +3858,11 @@ void EmulatorQtWindow::onHostImeState(bool connected,
     mHostImeHasCursor = hasCursor;
     mHostImeGuestCursor = guestCursor;
 #ifdef _WIN32
-    const bool textMode = connected && active;
+    if (!connected || !active || (changes & ModavdImePipe::kFocusChanged))
+        mKeymapGameOverride = false;
+    if (mKeymap && !connected && (changes & ModavdImePipe::kConnectionChanged))
+        mKeymap->inputLost();
+    const bool textMode = connected && active && !mKeymapGameOverride;
 #else
     // Elsewhere the native event filters still forward keys themselves with
     // keycode forwarding on, so they would reach the guest twice.
@@ -3750,6 +3882,7 @@ void EmulatorQtWindow::setHostImeTextMode(bool on) {
     if (on == mHostImeTextMode) {
         return;
     }
+    if (mKeymap) mKeymap->setTextMode(on);
     QInputMethod* inputMethod = QGuiApplication::inputMethod();
     if (on) {
         // Once the input method is on it may take the releases of keys held
@@ -4125,34 +4258,102 @@ QVariant EmulatorQtWindow::hostImeQuery(Qt::InputMethodQuery query) const {
     }
 }
 
+QRect EmulatorQtWindow::keymapContentRect() const {
+    if (!mBackingSurface || !mBackingSurface->bitmap ||
+        mBackingSurface->w <= 0 || mBackingSurface->h <= 0) return rect();
+    if (hasSkin() && !mInZoomMode && mDeviceGeometry.isValid()) return mDeviceGeometry;
+    return QRect(0, 0, mBackingSurface->w, mBackingSurface->h);
+}
+
+QSize EmulatorQtWindow::keymapGuestSize() const {
+    if (!mBackingSurface || !mBackingSurface->bitmap ||
+        mBackingSurface->w <= 0 || mBackingSurface->h <= 0) return {};
+    if (hasSkin() && !mInZoomMode && mDeviceGeometry.isValid()) {
+        const auto* hw = getConsoleAgents()->settings->hw();
+        QSize size(hw->hw_lcd_width, hw->hw_lcd_height);
+        return (mOrientation & 1) ? size.transposed() : size;
+    }
+    return mBackingSurface->bitmap->size();
+}
+
+int EmulatorQtWindow::keymapGuestRotation() const { return int(mOrientation) * 90; }
+
+const QJsonObject& EmulatorQtWindow::keymapDocument() const {
+    static const QJsonObject empty;
+    return mKeymap ? mKeymap->document() : empty;
+}
+
+QString EmulatorQtWindow::keymapStatus() const {
+    const bool zh = QLocale::system().language() == QLocale::Chinese;
+    return mKeymap ? mKeymap->status(zh) :
+           zh ? QStringLiteral("未配置按键映射") : QStringLiteral("Key mapping unavailable");
+}
+
+bool EmulatorQtWindow::reloadKeymap() {
+    return mKeymap && mKeymap->reload() && mKeymap->compatible();
+}
+
+void EmulatorQtWindow::setKeymapEditing(bool editing) {
+    if (mKeymap) mKeymap->setEditing(editing);
+}
+
+bool EmulatorQtWindow::keymapEditing() const { return mKeymap && mKeymap->editing(); }
+
+void EmulatorQtWindow::setKeymapPaused(bool paused) {
+    if (mKeymap) mKeymap->setPaused(paused);
+}
+
+void EmulatorQtWindow::keymapGuestState(bool running, bool reset) {
+    if (mKeymap) mKeymap->guestState(running, reset);
+}
+
+void EmulatorQtWindow::returnToGameControls() {
+    if (mHostImeTextMode) {
+        mKeymapGameOverride = true;
+        setHostImeTextMode(false);
+    }
+}
+
+bool EmulatorQtWindow::routeKeymapScan(int scan, bool down, bool repeat, bool target) {
+#ifdef _WIN32
+    if (!mKeymap) return false;
+    const auto pressed = [](int vk) { return (GetKeyState(vk) & 0x8000) != 0; };
+    const int mods = (pressed(VK_SHIFT) ? ModavdKeymap::Shift : 0) |
+                     (pressed(VK_CONTROL) ? ModavdKeymap::Control : 0) |
+                     (pressed(VK_MENU) ? ModavdKeymap::Alt : 0);
+    const bool reserved = pressed(VK_LWIN) || pressed(VK_RWIN) ||
+        (scan == 1 && (mods & (ModavdKeymap::Control | ModavdKeymap::Alt))) ||
+        ((scan == 0xf || scan == 0x39) && (mods & ModavdKeymap::Alt));
+    const QString code = modavdKeymapCodeForScan(scan);
+    bool otherHeld = false;
+    if (down && !repeat && (code == "Shift" || code == "Control" || code == "Alt")) {
+        BYTE keys[256];
+        // Includes switches pressed before this window acquired focus.
+        const int self = code == "Shift" ? VK_SHIFT : code == "Alt" ? VK_MENU : VK_CONTROL;
+        if (GetKeyboardState(keys)) {
+            for (int vk = 1; vk < 256; ++vk) {
+                if (vk == self || (self == VK_SHIFT && (vk == VK_LSHIFT || vk == VK_RSHIFT)) ||
+                    (self == VK_CONTROL && (vk == VK_LCONTROL || vk == VK_RCONTROL)) ||
+                    (self == VK_MENU && (vk == VK_LMENU || vk == VK_RMENU))) continue;
+                if (keys[vk] & 0x80) { otherHeld = true; break; }
+            }
+        }
+    }
+    return mKeymap->input(scan, code, mods, down, repeat,
+                          target && isActiveWindow() && !mMouseGrabbed &&
+                          !mShouldShowSnapshotModalOverlay, reserved, otherHeld);
+#else
+    return false;
+#endif
+}
+
 // The guest's cursor rectangle in the container's coordinates: the inverse of
 // the mouse mapping (skin_surface_reverse_map(), then the display's place in
 // the layout). Skin rotation turns the layout and the guest together, and
 // zoom mode scrolls this widget inside the container.
 QRect EmulatorQtWindow::hostImeCursorRect() const {
-    // The guest display in this widget's coordinates, and its size in guest
-    // pixels.
-    QRectF display(rect());
-    QSizeF guest;
-    if (mBackingSurface && mBackingSurface->bitmap &&
-        mBackingSurface->w > 0 && mBackingSurface->h > 0) {
-        if (hasSkin() && !mInZoomMode && mDeviceGeometry.isValid()) {
-            // A device frame: the display is where the GL subwindow is,
-            // which outside zoom mode has the same place in the container
-            // as in this widget.
-            const auto hw = getConsoleAgents()->settings->hw();
-            const bool sideways = mOrientation == SKIN_ROTATION_90 ||
-                                  mOrientation == SKIN_ROTATION_270;
-            guest = sideways ? QSizeF(hw->hw_lcd_height, hw->hw_lcd_width)
-                             : QSizeF(hw->hw_lcd_width, hw->hw_lcd_height);
-            display = QRectF(mDeviceGeometry);
-        } else {
-            // No frame: the display fills the layout, which this widget
-            // shows scaled to its size.
-            guest = QSizeF(mBackingSurface->bitmap->size());
-            display = QRectF(0, 0, mBackingSurface->w, mBackingSurface->h);
-        }
-    }
+    const QRectF display = keymapContentRect();
+    const QSizeF guest = keymapGuestSize();
     const int lineHeight = mContainer.fontMetrics().height();
     // Without a cursor from the guest: the display's bottom left corner.
     QRect area(qRound(display.left()), qRound(display.bottom()) - lineHeight, 1,
@@ -4180,6 +4381,7 @@ QRect EmulatorQtWindow::hostImeCursorRect() const {
 }
 
 void EmulatorQtWindow::hostImeUpdateCursor() {
+    if (mKeymap) mKeymap->viewportChanged(keymapGuestSize(), keymapGuestRotation());
     if (mHostImeTextMode) {
         QGuiApplication::inputMethod()->update(Qt::ImCursorRectangle);
     }
@@ -4619,6 +4821,11 @@ public:
 };
 
 void EmulatorQtWindow::wheelEvent(QWheelEvent* event) {
+    if (mKeymap && isActiveWindow() &&
+        (!event->angleDelta().isNull() || !event->pixelDelta().isNull()) &&
+        keymapContentRect().contains(event->position().toPoint())) {
+        mKeymap->prepareNativeInput();
+    }
     if (mIgnoreWheelEvent) {
         event->ignore();
         return;

@@ -135,6 +135,7 @@ extern "C" {
 #include "qemu/thread.h"
 #include "sysemu/device_tree.h"
 #include "sysemu/sysemu.h"
+#include "sysemu/reset.h"
 
 extern char* android_op_ports;
 
@@ -251,6 +252,17 @@ bool qemu_android_emulation_early_setup() {
 
     // Make sure we override the ctrl-C handler as soon as possible.
     qemu_set_ctrlc_handler(&skin_winsys_quit_request);
+#ifdef _WIN32
+    if (std::getenv("MODAVD_KEYMAP_DOCUMENT") &&
+        !getConsoleAgents()->settings->android_cmdLineOptions()->no_window) {
+        qemu_add_vm_change_state_handler([](void*, int running, RunState) {
+            skin_winsys_keymap_guest_state(running != 0, false);
+        }, nullptr);
+        qemu_register_reset([](void*) {
+            skin_winsys_keymap_guest_state(runstate_is_running(), true);
+        }, nullptr);
+    }
+#endif
 
     // Ensure charpipes i/o are handled properly.
     main_loop_register_poll_callback(qemu_charpipe_poll);

@@ -608,6 +608,17 @@ extern WinsysPreferredGlesApiLevel skin_winsys_get_preferred_gles_apilevel() {
                                WINSYS_GLESAPILEVEL_PREFERENCE_AUTO);
 }
 
+void skin_winsys_keymap_guest_state(bool running, bool reset) {
+    // Called with the VM lock held. Resolve the window on its own thread.
+    if (auto* app = QCoreApplication::instance()) {
+        QMetaObject::invokeMethod(app, [running, reset] {
+            if (auto* window = EmulatorQtWindow::getInstance()) {
+                window->keymapGuestState(running, reset);
+            }
+        }, Qt::QueuedConnection);
+    }
+}
+
 extern void skin_winsys_quit_request() {
     D(__FUNCTION__);
     if (auto window = EmulatorQtWindow::getInstance()) {
