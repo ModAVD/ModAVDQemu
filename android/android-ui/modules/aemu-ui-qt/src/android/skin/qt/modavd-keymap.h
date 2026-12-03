@@ -1,7 +1,6 @@
 // Copyright 2026 ModAVD contributors. SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include <QElapsedTimer>
 #include <QFileSystemWatcher>
 #include <QHash>
 #include <QJsonObject>
@@ -28,7 +27,8 @@ public:
         std::function<void()> nativePenUp;
     };
 
-    ModavdKeymap(QString path, Output output);
+    using Clock = qint64 (*)();  // monotonic milliseconds
+    ModavdKeymap(QString path, Output output, Clock clock = nullptr);
     bool reload();
     void viewportChanged(QSize size, int rotation);
     void setEditing(bool editing);
@@ -52,7 +52,7 @@ public:
                bool inContent, bool reserved, bool otherHeld = false);
 
 private:
-    enum class Action { Tap, Hold, Swipe, Joystick, Back, Home };
+    enum class Action { Tap, Hold, Swipe, Joystick, LdPlayerJoystick, Back, Home };
     struct Rule {
         QString code;
         QStringList directions;  // up, down, left, right
@@ -74,10 +74,19 @@ private:
         bool guestDown = false;
         bool isolated = false;
     };
+    struct WheelMotion {
+        enum class Phase { Opening, Turning, Settled };
+        Phase phase = Phase::Opening;
+        QPointF heading, requested, turnFrom;  // offsets from the center
+        int frame = 0, settleFrame = 0;
+        bool pendingDown = true;
+        qint64 due = 0, settleDue = 0;
+    };
     struct Contact {
         int id;
         QPointF position;
         qint64 start;
+        std::optional<WheelMotion> wheel;
     };
 
     bool parseRules(const QJsonObject& profile, QVector<Rule>* rules) const;
@@ -87,6 +96,7 @@ private:
     void end(int rule);
     void move(int rule, QPointF position);
     void updateJoystick(int rule);
+    void advanceWheel(int rule, qint64 now);
     void tick();
     bool release(int id, bool complete);
     void setError(const QString& error);
@@ -95,7 +105,8 @@ private:
     Output mOutput;
     QFileSystemWatcher mWatcher;
     QTimer mTimer;
-    QElapsedTimer mClock;
+    Clock mNow;
+    qint64 mNextTick = 0;
     QJsonObject mDocument, mProfile;
     QVector<Rule> mRules;
     QHash<int, Press> mPresses;
@@ -109,6 +120,7 @@ private:
     bool mNativePenDown = false;
     bool mPendingPenUp = false;
     QHash<int, Contact> mContacts;
+    QHash<int, qint64> mEarliestWheelDown;
     QVector<Contact> mPendingTouchUps;
     QVector<int> mPendingKeyUps;
     QSize mSize;
