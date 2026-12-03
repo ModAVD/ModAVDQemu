@@ -460,6 +460,7 @@ class KeymapEditor : public QDialog {
     QLabel* mParameterLabel = nullptr;
     QSpinBox* mParameter = nullptr;
     QCheckBox* mHints = nullptr;
+    QCheckBox* mCopyEnabled = nullptr;
     QSlider* mOpacity = nullptr;
     QPushButton* mSave = nullptr;
     QPushButton* mEnable = nullptr;
@@ -567,6 +568,13 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
         document.insert("showHints", enabled);
         edit(document);
     });
+    mCopyEnabled = new QCheckBox(ui("Enable mapping in copy", "在副本中启用映射"), mBody);
+    preferences->addRow(mCopyEnabled);
+    connect(mCopyEnabled, &QCheckBox::toggled, this, [this](bool enabled) {
+        auto document = mDraft;
+        document.insert("enabled", enabled);
+        edit(document);
+    });
     mOpacity = new QSlider(Qt::Horizontal, mBody);
     mOpacity->setRange(0, 100);
     mOpacity->setSingleStep(5);
@@ -612,6 +620,7 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
         });
     });
     const bool standalone = modavd::keymap::isStandaloneSnapshot();
+    mCopyEnabled->setVisible(standalone);
     mSave->setVisible(!standalone);
     mEnable->setVisible(!standalone);
     mCopy->setVisible(standalone);
@@ -737,6 +746,7 @@ void KeymapEditor::refresh() {
     const QSignalBlocker profileSignals(mProfiles);
     const QSignalBlocker bindingSignals(mBindings);
     const QSignalBlocker hintSignals(mHints);
+    const QSignalBlocker copySignals(mCopyEnabled);
     const QSignalBlocker opacitySignals(mOpacity);
     const QJsonObject profile = selectedProfile(mDraft);
     const bool valid = !mDraft.isEmpty();
@@ -772,6 +782,8 @@ void KeymapEditor::refresh() {
             mBindings->setCurrentItem(item);
         }
     }
+    mCopyEnabled->setEnabled(hasProfile);
+    mCopyEnabled->setChecked(hasProfile && mDraft.value("enabled").toBool());
     mHints->setEnabled(valid);
     mHints->setChecked(mDraft.value("showHints").toBool());
     mOpacity->setValue(qRound(mDraft.value("hintOpacity").toDouble(0.75) * 100));
@@ -847,7 +859,11 @@ void KeymapEditor::applyDraft(QJsonObject document) {
     mDraft = std::move(document);
     if (!mDraft.isEmpty()) {
         mDraft.insert("revision", mSaved.value("revision"));
-        mDraft.insert("enabled", mSaved.value("enabled"));
+        if (!modavd::keymap::isStandaloneSnapshot()) {
+            mDraft.insert("enabled", mSaved.value("enabled"));
+        } else if (mDraft.value("profiles").toArray().isEmpty()) {
+            mDraft.insert("enabled", false);
+        }
     }
     mPlacing.clear();
     mDrag.reset();
