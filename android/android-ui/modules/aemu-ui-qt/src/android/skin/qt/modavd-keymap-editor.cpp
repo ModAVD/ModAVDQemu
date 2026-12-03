@@ -94,6 +94,11 @@ void replaceProfile(QJsonObject* document, const QJsonObject& profile) {
     }
 }
 
+bool joystickAction(const QJsonObject& action) {
+    const auto type = action.value("type");
+    return type == "joystick" || type == "ldPlayerJoystick";
+}
+
 QString actionLabel(const QJsonObject& action) {
     const QString type = action.value("type").toString();
     if (type == "tap") {
@@ -107,6 +112,9 @@ QString actionLabel(const QJsonObject& action) {
     }
     if (type == "joystick") {
         return ui("Joystick", "摇杆");
+    }
+    if (type == "ldPlayerJoystick") {
+        return ui("LDPlayer joystick", "雷电摇杆");
     }
     if (type == "systemKey") {
         return action.value("key") == "HOME" ? ui("Android Home", "Android 主页")
@@ -283,7 +291,7 @@ class Canvas : public QWidget {
                 painter.drawLine(pixelPoint(rect(), action.value("from")),
                                  pixelPoint(rect(), action.value("to")));
             }
-            if (mEditing && action.value("type") == "joystick") {
+            if (mEditing && joystickAction(action)) {
                 const qreal radius =
                     action.value("radius").toDouble() * std::min(width(), height());
                 painter.drawEllipse(pixelPoint(rect(), action.value("center")), radius,
@@ -803,7 +811,7 @@ void KeymapEditor::refreshBinding() {
     const auto type = action.value("type");
     mRecord->setEnabled(selected >= 0);
     mDeleteBinding->setEnabled(selected >= 0);
-    const bool joystick = type == "joystick";
+    const bool joystick = joystickAction(action);
     const bool timed = type == "tap" || type == "swipe";
     mParameterLabel->setVisible(joystick || timed);
     mParameter->setVisible(joystick || timed);
@@ -1045,7 +1053,7 @@ void KeymapEditor::movePoint(QPointF at, bool released) {
     }
     auto binding = items.at(mDrag->binding).toObject();
     auto action = binding.value("action").toObject();
-    const QPointF adjusted = action.value("type") == "joystick"
+    const QPointF adjusted = joystickAction(action)
                                  ? joystickPoint(point, action.value("radius").toDouble(),
                                                  mWindow->keymapGuestSize())
                                  : point;
@@ -1074,7 +1082,7 @@ void KeymapEditor::recordBinding() {
     auto binding = items.at(index).toObject();
     const auto action = binding.value("action").toObject();
     auto trigger = binding.value("trigger").toObject();
-    if (action.value("type") == "joystick") {
+    if (joystickAction(action)) {
         QStringList names;
         for (const auto& direction : kDirections) {
             names << ui(direction.name, direction.chinese);
@@ -1153,7 +1161,7 @@ void KeymapEditor::changeParameter(int value) {
     auto items = bindings();
     auto binding = items.at(index).toObject();
     auto action = binding.value("action").toObject();
-    if (action.value("type") == "joystick") {
+    if (joystickAction(action)) {
         const qreal radius = value / 100.0;
         const auto viewport = selectedProfile(mDraft).value("viewport").toObject();
         const QSize size(viewport.value("width").toInt(),

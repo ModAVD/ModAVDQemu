@@ -9,8 +9,18 @@
 #include <QSet>
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 
 namespace {
+qint64 monotonicMilliseconds() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+qint64 nextWheelSample(qint64 now) {
+    return now + 8 - now % 8;
+}
+
 int modifier(const QString& code) {
     if (code == "Control") return ModavdKeymap::Control;
     if (code == "Alt") return ModavdKeymap::Alt;
@@ -93,9 +103,8 @@ bool modavdKeymapViewportMatches(const QJsonObject& v, QSize size, int rotation)
            std::max(w, h);
 }
 
-ModavdKeymap::ModavdKeymap(QString path, Output output)
-    : mPath(std::move(path)), mOutput(std::move(output)) {
-    mClock.start();
+ModavdKeymap::ModavdKeymap(QString path, Output output, Clock clock)
+    : mPath(std::move(path)), mOutput(std::move(output)), mNow(clock ? clock : monotonicMilliseconds) {
     mTimer.setTimerType(Qt::PreciseTimer);
     QObject::connect(&mTimer, &QTimer::timeout, &mTimer, [this] { tick(); });
     if (!mPath.isEmpty()) {
@@ -131,8 +140,8 @@ bool ModavdKeymap::parseRules(const QJsonObject& p, QVector<Rule>* rules) const 
         } else if (type == "swipe") {
             r.action = Action::Swipe;
             if (!point(a["from"], &r.from) || !point(a["to"], &r.to)) return false;
-        } else if (type == "joystick") {
-            r.action = Action::Joystick;
+        } else if (type == "joystick" || type == "ldPlayerJoystick") {
+            r.action = type == "joystick" ? Action::Joystick : Action::LdPlayerJoystick;
             r.radius = a["radius"].toDouble();
             if (!point(a["center"], &r.from) || r.radius <= 0 || r.radius > .5)
                 return false;
@@ -150,7 +159,7 @@ bool ModavdKeymap::parseRules(const QJsonObject& p, QVector<Rule>* rules) const 
             if (r.duration < 1 || r.duration > 10000) return false;
         }
 
-        if ((r.action == Action::Joystick) != (trigger == "directional")) return false;
+        if ((r.action == Action::Joystick || r.action == Action::LdPlayerJoystick) != (trigger == "directional")) return false;
         QStringList codes;
         if (trigger == "button") {
             r.code = t["code"].toString();
@@ -328,6 +337,7 @@ void ModavdKeymap::inputLost() {
 }
 
 void ModavdKeymap::cancel() {
+    mEarliestWheelDown.clear();
     const auto ids = mContacts.keys();
     for (int i : ids) end(i);
     for (auto it = mPresses.begin(); it != mPresses.end();) {
@@ -423,6 +433,8 @@ void ModavdKeymap::prepareNativeInput() {
 
 bool ModavdKeymap::input(int id, const QString& code, int mods, bool down,
                          bool repeat, bool inContent, bool reserved, bool otherHeld) {
+    // A physical re-press can arrive before the timer event for an expired UP.
+    if (mTimer.isActive() && mNow() >= mNextTick) tick();
     const int bit = modifier(code);
     if (!down) {
         const bool consumed = release(id, !(mods & bit));
@@ -529,7 +541,7 @@ bool ModavdKeymap::release(int id, bool complete) {
         }
         if (!last) return true;
     } else if (mRules[p.rule].action == Action::Hold) end(p.rule);
-    else if (mRules[p.rule].action == Action::Joystick) updateJoystick(p.rule);
+    else if (p.direction >= 0) updateJoystick(p.rule);
     return true;
 }
 
@@ -543,7 +555,7 @@ void ModavdKeymap::start(int rule) {
         return;
     }
     if (mContacts.contains(rule)) {
-        if (r.action == Action::Joystick) updateJoystick(rule);
+        if (!r.directions.isEmpty()) updateJoystick(rule);
         return;
     }
     // The guest has ten slots. Keep its primary and secondary mouse fingers
@@ -555,10 +567,15 @@ void ModavdKeymap::start(int rule) {
         if (!taken) break;
     }
     if (id == -24) { setError("slots"); return; }
-    mContacts[rule] = {id, r.from, mClock.elapsed()};
-    mOutput.touch(Touch::Down, id, r.from);
-    if (r.action == Action::Joystick) updateJoystick(rule);
-    if (r.duration) tick();
+    mContacts[rule] = {id, r.from, mNow()};
+    if (r.action == Action::LdPlayerJoystick) {
+        auto& c = mContacts[rule];
+        c.start = std::max(nextWheelSample(c.start), mEarliestWheelDown.value(rule));
+        c.wheel.emplace();
+        c.wheel->due = c.start;
+    } else mOutput.touch(Touch::Down, id, r.from);
+    if (!r.directions.isEmpty()) updateJoystick(rule);
+    if (r.duration || r.action == Action::LdPlayerJoystick) tick();
 }
 
 void ModavdKeymap::end(int rule) {
@@ -566,8 +583,10 @@ void ModavdKeymap::end(int rule) {
     if (it == mContacts.end()) return;
     const Contact c = it.value();
     mContacts.erase(it);
-    if (mGuestRunning) mOutput.touch(Touch::Up, c.id, c.position);
-    else mPendingTouchUps.append(c);
+    if (!c.wheel || !c.wheel->pendingDown) {
+        if (mGuestRunning) mOutput.touch(Touch::Up, c.id, c.position);
+        else mPendingTouchUps.append(c);
+    }
     if (mError == "slots") setError({});
 }
 
@@ -579,26 +598,152 @@ void ModavdKeymap::move(int rule, QPointF position) {
 }
 
 void ModavdKeymap::updateJoystick(int rule) {
-    const Press *horizontal = nullptr, *vertical = nullptr;
+    if (!mContacts.contains(rule)) return;
+    std::array<quint64, 4> order{};  // up, down, left, right
     for (const auto& p : std::as_const(mPresses)) {
-        if (p.owner != Owner::Action || p.rule != rule) continue;
-        auto& newest = p.direction < 2 ? vertical : horizontal;
-        if (!newest || newest->order < p.order) newest = &p;
+        if (p.owner == Owner::Action && p.rule == rule)
+            order[p.direction] = std::max(order[p.direction], p.order);
     }
-    if (!horizontal && !vertical) { end(rule); return; }
     const auto& r = mRules[rule];
+    int x = (order[3] > order[2]) - (order[3] < order[2]);
+    int y = (order[1] > order[0]) - (order[1] < order[0]);
+    if (r.action == Action::LdPlayerJoystick) {
+        // With both horizontal keys and one vertical key, the vertical key
+        // wins. Otherwise only the two most recent held keys contribute.
+        if (order[2] && order[3] && bool(order[0]) != bool(order[1])) x = 0;
+        else if (std::min(order[2], order[3]) > std::max(order[0], order[1])) y = 0;
+        else if (std::min(order[0], order[1]) > std::max(order[2], order[3])) x = 0;
+    }
     const double radius = r.radius * std::min(mSize.width(), mSize.height()) /
-                          (horizontal && vertical ? std::sqrt(2.) : 1.);
-    const int x = !horizontal ? 0 : (horizontal->direction == 2 ? -1 : 1);
-    const int y = !vertical ? 0 : (vertical->direction == 0 ? -1 : 1);
-    move(rule, r.from + QPointF(x * radius / mSize.width(), y * radius / mSize.height()));
+                          (x && y ? std::sqrt(2.) : 1.);
+    const QPointF offset(x * radius / mSize.width(), y * radius / mSize.height());
+    auto& c = mContacts[rule];
+    if (!c.wheel) {
+        if (offset.isNull()) end(rule);
+        else move(rule, r.from + offset);
+        return;
+    }
+    auto& wheel = *c.wheel;
+    if (wheel.requested == offset) return;
+    if (wheel.pendingDown && offset.isNull()) {
+        end(rule);  // Both edges fell between two samples.
+        tick();
+        return;
+    }
+    wheel.requested = offset;
+    wheel.settleDue = 0;
+    if (!wheel.due) {
+        wheel.due = nextWheelSample(mNow());
+        tick();
+    }
+}
+
+void ModavdKeymap::advanceWheel(int rule, qint64 now) {
+    auto& contact = mContacts[rule];
+    auto& w = *contact.wheel;
+    const QPointF center = mRules[rule].from;
+    if (w.pendingDown) {
+        w.pendingDown = false;
+        mEarliestWheelDown.remove(rule);
+        w.heading = w.requested;
+        mOutput.touch(Touch::Down, contact.id, center);
+        w.due += 8;
+        if (now < w.due) return;
+    }
+    const qint64 elapsedFrames = 1 + (now - w.due) / 8;
+    int steps = int(std::min<qint64>(16, elapsedFrames));
+    const qint64 sampleTime = w.due + (elapsedFrames - 1) * 8;
+    w.due = sampleTime + 8;
+    QPointF from = contact.position - center;
+    // The first five 8 ms samples move slowly in the starting direction,
+    // even if the physical key has already been released or replaced.
+    if (w.phase == WheelMotion::Phase::Opening && w.frame < 5) {
+        const int leading = std::min(5 - w.frame, steps);
+        w.frame += leading;
+        steps -= leading;
+        from = w.heading * (w.frame * .022);
+        w.turnFrom = from;
+        if (!steps) { move(rule, center + from); return; }
+    }
+    const bool released = w.requested.isNull();
+    if (!released && w.requested != w.heading) {
+        // Compare compass directions before scaling either axis to the viewport.
+        const auto sign = [](double v) { return (v > 0) - (v < 0); };
+        const bool reverse = sign(w.heading.x() * w.requested.x()) +
+                             sign(w.heading.y() * w.requested.y()) < 0;
+        // A rapid opposite re-press starts from the last held sample.
+        // The release curve moves the finger independently of that origin.
+        if (w.phase != WheelMotion::Phase::Opening) w.turnFrom = from;
+        w.heading = w.requested;
+        w.phase = reverse ? WheelMotion::Phase::Turning : WheelMotion::Phase::Settled;
+        w.frame = 0;
+    }
+    if (released && (w.phase != WheelMotion::Phase::Opening || w.frame + steps >= 14)) {
+        // A new contact can start six samples after a natural lift, if the
+        // next key is still down. No timer runs during an unoccupied gap.
+        mEarliestWheelDown.insert(rule, sampleTime + 48);
+        end(rule);
+        return;
+    }
+    if (w.phase == WheelMotion::Phase::Opening) {
+        // A short press still reaches the edge. A held key stops at frame
+        // ten and resumes on the release curve when the physical key lifts.
+        if (released) {
+            w.frame += steps;
+            move(rule, center + w.heading * ((w.frame - 4) / 9.));
+        } else {
+            w.frame = std::max(w.frame, std::min(10, w.frame + steps));
+            w.turnFrom = w.heading * std::min(1., (w.frame - 3) / 7.);
+            if (w.frame >= 10) w.due = 0;
+            else move(rule, center + w.turnFrom);
+        }
+    } else if (w.phase == WheelMotion::Phase::Turning) {
+        w.frame = std::min(5, w.frame + steps);
+        if (w.frame == 5) { w.phase = WheelMotion::Phase::Settled; w.due = 0; }
+        else move(rule, center + w.turnFrom + (w.heading - w.turnFrom) * (w.frame / 5.));
+    } else {
+        w.due = 0;
+    }
+    if (!w.due) {
+        // Android extrapolates the last two touch samples. Approach the last
+        // two guest pixels separately so a game cannot retain a point beyond
+        // the edge while the physical key is held.
+        const QPointF endpoint = center + w.heading;
+        const QPointF remaining = endpoint - contact.position;
+        const double pixels = std::hypot(remaining.x() * mSize.width(),
+                                         remaining.y() * mSize.height());
+        if (pixels > 2) move(rule, endpoint - remaining * (2 / pixels));
+        w.settleFrame = 0;
+        w.settleDue = now + 2;
+    }
 }
 
 void ModavdKeymap::tick() {
-    const qint64 now = mClock.elapsed();
+    const qint64 now = mNow();
     int next = 10001;
     for (int rule : mContacts.keys()) {
         const auto& r = mRules[rule];
+        auto& c = mContacts[rule];
+        if (c.wheel) {
+            if (c.wheel->settleDue && now >= c.wheel->settleDue) {
+                auto& w = *c.wheel;
+                const double pixels = r.radius * std::min(mSize.width(), mSize.height());
+                const double inset = std::min(.2, 1.5 / pixels);
+                // Finish with two nearby samples separated by a quiet period,
+                // as the source does. Android then reports the actual endpoint.
+                const double scale = w.settleFrame == 1 ? 1. - inset : 1.;
+                move(rule, r.from + w.heading * scale);
+                ++w.settleFrame;
+                w.settleDue = w.settleFrame == 1 ? now + 8 :
+                              w.settleFrame == 2 ? now + 32 : 0;
+            }
+            if (c.wheel->due && now >= c.wheel->due) advanceWheel(rule, now);
+            const auto it = mContacts.constFind(rule);
+            if (it != mContacts.cend()) {
+                for (auto due : {it->wheel->due, it->wheel->settleDue})
+                    if (due) next = std::min(next, int(due - now));
+            }
+        }
         if (!r.duration) continue;
         const qint64 age = now - mContacts[rule].start;
         if (r.action == Action::Swipe) {
@@ -609,6 +754,8 @@ void ModavdKeymap::tick() {
         else next = std::min(next, std::min(r.action == Action::Swipe ? 16 : 10000,
                                              int(r.duration - age)));
     }
-    if (next <= 10000) mTimer.start(next);
-    else mTimer.stop();
+    if (next <= 10000) {
+        mNextTick = now + next;
+        mTimer.start(next);
+    } else mTimer.stop();
 }
