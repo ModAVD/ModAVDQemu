@@ -13,6 +13,7 @@
 // limitations under the License.
 #include "android/skin/qt/modavd-keymap-save.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -20,7 +21,9 @@
 #include <QJsonDocument>
 #include <QLocale>
 #include <QProcess>
+#include <QTemporaryFile>
 #include <QTimer>
+#include <QUuid>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -249,6 +252,125 @@ bool hasEditorContext() {
 #endif
 }
 
+bool isStandaloneSnapshot() {
+    const QString root = qEnvironmentVariable("MODAVD_KEYMAP_ROOT");
+    const QString document = documentPath();
+    bool validInstance = false;
+    const int instance = qEnvironmentVariableIntValue("MODAVD_KEYMAP_INSTANCE", &validInstance);
+    const auto owner = QJsonDocument::fromJson(
+        qEnvironmentVariable("MODAVD_KEYMAP_MANAGED_CONTEXT").toUtf8()).object();
+    return !validInstance || instance < 0 || !QDir::isAbsolutePath(root) ||
+           !QDir::isAbsolutePath(document) || owner.value("root").toString() != root ||
+           owner.value("instance").toInt(-1) != instance || owner.value("document").toString() != document;
+}
+
+void saveDraftCopy(QObject* owner, const QString& path, const QJsonObject& document,
+                      std::function<void(QString)> finished) {
+#ifdef _WIN32
+    const bool standalone = isStandaloneSnapshot();
+    const QString suffix = standalone ? ".snapshot.json" : ".modavd-keymap.json";
+    if (!QDir::isAbsolutePath(path) ||
+        !path.endsWith(suffix, Qt::CaseInsensitive) ||
+        QFileInfo(path).exists() ||
+        QString::compare(QDir::cleanPath(path), QDir::cleanPath(documentPath()),
+                         Qt::CaseInsensitive) == 0) {
+        finished(message("Choose a new %1 file.", "请选择新的 %1 文件。").arg(suffix));
+        return;
+    }
+    if (!standalone && document.value("profiles").toArray().isEmpty()) {
+        finished(message("Add a profile before exporting.", "请先添加方案再导出。"));
+        return;
+    }
+    QString cli = qEnvironmentVariable("MODAVD_KEYMAP_CLI");
+    if (cli.isEmpty() && standalone) {
+        cli = QDir(QCoreApplication::applicationDirPath())
+                  .absoluteFilePath("../../../../tools/modavd.exe");
+    }
+    if (!QDir::isAbsolutePath(cli) || !QFileInfo(cli).isFile()) {
+        finished(message("The ModAVD keymap CLI is unavailable. Your draft is still open.",
+                         "ModAVD 按键映射命令行不可用，草稿仍然保留。"));
+        return;
+    }
+    auto draft = document;
+    if (draft.value("activeProfileId") == QStringLiteral("")) {
+        draft.insert("enabled", false);
+    }
+    draft.remove("replacementBackup");
+    draft.insert("revision", 0);
+    const auto bytes = QJsonDocument(draft).toJson(QJsonDocument::Compact);
+    if (bytes.size() > kMaxDocumentBytes) {
+        finished(message("The keymap document is too large.", "按键映射文件过大。"));
+        return;
+    }
+    auto* process = new SaveProcess(owner, [path, standalone, finished = std::move(finished)](
+                                               QJsonObject copy, QString error) {
+        if (!error.isEmpty()) {
+            finished(error);
+            return;
+        }
+        if (standalone) {
+            const auto active = copy.value("activeProfileId");
+            auto profiles = copy.value("profiles").toArray();
+            for (auto entry : profiles) {
+                auto profile = entry.toObject();
+                const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                if (profile.value("id") == active) {
+                    copy.insert("activeProfileId", id);
+                }
+                profile.insert("id", id);
+                auto bindings = profile.value("bindings").toArray();
+                for (auto row : bindings) {
+                    auto binding = row.toObject();
+                    binding.insert("id", QUuid::createUuid().toString(QUuid::WithoutBraces));
+                    row = binding;
+                }
+                profile.insert("bindings", bindings);
+                entry = profile;
+            }
+            copy.insert("profiles", profiles);
+        } else {
+            // Import assigns new profile and binding IDs at the destination.
+            copy = {{"format", "modavd-keymap"}, {"schemaVersion", 1},
+                    {"profiles", copy.value("profiles")}};
+        }
+        const auto output = QJsonDocument(copy).toJson(QJsonDocument::Compact);
+        if (output.size() > kMaxDocumentBytes) {
+            finished(message("The keymap document is too large.", "按键映射文件过大。"));
+            return;
+        }
+        QString temp;
+        {
+            QTemporaryFile file(QFileInfo(path).absolutePath() + "/.modavd-XXXXXX.tmp");
+            if (file.open() && file.write(output) == output.size() && file.flush()) {
+                temp = file.fileName();
+                file.setAutoRemove(false);
+            }
+        }
+        // Destroy QTemporaryFile to release its Windows handle before renaming.
+        // Without REPLACE_EXISTING a competing creator keeps its file.
+        if (!temp.isEmpty()) {
+            if (MoveFileExW(reinterpret_cast<LPCWSTR>(temp.utf16()),
+                            reinterpret_cast<LPCWSTR>(path.utf16()), MOVEFILE_WRITE_THROUGH)) {
+                finished({});
+                return;
+            }
+            QFile::remove(temp);
+        }
+        finished(message("Could not create the copy. Your draft is still open.",
+                         "无法创建副本，草稿仍然保留。"));
+    });
+    // The GUI launcher forwards keymap callbacks only with the --root prefix.
+    // validate never opens an instance or resolves this root.
+    const auto root = qEnvironmentVariable("MODAVD_KEYMAP_ROOT", QFileInfo(cli).absolutePath());
+    process->begin(cli, {"--root", root, "keymap", "validate"}, bytes);
+#else
+    Q_UNUSED(owner);
+    Q_UNUSED(path);
+    Q_UNUSED(document);
+    finished(message("Keymap snapshots require Windows.", "按键映射快照需要 Windows。"));
+#endif
+}
+
 QJsonObject loadDocument(QString* error) {
     QFile file(documentPath());
     if (!file.exists()) {
@@ -276,7 +398,7 @@ void saveDocument(QObject* owner, const QJsonObject& document,
     bool validInstance = false;
     const int instance =
         qEnvironmentVariableIntValue("MODAVD_KEYMAP_INSTANCE", &validInstance);
-    if (QDir::isAbsolutePath(cli) && QFileInfo(cli).isFile() &&
+    if (!isStandaloneSnapshot() && QDir::isAbsolutePath(cli) && QFileInfo(cli).isFile() &&
         QDir::isAbsolutePath(root) && validInstance && instance >= 0) {
         const QByteArray bytes = QJsonDocument(document).toJson(QJsonDocument::Compact);
         if (bytes.size() > kMaxDocumentBytes) {
