@@ -2884,6 +2884,66 @@ static int whpx_init_kernel_irqchip(MachineState *ms, struct whpx_state *whpx)
     return 0;
 }
 
+/*
+ * MAS (ModAVD/ModAVD#439): ask the hypervisor itself to give the guest the
+ * invariant TSC, where it offers that (TscInvariantSupport in processor
+ * feature bank 1) but leaves it off for this partition. Only the one bit is
+ * added to the partition's own defaults. Whatever this finds, the CPUID exit
+ * for leaf 0x80000007 (whpx_cpuid_80000007_edx) still sets the bit, so the
+ * guest gets it on hypervisors that do not offer it either; this only logs
+ * which case a host is. Skipped with ANDROID_EMU_WHPX_INVTSC=0.
+ * Must run before WHvSetupPartition().
+ */
+static void whpx_enable_invariant_tsc(struct whpx_state *whpx)
+{
+    const char *env = getenv("ANDROID_EMU_WHPX_INVTSC");
+    WHV_PROCESSOR_FEATURES_BANKS cap, part;
+    UINT32 size;
+    HRESULT hr;
+
+    if (env && env[0] == '0') {
+        return;
+    }
+
+    memset(&cap, 0, sizeof(cap));
+    cap.BanksCount = WHV_PROCESSOR_FEATURES_BANKS_COUNT;
+    hr = whp_dispatch.WHvGetCapability(
+        WHvCapabilityCodeProcessorFeaturesBanks, &cap, sizeof(cap), &size);
+    if (FAILED(hr)) {
+        printf("WHPX: invariant TSC: no processor feature banks on this"
+               " hypervisor (hr=%08lx)\n", hr);
+        return;
+    }
+
+    memset(&part, 0, sizeof(part));
+    part.BanksCount = WHV_PROCESSOR_FEATURES_BANKS_COUNT;
+    hr = whp_dispatch.WHvGetPartitionProperty(
+        whpx->partition, WHvPartitionPropertyCodeProcessorFeaturesBanks,
+        &part, sizeof(part), &size);
+    if (FAILED(hr)) {
+        printf("WHPX: invariant TSC: hypervisor %s it, partition features"
+               " unreadable (hr=%08lx)\n",
+               cap.Bank1.TscInvariantSupport ? "offers" : "does not offer",
+               hr);
+        return;
+    }
+
+    if (!cap.Bank1.TscInvariantSupport || part.Bank1.TscInvariantSupport) {
+        printf("WHPX: invariant TSC: hypervisor %s it, partition has it %s\n",
+               cap.Bank1.TscInvariantSupport ? "offers" : "does not offer",
+               part.Bank1.TscInvariantSupport ? "on" : "off");
+        return;
+    }
+
+    part.Bank1.TscInvariantSupport = 1;
+    hr = whp_dispatch.WHvSetPartitionProperty(
+        whpx->partition, WHvPartitionPropertyCodeProcessorFeaturesBanks,
+        &part, sizeof(part));
+    printf("WHPX: invariant TSC: hypervisor offers it, partition had it off,"
+           " turning it on: %s (hr=%08lx)\n",
+           FAILED(hr) ? "failed" : "ok", hr);
+}
+
 static int whpx_accel_init(MachineState *ms)
 {
     struct whpx_state *whpx;
@@ -2941,6 +3001,8 @@ static int whpx_accel_init(MachineState *ms)
 
     /* Disable xsave until the WHPX xsave API's have not been plumbed in */
     whpx_disable_xsave(whpx);
+
+    whpx_enable_invariant_tsc(whpx);
 
     memset(&prop, 0, sizeof(WHV_PARTITION_PROPERTY));
     prop.ProcessorCount = smp_cpus;
