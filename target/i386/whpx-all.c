@@ -223,6 +223,47 @@ static bool whpx_has_xsave_supervisor(void)
 }
 
 /*
+ * MAS (ModAVD/ModAVD#439): advertise the invariant TSC (CPUID 0x80000007
+ * EDX bit 8) to the guest. Some hosts' hypervisors leave it out (seen on
+ * Windows 10 19044 with a Ryzen 7 9700X; Windows 11 26200 with a Ryzen 9
+ * 7950X3D has it). Without it a Linux guest on an AMD CPU with more than one
+ * vCPU marks the TSC unstable at boot ("TSCs unsynchronized", from
+ * unsynchronized_tsc()) without measuring anything, and WHPX offers no
+ * kvm-clock, so the guest falls back to the HPET: every clock read exits to
+ * QEMU, and games drop to a fraction of their frame rate. The guest TSCs are
+ * kept in step by the WHPX TSC patches (mas/whpx-tsc-sync), and the kernel's
+ * boot-time TSC synchronization check still runs with the bit set.
+ *
+ *   (unset) or ANDROID_EMU_WHPX_INVTSC=1  set the bit
+ *   ANDROID_EMU_WHPX_INVTSC=0             clear it (what such hosts give;
+ *                                         for comparison runs)
+ */
+static uint32_t whpx_cpuid_80000007_edx(uint64_t default_edx)
+{
+    static int mode = -1;
+    static int logged;
+    uint32_t edx = (uint32_t)default_edx;
+
+    if (mode < 0) {
+        const char *env = getenv("ANDROID_EMU_WHPX_INVTSC");
+        mode = (env && env[0] == '0') ? 0 : 1;
+    }
+    if (mode) {
+        edx |= CPUID_APM_INVTSC;
+    } else {
+        edx &= ~CPUID_APM_INVTSC;
+    }
+    if (!atomic_xchg(&logged, 1)) {
+        printf("WHPX: CPUID 0x80000007 EDX invariant TSC: hypervisor %s,"
+               " guest %s%s\n",
+               (default_edx & CPUID_APM_INVTSC) ? "has it" : "lacks it",
+               (edx & CPUID_APM_INVTSC) ? "has it" : "lacks it",
+               mode ? "" : " (ANDROID_EMU_WHPX_INVTSC=0)");
+    }
+    return edx;
+}
+
+/*
  * VP support
  */
 
@@ -2070,6 +2111,13 @@ static int whpx_vcpu_run(CPUState *cpu)
                     rdx = vcpu->exit_ctx.CpuidAccess.DefaultResultRdx;
                     rbx = vcpu->exit_ctx.CpuidAccess.DefaultResultRbx;
                     break;
+                case 0x80000007:
+                    rax = vcpu->exit_ctx.CpuidAccess.DefaultResultRax;
+                    rcx = vcpu->exit_ctx.CpuidAccess.DefaultResultRcx;
+                    rbx = vcpu->exit_ctx.CpuidAccess.DefaultResultRbx;
+                    rdx = whpx_cpuid_80000007_edx(
+                        vcpu->exit_ctx.CpuidAccess.DefaultResultRdx);
+                    break;
                 default:
                     rax = vcpu->exit_ctx.CpuidAccess.DefaultResultRax;
                     rcx = vcpu->exit_ctx.CpuidAccess.DefaultResultRcx;
@@ -2930,7 +2978,8 @@ static int whpx_accel_init(MachineState *ms)
         goto error;
     }
 
-    UINT32 cpuidExitList[] = {1, 7, WHPX_CPUID_SIGNATURE, 0x80000001};
+    UINT32 cpuidExitList[] = {1, 7, WHPX_CPUID_SIGNATURE, 0x80000001,
+                              0x80000007};
     hr = whp_dispatch.WHvSetPartitionProperty(
         whpx->partition,
         WHvPartitionPropertyCodeCpuidExitList,
