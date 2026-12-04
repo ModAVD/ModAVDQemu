@@ -18,6 +18,7 @@
 #include <stdint.h>                            // for uint32_t, uint64_t
 #include <atomic>                              // for atomic
 #include <memory>                              // for unique_ptr
+#include <mutex>                               // for mutex
 #include <string>                              // for string, basic_string
 #include "aemu/base/memory/SharedMemory.h"  // for SharedMemory
 #include "android/recording/video/LatestFrameCopier.h"
@@ -43,21 +44,39 @@ class Producer;
 // convert the incoming video format to I420 and copy it to the shared memory
 // location. It will produce AT MOST "fps" frames per second.
 //
-// Note, that the existing frame will be overwritten, this can cause encoder
-// artifacts. See https://en.wikipedia.org/wiki/Screen_tearing for background
-// information on vsync issues. Vsync is tracked in b/77969099.
+// Note, that the existing frame is overwritten in place. To let readers tell
+// a complete frame from one that is being written (screen tearing, see
+// https://en.wikipedia.org/wiki/Screen_tearing), VideoInfo::frameNumber is a
+// seqlock sequence number, see kSeqlockFlag below.
 //
 // The process on the other side can feed this data to the WebRTC system that
 // will take care of the actual encoding and serialization of the video frames.
 class VideoFrameSharer {
 public:
+    // The 24 byte header of the shared memory, the pixels follow it. Its
+    // layout and size must not change: readers find the pixels at offset 24.
     struct VideoInfo {
         uint32_t width;
         uint32_t height;
-        uint32_t fps;          // Target framerate.
-        uint32_t frameNumber;  // Frames are ordered
-        uint64_t tsUs;         // Timestamp when this frame was received.
+        // Target framerate. In the shared memory bit 31 is kSeqlockFlag, the
+        // low 31 bits are the framerate.
+        uint32_t fps;
+        // Seqlock sequence number, see kSeqlockFlag. Frames are ordered.
+        uint32_t frameNumber;
+        uint64_t tsUs;  // Timestamp when this frame was received.
     };
+
+    // Set in bit 31 of VideoInfo::fps in the shared memory: this emulator
+    // writes frameNumber as a seqlock sequence number. Starts at 0, is
+    // incremented before the pixels are written (odd: frame being written,
+    // pixels may be torn) and once more after the pixels and tsUs are written
+    // (even: complete frame). It advances by 2 per frame and wraps at 2^32
+    // (even stays even). A reader copies the pixels only when it sees the same
+    // even value before and after the copy. Older emulators do not set the
+    // bit: their frameNumber is a plain increasing counter, where an odd value
+    // does not mean the frame is being written. In memory mVideo.fps is the
+    // plain framerate, only the header in the shared memory has the flag.
+    static constexpr uint32_t kSeqlockFlag = 0x80000000u;
 
     VideoFrameSharer(uint32_t fbWidth,
                      uint32_t fbHeight,
@@ -86,12 +105,16 @@ private:
     size_t mPixelBufferSize;
     // start() registered the frame callback; stop() only undoes a real start.
     bool mStarted = false;
+    // The seqlock needs a single writer. With ANDROID_EMU_SHM_SYNC_COPY=1
+    // copyFrame() can run on several render threads at once.
+    std::mutex mCopyLock;
+    // Last sequence number written to VideoInfo::frameNumber, guarded by
+    // mCopyLock.
+    uint32_t mSeq = 0;
     // Copies the newest frame on its own thread (ModAVD/ModAVD#254), or on
     // the renderer's thread with ANDROID_EMU_SHM_SYNC_COPY=1. Declared last:
     // it calls copyFrame(), which uses the members above.
     LatestFrameCopier mCopier;
-
-    static std::atomic<uint64_t> sFrameCounter;
 };
 }  // namespace recording
 }  // namespace android

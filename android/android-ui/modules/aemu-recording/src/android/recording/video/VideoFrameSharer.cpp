@@ -41,7 +41,20 @@ using std::placeholders::_1;
 using std::placeholders::_2;
 using std::placeholders::_3;
 
-std::atomic<uint64_t> VideoFrameSharer::sFrameCounter{1};
+namespace {
+
+// frameNumber is read by other processes while it is written, so it is
+// stored atomically. std::atomic_ref needs C++20; frameNumber is 4-byte
+// aligned in the header and the type is lock-free, so the cast is sound.
+static_assert(sizeof(std::atomic<uint32_t>) == sizeof(uint32_t) &&
+                      std::atomic<uint32_t>::is_always_lock_free,
+              "frameNumber must be a lock-free atomic");
+
+std::atomic<uint32_t>& asAtomic(uint32_t& v) {
+    return *reinterpret_cast<std::atomic<uint32_t>*>(&v);
+}
+
+}  // namespace
 
 VideoFrameSharer::VideoFrameSharer(uint32_t fbWidth,
                                    uint32_t fbHeight,
@@ -80,6 +93,9 @@ bool VideoFrameSharer::initialize() {
     }
 
     memcpy(mMemory.get(), &mVideo, sizeof(mVideo));
+    // Tell readers that frameNumber is a seqlock sequence number, see
+    // kSeqlockFlag. mVideo.fps itself stays the plain framerate.
+    static_cast<VideoInfo*>(mMemory.get())->fps |= kSeqlockFlag;
     mReadPixels = android_getReadPixelsFunc();
     LOG(INFO) << "Initialized handle: " << mHandle;
     return true;
@@ -131,15 +147,27 @@ void VideoFrameSharer::frameAvailable() {
 }
 
 void VideoFrameSharer::copyFrame() {
+    // Seqlock writer (see kSeqlockFlag): one writer at a time.
+    std::lock_guard<std::mutex> lock(mCopyLock);
     VideoInfo* info = (VideoInfo*)mMemory.get();
     uint8_t* bPixels = (uint8_t*)mMemory.get() + sizeof(mVideo);
+    auto& seq = asAtomic(info->frameNumber);
+
+    // Odd: a frame is being written. The release fence keeps the pixel
+    // stores after this one.
+    seq.store(++mSeq, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+
     // TODO: enable displayId > 0
     mReadPixels(bPixels, mPixelBufferSize, 0);
 
     // Update frame information.
-    info->frameNumber = sFrameCounter++;
     info->tsUs = base::System::get()->getUnixTimeUs();
-    DD("Marshall, frame: %d, ts: %d", info->frameNumber, info->tsUs);
+
+    // Even: the frame is complete. The release store publishes the pixels
+    // and tsUs.
+    seq.store(++mSeq, std::memory_order_release);
+    DD("Marshall, frame: %d, ts: %d", mSeq, (int)info->tsUs);
 }
 
 size_t VideoFrameSharer::getPixelBytes(VideoInfo info) {
