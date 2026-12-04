@@ -2768,27 +2768,32 @@ static void whpx_disable_xsave(struct whpx_state *whpx)
         RTL_OSVERSIONINFOW ovi = { 0 };
         ovi.dwOSVersionInfoSize = sizeof(ovi);
         int ntStatus = pRtlGetVersion(&ovi);
-        // On Windows 11 (10.0.22000), CET will require xsave
         if (ntStatus == 0) {
             printf("WHPX on Windows %d.%d.%d detected.\n",
                    ovi.dwMajorVersion, ovi.dwMinorVersion, ovi.dwBuildNumber);
-            if(ovi.dwMajorVersion >= 10 && ovi.dwBuildNumber >= 22000)
-                return;
         }
     }
 
     /*
-     * MAS: opt-in to keep XSAVE (and with it AVX/AVX2 in the guest) on
-     * Windows 10 as well. Windows 11 already keeps it with this same code;
-     * what is missing is only the XSAVE state in snapshots, which we do not
-     * use. Unverified on Windows 10 hosts, hence opt-in.
+     * MAS (ModAVD/ModAVD#439): keep XSAVE (and with it AVX/AVX2/AVX-512 in
+     * the guest) on every Windows build. Upstream kept it only from Windows
+     * 11 (10.0.22000) on, where CET requires it, and turned it off on
+     * Windows 10; that left Windows 10 guests without AVX. Windows 11 has
+     * always run with it through this same code; what is missing is only the
+     * XSAVE state in snapshots, which we do not use. Not yet run on a
+     * Windows 10 host; the release regression and the first Windows 10
+     * problem reports are the check.
+     *   (unset) or ANDROID_EMU_WHPX_KEEP_XSAVE=1  keep it
+     *   ANDROID_EMU_WHPX_KEEP_XSAVE=0             turn it off (old Windows 10
+     *                                             behaviour)
      */
     {
         const char *keep = getenv("ANDROID_EMU_WHPX_KEEP_XSAVE");
-        if (keep && keep[0] == '1') {
-            printf("WHPX: keeping XSAVE enabled (ANDROID_EMU_WHPX_KEEP_XSAVE)\n");
+        if (!keep || keep[0] != '0') {
+            printf("WHPX: keeping XSAVE enabled\n");
             return;
         }
+        printf("WHPX: XSAVE off (ANDROID_EMU_WHPX_KEEP_XSAVE=0)\n");
     }
 
     if (!whpx_has_xsave()) {
