@@ -110,8 +110,8 @@ void VideoFrameSharer::start() {
     if (!mStarted) {
         LOG(INFO) << "shm-copy: "
                   << (mCopier.mode() == LatestFrameCopier::Mode::Sync
-                              ? "synchronous (ANDROID_EMU_SHM_SYNC_COPY=1)"
-                              : "copy thread");
+                              ? "synchronous"
+                              : "copy thread (ANDROID_EMU_SHM_SYNC_COPY=0)");
     }
     // The copier must run before the first frame can arrive.
     mCopier.start();

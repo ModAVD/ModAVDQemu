@@ -70,10 +70,12 @@ public:
     };
     static constexpr uint64_t kOverUs[4] = {5000, 20000, 50000, 100000};
 
-    // "1" selects the synchronous copy; anything else, or unset, the thread.
+    // "0" selects the copy thread; anything else, or unset, the synchronous
+    // copy. The thread still let about 0.2 % torn frames through
+    // (ModAVD/ModAVD#431), so it is only the way back.
     static Mode modeFromEnv(const char* value) {
-        return value && value[0] == '1' && value[1] == '\0' ? Mode::Sync
-                                                            : Mode::Async;
+        return value && value[0] == '0' && value[1] == '\0' ? Mode::Async
+                                                            : Mode::Sync;
     }
 
     LatestFrameCopier(CopyFn copy,
