@@ -105,14 +105,14 @@ private:
     size_t mPixelBufferSize;
     // start() registered the frame callback; stop() only undoes a real start.
     bool mStarted = false;
-    // The seqlock needs a single writer. With ANDROID_EMU_SHM_SYNC_COPY=1
-    // copyFrame() can run on several render threads at once.
+    // The seqlock needs a single writer. With the synchronous copy (the
+    // default) copyFrame() can run on several render threads at once.
     std::mutex mCopyLock;
     // Last sequence number written to VideoInfo::frameNumber, guarded by
     // mCopyLock.
     uint32_t mSeq = 0;
-    // Copies the newest frame on its own thread (ModAVD/ModAVD#254), or on
-    // the renderer's thread with ANDROID_EMU_SHM_SYNC_COPY=1. Declared last:
+    // Copies the newest frame on the renderer's thread, or on its own thread
+    // (ModAVD/ModAVD#254) with ANDROID_EMU_SHM_SYNC_COPY=0. Declared last:
     // it calls copyFrame(), which uses the members above.
     LatestFrameCopier mCopier;
 };
