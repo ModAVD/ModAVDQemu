@@ -124,6 +124,8 @@ public:
 };
 
 constexpr char kSync[] = "wait-for-device shell sync";
+constexpr char kFirstSync[] =
+        "wait-for-device shell sync && getprop sys.boot_completed 0";
 constexpr char kPowerOff[] = "wait-for-device shell svc power shutdown";
 constexpr char kInitPowerOff[] =
         "wait-for-device shell su 0 setprop sys.powerctl shutdown";
@@ -174,12 +176,12 @@ TEST_F(SafeShutdownTest, SyncsThenAsksAndroidToPowerOff) {
     EXPECT_EQ(resumes, 1);
     EXPECT_EQ(registrations, 1);
     ASSERT_EQ(adb.commands.size(), 1u);
-    EXPECT_EQ(adb.line(0), kSync);
+    EXPECT_EQ(adb.line(0), kFirstSync);
     EXPECT_EQ(adb.commands[0].timeoutMs, 5000);
 
     // Nothing is asked of Android before the sync is back, and then only on
     // the owner's thread.
-    adb.complete(0, 0);
+    adb.complete(0, 0, "1\r\n");
     EXPECT_EQ(adb.commands.size(), 1u);
     host.runTasks();
     ASSERT_EQ(adb.commands.size(), 2u);
@@ -252,6 +254,20 @@ TEST_F(SafeShutdownTest, InitPowersOffWhenAndroidRefuses) {
     adb.complete(2, 0);
     host.runTasks();
     EXPECT_EQ(adb.commands.size(), 3u);
+    EXPECT_EQ(shutdown->state(), State::StoppingGuest);
+    EXPECT_EQ(host.quits, 0);
+}
+
+TEST_F(SafeShutdownTest, InitPowersOffAfterSyncWhenAndroidIsStillBooting) {
+    auto shutdown = make();
+    shutdown->start();
+    ASSERT_EQ(adb.commands.size(), 1u);
+    EXPECT_EQ(adb.line(0), kFirstSync);
+
+    adb.complete(0, 0, "0\r\n");
+    host.runTasks();
+    ASSERT_EQ(adb.commands.size(), 2u);
+    EXPECT_EQ(adb.line(1), kInitPowerOff);
     EXPECT_EQ(shutdown->state(), State::StoppingGuest);
     EXPECT_EQ(host.quits, 0);
 }
@@ -458,7 +474,7 @@ TEST_F(SafeShutdownTest, RunsBeforeSyncWordsInTheFirstSync) {
     ASSERT_EQ(adb.commands.size(), 1u);
     EXPECT_EQ(adb.line(0),
               "wait-for-device shell settings put system user_rotation 0 ; "
-              "sync");
+              "sync && getprop sys.boot_completed 0");
     adb.complete(0, 0);
     host.runTasks();
     ASSERT_EQ(adb.commands.size(), 2u);
@@ -468,5 +484,5 @@ TEST_F(SafeShutdownTest, RunsBeforeSyncWordsInTheFirstSync) {
     beforeSync.clear();
     auto plain = make();
     plain->start();
-    EXPECT_EQ(adb.line(2), kSync);
+    EXPECT_EQ(adb.line(2), kFirstSync);
 }

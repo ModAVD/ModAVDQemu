@@ -152,7 +152,7 @@ void SafeShutdown::start() {
             args.push_back(";");
         }
     }
-    args.push_back("sync");
+    args.insert(args.end(), {"sync", "&&", "getprop", "sys.boot_completed", "0"});
     const auto shared = mShared;
     shared->syncStarted();
     auto command = adb->runAdbCommand(
@@ -160,15 +160,22 @@ void SafeShutdown::start() {
             [shared](const OptionalAdbCommandResult& result) {
                 shared->syncFinished();
                 const bool success = result && result->exit_code == 0;
-                Shared::post(shared, [success](SafeShutdown& self) {
+                const bool booting = success && firstOutputLine(result) == "0";
+                Shared::post(shared, [success, booting](SafeShutdown& self) {
                     if (self.mState != State::StoppingGuest) {
+                        return;
+                    }
+                    if (booting) {
+                        dinfo("%s: guest synced before boot completed; asking init to power off",
+                              self.mName.c_str());
+                        self.requestInitPowerOff();
                         return;
                     }
                     if (success) {
                         dinfo("%s: guest synced; asking Android to power off",
                               self.mName.c_str());
                     } else {
-                        dwarning("%s guest sync failed; asking Android to power off anyway",
+                        dwarning("%s guest sync or boot check failed; asking Android to power off anyway",
                                  self.mName.c_str());
                     }
                     self.requestGuestPowerOff();
