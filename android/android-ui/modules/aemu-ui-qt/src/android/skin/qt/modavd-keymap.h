@@ -12,6 +12,7 @@
 #include <QTimer>
 #include <functional>
 
+std::optional<int> modavdKeymapSequenceRemainingMs(const QJsonObject& action);
 QString modavdKeymapCodeForScan(int scan);
 bool modavdKeymapViewportMatches(const QJsonObject& viewport, QSize size,
                                  int rotation);
