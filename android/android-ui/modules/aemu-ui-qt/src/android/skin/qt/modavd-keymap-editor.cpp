@@ -123,6 +123,10 @@ QString actionLabel(const QJsonObject& action) {
     return ui("Unsupported action", "不支持的动作");
 }
 
+QJsonObject sequenceTap(QPointF point, int duration) {
+    return {{"type", "tap"}, {"point", QJsonArray{point.x(), point.y()}}, {"durationMs", duration}};
+}
+
 QString keyLabel(QString code) {
     if (code.startsWith("Key")) {
         return code.mid(3);
@@ -264,7 +268,7 @@ class Canvas : public QWidget {
     }
 
     void display(QRect content, QJsonArray bindings, QString selected, bool editing,
-                 qreal opacity) {
+                 qreal opacity, int selectedStep) {
         auto* guest = parentWidget();
         if (mEditing != editing) setWindowFlag(Qt::WindowTransparentForInput, !editing);
         setGeometry(QRect(guest->mapToGlobal(content.topLeft()), content.size()));
@@ -275,6 +279,7 @@ class Canvas : public QWidget {
         mSelected = std::move(selected);
         mEditing = editing;
         mOpacity = opacity;
+        mSelectedStep = selectedStep;
         setVisible(guest->isVisible() && !guest->window()->isMinimized() &&
                    !visible.isEmpty() && (mEditing || !mBindings.isEmpty()));
         update();
@@ -296,6 +301,20 @@ class Canvas : public QWidget {
             const QColor outline = selected ? QColor(118, 215, 255) : Qt::white;
             painter.setPen(QPen(outline, selected ? 2.5 : 1.5));
             painter.setBrush(Qt::NoBrush);
+            if (action.value("type") == "sequence") {
+                if (!mEditing || !selected || !modavdKeymapSequenceRemainingMs(action)) continue;
+                const auto steps = action.value("steps").toArray();
+                for (qsizetype i = 0; i < steps.size(); ++i) {
+                    const auto point = steps.at(i).toObject().value("point");
+                    if (!point.isArray()) continue;
+                    const auto at = pixelPoint(rect(), point);
+                    const QRectF tag(at.x() - 13, at.y() - 13, 26, 26);
+                    painter.setBrush(i == mSelectedStep ? QColor(13, 82, 117) : QColor(20, 24, 31));
+                    painter.drawEllipse(tag);
+                    painter.drawText(tag, Qt::AlignCenter, QString::number(i + 1));
+                }
+                continue;
+            }
             if (mEditing && action.value("type") == "swipe") {
                 painter.drawLine(pixelPoint(rect(), action.value("from")),
                                  pixelPoint(rect(), action.value("to")));
@@ -370,6 +389,7 @@ class Canvas : public QWidget {
     bool mEditing = false;
     bool mPressed = false;
     qreal mOpacity = 0.75;
+    int mSelectedStep = 0;
 };
 
 class DraftEdit : public QUndoCommand {
@@ -430,6 +450,9 @@ class KeymapEditor : public QDialog {
     void movePoint(QPointF at, bool released);
     void recordBinding();
     void deleteBinding();
+    enum class StepChange { AddTap, AddWait, Pick, Up, Down, Remove };
+    void changeStep(StepChange change);
+    void updateSteps(QJsonArray steps, int selected);
     void changeParameter(int value);
     void proceed(const std::function<void()>& next);
     void save(bool enable, const std::function<void(bool)>& next = {});
@@ -469,6 +492,16 @@ class KeymapEditor : public QDialog {
     QPushButton* mDeleteBinding = nullptr;
     QLabel* mParameterLabel = nullptr;
     QSpinBox* mParameter = nullptr;
+    QLabel* mSequenceError = nullptr;
+    QComboBox* mSteps = nullptr;
+    QPushButton* mStepMenu = nullptr;
+    QAction* mAddTap = nullptr;
+    QAction* mAddWait = nullptr;
+    QAction* mPick = nullptr;
+    QAction* mUp = nullptr;
+    QAction* mDown = nullptr;
+    QAction* mRemoveStep = nullptr;
+    int mStep = 0;
     QCheckBox* mHints = nullptr;
     QCheckBox* mCopyEnabled = nullptr;
     QSlider* mOpacity = nullptr;
@@ -539,6 +572,9 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
     body->addWidget(mBindings);
     connect(mBindings, &QListWidget::currentItemChanged, this,
             [this](QListWidgetItem* current) {
+                mStep = 0;
+                if (!mPlacing.isEmpty()) mNotice->clear();
+                mPlacing.clear();
                 mSelection = current ? current->data(Qt::UserRole).toString() : QString();
                 refreshBinding();
                 refreshCanvas();
@@ -547,7 +583,7 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
     auto* controls = new QHBoxLayout;
     mAdd = new QPushButton(ui("Add control", "添加控件"), mBody);
     auto* addMenu = new QMenu(mAdd);
-    for (const char* type : {"tap", "hold", "swipe", "joystick"}) {
+    for (const char* type : {"tap", "hold", "swipe", "joystick", "sequence"}) {
         addMenu->addAction(actionLabel({{"type", type}}), this,
                            [this, type] { addControl(type); });
     }
@@ -564,6 +600,38 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
     mDeleteBinding =
         button(controls, ui("Remove control", "移除控件"), [this] { deleteBinding(); });
     body->addLayout(controls);
+
+    auto* stepRow = new QHBoxLayout;
+    mSteps = new QComboBox(mBody);
+    mSteps->setAccessibleName(ui("Sequence steps", "连续点按步骤"));
+    stepRow->addWidget(mSteps, 1);
+    connect(mSteps, &QComboBox::activated, this, [this](int index) {
+        mStep = index;
+        mPlacing.clear();
+        mNotice->clear();
+        refreshBinding();
+        refreshCanvas();
+    });
+    mStepMenu = new QPushButton(ui("Edit step", "编辑步骤"), mBody);
+    mStepMenu->setAutoDefault(false);
+    auto* stepMenu = new QMenu(mStepMenu);
+    auto stepAction = [this, stepMenu](QString label, StepChange change) {
+        return stepMenu->addAction(label, this, [this, change] { changeStep(change); });
+    };
+    mAddTap = stepAction(ui("Insert tap", "插入点按"), StepChange::AddTap);
+    mAddWait = stepAction(ui("Insert wait", "插入等待"), StepChange::AddWait);
+    mPick = stepAction(ui("Pick point again", "重新取点"), StepChange::Pick);
+    stepMenu->addSeparator();
+    mUp = stepAction(ui("Move up", "上移"), StepChange::Up);
+    mDown = stepAction(ui("Move down", "下移"), StepChange::Down);
+    mRemoveStep = stepAction(ui("Remove step", "移除步骤"), StepChange::Remove);
+    mStepMenu->setMenu(stepMenu);
+    stepRow->addWidget(mStepMenu);
+    body->addLayout(stepRow);
+    mSequenceError = new QLabel(ui("Invalid tap sequence. Remove this control or correct the profile.",
+                                   "连续点按无效。请移除此控件或修正方案文件。"), mBody);
+    mSequenceError->setWordWrap(true);
+    body->addWidget(mSequenceError);
 
     auto* preferences = new QFormLayout;
     mParameterLabel = new QLabel(mBody);
@@ -833,10 +901,44 @@ void KeymapEditor::refreshBinding() {
         selected < 0 ? QJsonObject()
                      : bindings().at(selected).toObject().value("action").toObject();
     const auto type = action.value("type");
-    mRecord->setEnabled(selected >= 0);
+    const auto remaining = modavdKeymapSequenceRemainingMs(action);
+    const bool invalidSequence = type == "sequence" && !remaining;
+    mSequenceError->setVisible(invalidSequence);
+    mRecord->setEnabled(selected >= 0 && !invalidSequence);
     mDeleteBinding->setEnabled(selected >= 0);
     const bool joystick = joystickAction(action);
-    const bool timed = type == "tap" || type == "swipe";
+    const auto steps = action.value("steps").toArray();
+    const bool sequence = remaining.has_value();
+    mSteps->setVisible(sequence);
+    mStepMenu->setVisible(sequence);
+    int duration = action.value("durationMs").toInt();
+    int maxDuration = 10000;
+    mSteps->clear();
+    if (sequence) {
+        mStep = std::clamp(mStep, 0, int(steps.size()) - 1);
+        int taps = 0;
+        for (const auto entry : steps) {
+            const auto step = entry.toObject();
+            const bool tap = step["type"] == "tap";
+            if (tap) ++taps;
+            mSteps->addItem(QStringLiteral("%1. %2  ·  %3 ms")
+                                .arg(mSteps->count() + 1)
+                                .arg(tap ? ui("Tap", "点按") : ui("Wait", "等待"))
+                                .arg(step["durationMs"].toInt()));
+        }
+        mSteps->setCurrentIndex(mStep);
+        const auto current = steps.at(mStep).toObject();
+        duration = current["durationMs"].toInt();
+        maxDuration = std::min(maxDuration, duration + *remaining);
+        mAddWait->setEnabled(steps.size() < 64 && *remaining > 0);
+        mAddTap->setEnabled(mAddWait->isEnabled());
+        const bool tap = current["type"] == "tap";
+        mPick->setEnabled(tap);
+        mUp->setEnabled(mStep > 0);
+        mDown->setEnabled(mStep + 1 < steps.size());
+        mRemoveStep->setEnabled(!tap || taps > 1);
+    }
+    const bool timed = type == "tap" || type == "swipe" || sequence;
     mParameterLabel->setVisible(joystick || timed);
     mParameter->setVisible(joystick || timed);
     if (joystick) {
@@ -846,9 +948,9 @@ void KeymapEditor::refreshBinding() {
         mParameter->setValue(qRound(action.value("radius").toDouble() * 100));
     } else if (timed) {
         mParameterLabel->setText(ui("&Duration", "时长(&D)"));
-        mParameter->setRange(1, 10000);
+        mParameter->setRange(1, maxDuration);
         mParameter->setSuffix(QStringLiteral(" ms"));
-        mParameter->setValue(action.value("durationMs").toInt());
+        mParameter->setValue(duration);
     }
 }
 
@@ -864,7 +966,7 @@ void KeymapEditor::refreshCanvas() {
     mCanvas->display(mWindow->keymapContentRect(),
                      show ? profile.value("bindings").toArray() : QJsonArray(),
                      editing ? mSelection : QString(), editing,
-                     std::clamp(document.value("hintOpacity").toDouble(0.75), 0.0, 1.0));
+                     std::clamp(document.value("hintOpacity").toDouble(0.75), 0.0, 1.0), mStep);
 }
 
 void KeymapEditor::applyDraft(QJsonObject document) {
@@ -1033,6 +1135,7 @@ void KeymapEditor::addControl(QString type) {
 
 void KeymapEditor::addBinding(QJsonObject action, QJsonObject trigger) {
     QJsonArray updated = bindings();
+    mStep = 0;
     mSelection = freshId();
     updated.append(
         QJsonObject{{"id", mSelection}, {"action", action}, {"trigger", trigger}});
@@ -1052,9 +1155,35 @@ void KeymapEditor::movePoint(QPointF at, bool released) {
         if (!released) {
             return;
         }
+        if (mPlacing == "stepTap" || mPlacing == "stepPoint") {
+            const auto index = bindingIndex();
+            if (index < 0) return;
+            const auto action = bindings().at(index).toObject().value("action").toObject();
+            const auto remaining = modavdKeymapSequenceRemainingMs(action);
+            if (!remaining) return;
+            auto steps = action.value("steps").toArray();
+            const bool insert = mPlacing == "stepTap";
+            mPlacing.clear();
+            mNotice->clear();
+            if (mStep < 0 || mStep >= steps.size()) return;
+            if (insert) {
+                const int duration = std::min(50, *remaining);
+                if (steps.size() >= 64 || duration <= 0) return;
+                steps.insert(mStep + 1, sequenceTap(point, duration));
+            } else {
+                auto step = steps.at(mStep).toObject();
+                if (step["type"] != "tap") return;
+                step["point"] = pointJson(point);
+                steps.replace(mStep, step);
+            }
+            updateSteps(steps, mStep + (insert ? 1 : 0));
+            return;
+        }
         QJsonObject action{{"type", mPlacing}};
         QJsonObject trigger;
-        if (mPlacing == "joystick") {
+        if (mPlacing == "sequence") {
+            action.insert("steps", QJsonArray{sequenceTap(point, 50)});
+        } else if (mPlacing == "joystick") {
             constexpr qreal radius = 0.12;
             action.insert("center", pointJson(joystickPoint(point, radius,
                                                             mWindow->keymapGuestSize())));
@@ -1085,6 +1214,7 @@ void KeymapEditor::movePoint(QPointF at, bool released) {
         qreal distance = 25;
         for (qsizetype i = 0; i < items.size(); ++i) {
             const auto action = items.at(i).toObject().value("action").toObject();
+            if (action.value("type") == "sequence") continue;
             for (const char* field : kHandleFields) {
                 if (!action.value(field).isArray()) {
                     continue;
@@ -1215,6 +1345,60 @@ void KeymapEditor::deleteBinding() {
     }
 }
 
+void KeymapEditor::changeStep(StepChange change) {
+    const auto index = bindingIndex();
+    if (index < 0) return;
+    const auto action = bindings().at(index).toObject().value("action").toObject();
+    const auto remaining = modavdKeymapSequenceRemainingMs(action);
+    if (!remaining) return;
+    auto steps = action.value("steps").toArray();
+    if (mStep < 0 || mStep >= steps.size()) return;
+    switch (change) {
+    case StepChange::AddTap:
+    case StepChange::Pick:
+        addControl(change == StepChange::AddTap ? "stepTap" : "stepPoint");
+        return;
+    case StepChange::AddWait: {
+        const int duration = std::min(50, *remaining);
+        if (duration <= 0 || steps.size() >= 64) return;
+        steps.insert(mStep + 1, QJsonObject{{"type", "wait"}, {"durationMs", duration}});
+        updateSteps(steps, mStep + 1);
+        return;
+    }
+    case StepChange::Up:
+    case StepChange::Down: {
+        const int dest = mStep + (change == StepChange::Up ? -1 : 1);
+        if (dest < 0 || dest >= steps.size()) return;
+        const auto step = steps.takeAt(mStep);
+        steps.insert(dest, step);
+        updateSteps(steps, dest);
+        return;
+    }
+    case StepChange::Remove:
+        steps.removeAt(mStep);
+        updateSteps(steps, std::min(mStep, int(steps.size()) - 1));
+        return;
+    }
+}
+
+void KeymapEditor::updateSteps(QJsonArray steps, int selected) {
+    auto items = bindings();
+    const auto index = bindingIndex();
+    if (index < 0) return;
+    auto binding = items.at(index).toObject();
+    auto action = binding["action"].toObject();
+    mStep = selected;
+    if (action["steps"] == steps) {
+        refreshBinding();
+        refreshCanvas();
+        return;
+    }
+    action["steps"] = steps;
+    binding["action"] = action;
+    items.replace(index, binding);
+    updateBinding(items);
+}
+
 void KeymapEditor::changeParameter(int value) {
     const auto index = bindingIndex();
     if (index < 0) {
@@ -1223,6 +1407,16 @@ void KeymapEditor::changeParameter(int value) {
     auto items = bindings();
     auto binding = items.at(index).toObject();
     auto action = binding.value("action").toObject();
+    if (action["type"] == "sequence") {
+        if (!modavdKeymapSequenceRemainingMs(action)) return;
+        auto steps = action["steps"].toArray();
+        if (mStep < 0 || mStep >= steps.size()) return;
+        auto step = steps.at(mStep).toObject();
+        step["durationMs"] = value;
+        steps.replace(mStep, step);
+        updateSteps(steps, mStep);
+        return;
+    }
     if (joystickAction(action)) {
         const qreal radius = value / 100.0;
         const auto viewport = selectedProfile(mDraft).value("viewport").toObject();

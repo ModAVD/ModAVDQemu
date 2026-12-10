@@ -68,6 +68,27 @@ bool validRotation(int rotation) {
 }
 }  // namespace
 
+std::optional<int> modavdKeymapSequenceRemainingMs(const QJsonObject& action) {
+    const auto steps = action["steps"].toArray();
+    if (action["type"] != "sequence" || action.size() != 2 || steps.isEmpty() || steps.size() > 64)
+        return std::nullopt;
+    int remaining = 60000;
+    bool hasTap = false;
+    for (const auto entry : steps) {
+        const auto step = entry.toObject();
+        const int duration = step["durationMs"].toInt();
+        if (duration < 1 || duration > 10000 || duration > remaining) return std::nullopt;
+        remaining -= duration;
+        if (step["type"] == "tap") {
+            QPointF position;
+            if (step.size() != 3 || !point(step["point"], &position)) return std::nullopt;
+            hasTap = true;
+        } else if (step["type"] != "wait" || step.size() != 2) return std::nullopt;
+    }
+    if (!hasTap) return std::nullopt;
+    return remaining;
+}
+
 QString modavdKeymapCodeForScan(int scan) {
     const char* row = nullptr;
     if (scan >= 0x10 && scan <= 0x19) row = "QWERTYUIOP" + (scan - 0x10);
@@ -141,27 +162,17 @@ bool ModavdKeymap::parseRules(const QJsonObject& p, QVector<Rule>* rules) const 
             r.action = type == "tap" ? Action::Tap : Action::Hold;
             if (!point(a["point"], &r.from)) return false;
         } else if (type == "sequence") {
-            const auto steps = a["steps"].toArray();
-            if (trigger != "button" || a.size() != 2 || steps.isEmpty() || steps.size() > 64)
-                return false;
+            if (trigger != "button" || !modavdKeymapSequenceRemainingMs(a)) return false;
             r.action = Action::Sequence;
-            int total = 0;
-            bool hasTap = false;
-            for (const auto entry : steps) {
+            for (const auto entry : a["steps"].toArray()) {
                 const auto step = entry.toObject();
-                const int duration = step["durationMs"].toInt();
-                if (duration < 1 || duration > 10000 || (total += duration) > 60000)
-                    return false;
+                std::optional<QPointF> position;
                 if (step["type"] == "tap") {
-                    QPointF position;
-                    if (step.size() != 3 || !point(step["point"], &position)) return false;
-                    r.steps.append(Step{position, duration});
-                    hasTap = true;
-                } else if (step["type"] == "wait" && step.size() == 2) {
-                    r.steps.append(Step{std::nullopt, duration});
-                } else return false;
+                    const auto coords = step["point"].toArray();
+                    position = QPointF(coords[0].toDouble(), coords[1].toDouble());
+                }
+                r.steps.append(Step{position, step["durationMs"].toInt()});
             }
-            if (!hasTap) return false;
         } else if (type == "swipe") {
             r.action = Action::Swipe;
             if (!point(a["from"], &r.from) || !point(a["to"], &r.to)) return false;
