@@ -4,6 +4,7 @@
 #include <QFileSystemWatcher>
 #include <QHash>
 #include <QJsonObject>
+#include <QMap>
 #include <QPointF>
 #include <optional>
 #include <array>
@@ -53,7 +54,15 @@ public:
                bool inContent, bool reserved, bool otherHeld = false);
 
 private:
-    enum class Action { Tap, Hold, Swipe, Joystick, LdPlayerJoystick, Back, Home };
+    enum class Action { Tap, Hold, Sequence, Swipe, Joystick, LdPlayerJoystick, Back, Home };
+    struct Step {
+        std::optional<QPointF> point;  // empty for a wait
+        int duration;
+    };
+    struct SequenceRun {
+        int nextStep = 0;
+        qint64 due = 0;
+    };
     struct Rule {
         QString code;
         QStringList directions;  // up, down, left, right
@@ -61,6 +70,7 @@ private:
         int modifier = 0;
         bool immediate = false;
         Action action = Action::Tap;
+        QVector<Step> steps;
         QPointF from, to;
         double radius = 0;
         int duration = 0;
@@ -95,6 +105,8 @@ private:
     bool ready() const;
     int match(const QString& code, int mods, int* direction) const;
     void start(int rule);
+    bool beginContact(int rule, QPointF position, qint64 now);
+    void advanceSequence(int rule, qint64 now);
     void end(int rule);
     void move(int rule, QPointF position);
     void updateJoystick(int rule);
@@ -123,6 +135,7 @@ private:
     bool mNativePenDown = false;
     bool mPendingPenUp = false;
     QHash<int, Contact> mContacts;
+    QMap<int, SequenceRun> mSequences;  // binding order breaks ties for touch slots
     QHash<int, qint64> mEarliestWheelDown;
     QVector<Contact> mPendingTouchUps;
     QVector<int> mPendingKeyUps;

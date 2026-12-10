@@ -100,6 +100,7 @@ bool joystickAction(const QJsonObject& action) {
 
 QString actionLabel(const QJsonObject& action) {
     const QString type = action.value("type").toString();
+    if (type == "sequence") return ui("Tap sequence", "连续点按");
     if (type == "tap") {
         return ui("Tap", "点按");
     }
@@ -1167,6 +1168,10 @@ void KeymapEditor::recordBinding() {
         trigger.insert(direction.field, code);
     } else {
         trigger = captureModavdKeymapTrigger(this, {}, action.value("type") == "hold");
+        if (action.value("type") == "sequence" && trigger.value("type") == "modifier") {
+            mNotice->setText(ui("Choose a button for the tap sequence.", "请为连续点按选择普通按键。"));
+            return;
+        }
         if (trigger.isEmpty()) {
             return;
         }
