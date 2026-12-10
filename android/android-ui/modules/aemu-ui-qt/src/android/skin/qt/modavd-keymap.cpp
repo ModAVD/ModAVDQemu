@@ -140,6 +140,28 @@ bool ModavdKeymap::parseRules(const QJsonObject& p, QVector<Rule>* rules) const 
         if (type == "tap" || type == "hold") {
             r.action = type == "tap" ? Action::Tap : Action::Hold;
             if (!point(a["point"], &r.from)) return false;
+        } else if (type == "sequence") {
+            const auto steps = a["steps"].toArray();
+            if (trigger != "button" || a.size() != 2 || steps.isEmpty() || steps.size() > 64)
+                return false;
+            r.action = Action::Sequence;
+            int total = 0;
+            bool hasTap = false;
+            for (const auto entry : steps) {
+                const auto step = entry.toObject();
+                const int duration = step["durationMs"].toInt();
+                if (duration < 1 || duration > 10000 || (total += duration) > 60000)
+                    return false;
+                if (step["type"] == "tap") {
+                    QPointF position;
+                    if (step.size() != 3 || !point(step["point"], &position)) return false;
+                    r.steps.append(Step{position, duration});
+                    hasTap = true;
+                } else if (step["type"] == "wait" && step.size() == 2) {
+                    r.steps.append(Step{std::nullopt, duration});
+                } else return false;
+            }
+            if (!hasTap) return false;
         } else if (type == "swipe") {
             r.action = Action::Swipe;
             if (!point(a["from"], &r.from) || !point(a["to"], &r.to)) return false;
@@ -351,6 +373,7 @@ void ModavdKeymap::inputLost() {
 }
 
 void ModavdKeymap::cancel() {
+    mSequences.clear();
     mEarliestWheelDown.clear();
     const auto ids = mContacts.keys();
     for (int i : ids) end(i);
@@ -568,10 +591,47 @@ void ModavdKeymap::start(int rule) {
         mOutput.key(key, false);
         return;
     }
+    if (r.action == Action::Sequence) {
+        if (!mSequences.contains(rule)) {
+            mSequences.insert(rule, SequenceRun{});
+            tick();
+        }
+        return;
+    }
     if (mContacts.contains(rule)) {
         if (!r.directions.isEmpty()) updateJoystick(rule);
         return;
     }
+    if (!beginContact(rule, r.from, mNow())) return;
+    if (r.action == Action::LdPlayerJoystick) {
+        auto& c = mContacts[rule];
+        c.start = std::max(nextWheelSample(c.start), mEarliestWheelDown.value(rule));
+        c.wheel.emplace();
+        c.wheel->due = c.start;
+    } else mOutput.touch(Touch::Down, mContacts[rule].id, r.from);
+    if (!r.directions.isEmpty()) updateJoystick(rule);
+    if (r.duration || r.action == Action::LdPlayerJoystick) tick();
+}
+
+void ModavdKeymap::advanceSequence(int rule, qint64 now) {
+    auto run = mSequences.find(rule);
+    const auto& steps = mRules[rule].steps;
+    if (run->nextStep == steps.size()) {
+        mSequences.erase(run);
+        return;
+    }
+    const auto& step = steps[run->nextStep++];
+    run->due = now + step.duration;
+    if (step.point) {
+        if (!beginContact(rule, *step.point, now)) {
+            mSequences.erase(run);
+            return;
+        }
+        mOutput.touch(Touch::Down, mContacts[rule].id, *step.point);
+    }
+}
+
+bool ModavdKeymap::beginContact(int rule, QPointF position, qint64 now) {
     // The guest has ten slots. Keep its primary and secondary mouse fingers
     // available; negative source ids are distinct from Qt touch-screen ids.
     int id = -16;
@@ -580,16 +640,9 @@ void ModavdKeymap::start(int rule) {
         for (const auto& contact : mContacts) taken |= contact.id == id;
         if (!taken) break;
     }
-    if (id == -24) { setError("slots"); return; }
-    mContacts[rule] = {id, r.from, mNow()};
-    if (r.action == Action::LdPlayerJoystick) {
-        auto& c = mContacts[rule];
-        c.start = std::max(nextWheelSample(c.start), mEarliestWheelDown.value(rule));
-        c.wheel.emplace();
-        c.wheel->due = c.start;
-    } else mOutput.touch(Touch::Down, id, r.from);
-    if (!r.directions.isEmpty()) updateJoystick(rule);
-    if (r.duration || r.action == Action::LdPlayerJoystick) tick();
+    if (id == -24) { setError("slots"); return false; }
+    mContacts[rule] = {id, position, now};
+    return true;
 }
 
 void ModavdKeymap::end(int rule) {
@@ -767,6 +820,21 @@ void ModavdKeymap::tick() {
         if (age >= r.duration) end(rule);
         else next = std::min(next, std::min(r.action == Action::Swipe ? 16 : 10000,
                                              int(r.duration - age)));
+    }
+    // Release every expired tap before allocating fingers for the next steps.
+    QVector<int> dueRules;
+    for (auto run = mSequences.cbegin(); run != mSequences.cend(); ++run) {
+        if (run->due > now) {
+            next = std::min(next, int(run->due - now));
+            continue;
+        }
+        dueRules.append(run.key());
+        end(run.key());
+    }
+    for (int rule : dueRules) {
+        advanceSequence(rule, now);
+        const auto run = mSequences.constFind(rule);
+        if (run != mSequences.cend()) next = std::min(next, int(run->due - now));
     }
     if (next <= 10000) {
         mNextTick = now + next;
