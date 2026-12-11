@@ -91,6 +91,10 @@ typedef struct QAndroidUserEventAgent {
 
     // Number of events that have been dropped.
     int (*eventsDropped)();
+
+    // Mapped guest keyboard events use Linux key codes and a dedicated PS/2 route.
+    void (*sendKeymapGuestKey)(unsigned key, bool down);
+    bool (*hasKeymapKeyboard)(void);
 } QAndroidUserEventAgent;
 
 ANDROID_END_HEADER

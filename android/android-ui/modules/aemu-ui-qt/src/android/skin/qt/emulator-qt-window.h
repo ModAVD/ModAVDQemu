@@ -333,6 +333,7 @@ public:
     QSize keymapGuestSize() const;
     int keymapGuestRotation() const;
     QString keymapStatus() const;
+    void reportKeymapCapabilities();
     bool keymapHintsVisible() const;
     const QJsonObject& keymapDocument() const;
     void setKeymapEditing(bool editing);

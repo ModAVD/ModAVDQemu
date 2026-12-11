@@ -155,6 +155,7 @@
 #include "android/skin/qt/mac-native-window.h"
 #else  // windows
 #include <windows.h>
+#include "android/skin/qt/modavd-keymap-save.h"
 #include "android/skin/qt/windows-boot-cover.h"
 #endif
 
@@ -1103,6 +1104,11 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
             p.touch_minor = p.touch_major = 4;
             p.display_id = 0;
             p.skip_sync = false;
+            queueSkinEvent(std::move(event));
+        };
+        output.guestKey = [this](int key, bool down) {
+            auto event = createSkinEvent(down ? kEventKeymapGuestKeyDown : kEventKeymapGuestKeyUp);
+            event.u.key.keycode = key;
             queueSkinEvent(std::move(event));
         };
         output.key = [this](int key, bool down) {
@@ -4381,7 +4387,20 @@ void EmulatorQtWindow::setKeymapPaused(bool paused) {
     if (mKeymap) mKeymap->setPaused(paused);
 }
 
+void EmulatorQtWindow::reportKeymapCapabilities() {
+#ifdef _WIN32
+    if (!mKeymap) return;
+    const auto* agent = getConsoleAgents()->user_event;
+    const bool keyboard = agent && agent->sendKeymapGuestKey &&
+                          agent->hasKeymapKeyboard && agent->hasKeymapKeyboard();
+    const auto capabilities = modavd::keymap::windowCapabilities(keyboard);
+    mKeymap->setCapabilities(capabilities);
+    modavd::keymap::reportWindowCapabilities(mContainer.effectiveWinId(), capabilities);
+#endif
+}
+
 void EmulatorQtWindow::keymapGuestState(bool running, bool reset) {
+    if (running) reportKeymapCapabilities();
     if (mKeymap) mKeymap->guestState(running, reset);
 }
 

@@ -114,6 +114,28 @@ QString modavdKeymapCodeForScan(int scan) {
     }
 }
 
+int modavdKeymapGuestKeyCode(const QString& key) {
+    return key == "ESCAPE" ? LINUX_KEY_ESC : 0;
+}
+
+QSet<int> modavdKeymapGuestKeys(const QJsonObject& capabilities, const QString& operation) {
+    QSet<int> keys;
+    if (capabilities["protocol"] != 1 ||
+        !capabilities[operation].toArray().contains("guestKey.v1")) return keys;
+    for (const auto name : capabilities["guestKeys"].toArray()) {
+        if (const int code = modavdKeymapGuestKeyCode(name.toString())) keys.insert(code);
+    }
+    return keys;
+}
+
+bool modavdKeymapGuestKeyTrigger(const QJsonObject& trigger) {
+    const auto code = trigger["code"].toString();
+    const auto mods = trigger["modifiers"];
+    return trigger["type"] == "button" && trigger["device"] == "keyboard" &&
+           (mods.isUndefined() || (mods.isArray() && mods.toArray().isEmpty())) &&
+           ordinaryKey(code) && (code.startsWith("Key") || code.startsWith("Digit") || code == "Space");
+}
+
 bool modavdKeymapViewportMatches(const QJsonObject& v, QSize size, int rotation) {
     const int w = v["width"].toInt(), h = v["height"].toInt();
     if (w < 1 || h < 1 || size.isEmpty() || !validRotation(rotation) ||
@@ -185,6 +207,12 @@ bool ModavdKeymap::parseRules(const QJsonObject& p, QVector<Rule>* rules) const 
             if (pixels / size.width() > std::min(r.from.x(), 1-r.from.x()) + 1e-12 ||
                 pixels / size.height() > std::min(r.from.y(), 1-r.from.y()) + 1e-12)
                 return false;
+        } else if (type == "guestKey") {
+            r.guestKey = modavdKeymapGuestKeyCode(a["key"].toString());
+            if (a.size() != 3 || !r.guestKey || !modavdKeymapGuestKeyTrigger(t)) return false;
+            if (a["mode"] == "hold") r.action = Action::GuestKeyHold;
+            else if (a["mode"] == "pulse") r.action = Action::GuestKeyPulse;
+            else return false;
         } else if (type == "systemKey") {
             if (a["key"] == "BACK") r.action = Action::Back;
             else if (a["key"] == "HOME") r.action = Action::Home;
@@ -294,7 +322,11 @@ bool ModavdKeymap::readDocument(bool retryOnReadError) {
     mRules = std::move(rules);
     mError.clear();
     mDeferredModifiers = 0;
-    for (const auto& r : mRules) mDeferredModifiers |= r.modifier | r.mods;
+    mRequiredGuestKeys.clear();
+    for (const auto& r : mRules) {
+        mDeferredModifiers |= r.modifier | r.mods;
+        if (r.guestKey) mRequiredGuestKeys.insert(r.guestKey);
+    }
     mOutput.changed();
     return true;
 }
@@ -305,7 +337,8 @@ bool ModavdKeymap::compatible() const {
 }
 
 bool ModavdKeymap::ready() const {
-    return mDocument["enabled"].toBool() && mGuestRunning && !mPaused && !mEditing && compatible();
+    return mDocument["enabled"].toBool() && mGuestRunning && !mPaused && !mEditing &&
+           mAvailableGuestKeys.contains(mRequiredGuestKeys) && compatible();
 }
 
 QString ModavdKeymap::status(bool zh) const {
@@ -314,6 +347,8 @@ QString ModavdKeymap::status(bool zh) const {
     if (mPaused || !mDocument["enabled"].toBool())
         return zh ? QStringLiteral("已暂停") : "Paused";
     if (!mGuestRunning) return zh ? QStringLiteral("模拟器已暂停") : "Guest paused";
+    if (!mAvailableGuestKeys.contains(mRequiredGuestKeys))
+        return zh ? QStringLiteral("已暂停，当前设备不支持所需的 Android 按键") : "Paused: Android key unavailable";
     if (!ready()) return zh ? QStringLiteral("已暂停，请适配当前画面") : "Paused: adapt to the current display";
     if (mTextMode) return zh ? QStringLiteral("文字输入") : "Text input";
     if (mError == "slots") return zh ? QStringLiteral("触点已满") : "No free touch point";
@@ -326,6 +361,14 @@ void ModavdKeymap::viewportChanged(QSize size, int rotation) {
     cancel();
     mSize = size;
     mRotation = rotation;
+    mOutput.changed();
+}
+
+void ModavdKeymap::setCapabilities(const QJsonObject& capabilities) {
+    const auto available = modavdKeymapGuestKeys(capabilities, "execute");
+    if (mAvailableGuestKeys == available) return;
+    if (!available.contains(mRequiredGuestKeys)) cancel();
+    mAvailableGuestKeys = available;
     mOutput.changed();
 }
 
@@ -369,6 +412,8 @@ void ModavdKeymap::guestState(bool running, bool reset) {
         }
         mPendingTouchUps.clear();
         mPendingKeyUps.clear();
+        for (int key : std::as_const(mPendingGuestKeyUps)) mOutput.guestKey(key, false);
+        mPendingGuestKeyUps.clear();
     }
     mOutput.changed();
 }
@@ -384,6 +429,7 @@ void ModavdKeymap::inputLost() {
 }
 
 void ModavdKeymap::cancel() {
+    for (int key : mGuestKeyHolds.keys()) releaseGuestKey(key);
     mSequences.clear();
     mEarliestWheelDown.clear();
     const auto ids = mContacts.keys();
@@ -588,13 +634,21 @@ bool ModavdKeymap::release(int id, bool complete) {
             mOutput.key(modifierKey(id), false);
         }
         if (!last) return true;
-    } else if (mRules[p.rule].action == Action::Hold) end(p.rule);
+    } else if (mRules[p.rule].action == Action::Hold || mRules[p.rule].action == Action::GuestKeyHold) end(p.rule);
     else if (p.direction >= 0) updateJoystick(p.rule);
     return true;
 }
 
 void ModavdKeymap::start(int rule) {
     const auto& r = mRules[rule];
+    if (r.guestKey) {
+        auto& owners = mGuestKeyHolds[r.guestKey];
+        if (owners.isEmpty()) mOutput.guestKey(r.guestKey, true);
+        // A pulse releases the shared key immediately, including any earlier holds.
+        if (r.action == Action::GuestKeyPulse) releaseGuestKey(r.guestKey);
+        else owners.insert(rule);
+        return;
+    }
     if (r.action == Action::Back || r.action == Action::Home) {
         cancel();
         const int key = r.action == Action::Home ? LINUX_KEY_HOME : LINUX_KEY_BACK;
@@ -656,7 +710,19 @@ bool ModavdKeymap::beginContact(int rule, QPointF position, qint64 now) {
     return true;
 }
 
+void ModavdKeymap::releaseGuestKey(int key) {
+    mGuestKeyHolds.remove(key);
+    if (mGuestRunning) mOutput.guestKey(key, false);
+    else mPendingGuestKeyUps.append(key);
+}
+
 void ModavdKeymap::end(int rule) {
+    if (const int key = mRules[rule].guestKey) {
+        auto owners = mGuestKeyHolds.find(key);
+        if (owners != mGuestKeyHolds.end() && owners->remove(rule) && owners->isEmpty())
+            releaseGuestKey(key);
+        return;
+    }
     auto it = mContacts.find(rule);
     if (it == mContacts.end()) return;
     const Contact c = it.value();

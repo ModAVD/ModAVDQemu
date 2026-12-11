@@ -116,6 +116,10 @@ QString actionLabel(const QJsonObject& action) {
     if (type == "ldPlayerJoystick") {
         return ui("LDPlayer joystick", "雷电摇杆");
     }
+    if (type == "guestKey" && action.value("key") == "ESCAPE") {
+        if (action.value("mode") == "hold") return ui("Hold Android Escape", "按住 Android Esc");
+        if (action.value("mode") == "pulse") return ui("Press Android Escape", "点按 Android Esc");
+    }
     if (type == "systemKey") {
         return action.value("key") == "HOME" ? ui("Android Home", "Android 主页")
                                              : ui("Android Back", "Android 返回");
@@ -597,6 +601,16 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
         const QJsonObject action{{"type", "systemKey"}, {"key", key}};
         addMenu->addAction(actionLabel(action), this,
                            [this, action] { addBinding(action); });
+    }
+    for (const char* mode : {"pulse", "hold"}) {
+        const QJsonObject action{{"type", "guestKey"}, {"key", "ESCAPE"}, {"mode", mode}};
+        auto* item = addMenu->addAction(actionLabel(action), this, [this, action] {
+            if (modavd::keymap::canEditGuestKey(action.value("key").toString())) addBinding(action);
+        });
+        item->setVisible(false);
+        connect(addMenu, &QMenu::aboutToShow, item, [item, action] {
+            item->setVisible(modavd::keymap::canEditGuestKey(action.value("key").toString()));
+        });
     }
     mAdd->setMenu(addMenu);
     controls->addWidget(mAdd);
@@ -1303,6 +1317,11 @@ void KeymapEditor::recordBinding() {
         trigger.insert(direction.field, code);
     } else {
         trigger = captureModavdKeymapTrigger(this, {}, action.value("type") == "hold");
+        if (action.value("type") == "guestKey" && !trigger.isEmpty() && !modavdKeymapGuestKeyTrigger(trigger)) {
+            mNotice->setText(ui("Choose a letter, digit, or Space without modifiers.",
+                                "请选择单独的字母键、数字键或空格键。"));
+            return;
+        }
         if (action.value("type") == "sequence" && trigger.value("type") == "modifier") {
             mNotice->setText(ui("Choose a button for the tap sequence.", "请为连续点按选择普通按键。"));
             return;

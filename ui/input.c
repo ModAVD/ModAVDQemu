@@ -43,6 +43,12 @@ static QEMUTimer *kbd_timer;
 static uint32_t kbd_default_delay_ms = 10;
 static uint32_t queue_count;
 static uint32_t queue_limit = 1024;
+static gint ps2_keyboards;
+
+bool qemu_input_has_ps2_keyboard(void)
+{
+    return g_atomic_int_get(&ps2_keyboards) > 0;
+}
 
 QemuInputHandlerState *qemu_input_handler_register(DeviceState *dev,
                                                    QemuInputHandler *handler)
@@ -54,6 +60,9 @@ QemuInputHandlerState *qemu_input_handler_register(DeviceState *dev,
     s->handler = handler;
     s->id = id++;
     QTAILQ_INSERT_TAIL(&handlers, s, node);
+    if (handler->mask & INPUT_EVENT_MASK_PS2_KEY) {
+        g_atomic_int_inc(&ps2_keyboards);
+    }
 
     qemu_input_check_mode_change();
     return s;
@@ -76,6 +85,9 @@ void qemu_input_handler_deactivate(QemuInputHandlerState *s)
 void qemu_input_handler_unregister(QemuInputHandlerState *s)
 {
     QTAILQ_REMOVE(&handlers, s, node);
+    if (s->handler->mask & INPUT_EVENT_MASK_PS2_KEY) {
+        g_atomic_int_add(&ps2_keyboards, -1);
+    }
     g_free(s);
     qemu_input_check_mode_change();
 }
@@ -329,6 +341,17 @@ static void qemu_input_queue_sync(struct QemuInputEventQueueHead *queue)
     item->type = QEMU_INPUT_QUEUE_SYNC;
     QTAILQ_INSERT_TAIL(queue, item, node);
     queue_count++;
+}
+
+void qemu_input_send_ps2_key(QKeyCode qcode, bool down)
+{
+    QemuInputHandlerState *s = qemu_input_find_handler(INPUT_EVENT_MASK_PS2_KEY,
+                                                        qemu_active_console());
+
+    /* The keyboard must see releases even if the VM just stopped. */
+    if (s) {
+        s->handler->ps2_key(s->dev, qcode, down);
+    }
 }
 
 void qemu_input_event_send_impl(QemuConsole *src, InputEvent *evt)

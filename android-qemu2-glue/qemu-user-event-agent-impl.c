@@ -29,6 +29,14 @@
 #include "ui/console.h"
 #include "ui/input.h"
 
+// Keep mapped keys off the goldfish keyboard (qwerty.kl maps Esc to Back).
+static void user_event_keymap_guest_key(unsigned key, bool down) {
+    QKeyCode qcode = qemu_input_linux_to_qcode(key);
+    if (qcode == Q_KEY_CODE_ESC) {
+        qemu_input_send_ps2_key(qcode, down);
+    }
+}
+
 static void user_event_keycode(int code) {
     bool down = code & 0x400;
     if (VERBOSE_CHECK(keys))
@@ -221,7 +229,9 @@ static const QAndroidUserEventAgent sQAndroidUserEventAgent = {
         .sendGenericEvent = user_event_generic,
         .sendGenericEvents = user_event_generic_events,
         .onNewUserEvent = on_new_event,
-        .eventsDropped = goldfish_event_drop_count};
+        .eventsDropped = goldfish_event_drop_count,
+        .sendKeymapGuestKey = user_event_keymap_guest_key,
+        .hasKeymapKeyboard = qemu_input_has_ps2_keyboard};
 
 const QAndroidUserEventAgent* const gQAndroidUserEventAgent =
         &sQAndroidUserEventAgent;

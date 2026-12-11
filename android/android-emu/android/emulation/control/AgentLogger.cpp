@@ -130,7 +130,9 @@ QAndroidUserEventAgent sLoggingUserEventAgent = {
         .sendGenericEvent = agent_fwd_with_logging(realUserEventAgent, sendGenericEvent),
         .sendGenericEvents = agent_fwd_with_logging_as_array(realUserEventAgent, sendGenericEvents),
         .onNewUserEvent = agent_fwd(realUserEventAgent, onNewUserEvent),
-        .eventsDropped = agent_fwd(realUserEventAgent, eventsDropped)};
+        .eventsDropped = agent_fwd(realUserEventAgent, eventsDropped),
+        .sendKeymapGuestKey = agent_fwd_with_logging(realUserEventAgent, sendKeymapGuestKey),
+        .hasKeymapKeyboard = agent_fwd(realUserEventAgent, hasKeymapKeyboard)};
 
 
 const QAndroidUserEventAgent*

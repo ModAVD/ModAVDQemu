@@ -27,6 +27,7 @@
 #include "hw/input/ps2.h"
 #include "ui/console.h"
 #include "ui/input.h"
+#include "ps2-keymap.h"
 #include "sysemu/sysemu.h"
 
 #include "trace.h"
@@ -95,6 +96,7 @@ typedef struct {
 
 struct PS2State {
     PS2Queue queue;
+    PS2KeymapQueue *keymap;  /* NULL on the mouse */
     int32_t write_cmd;
     void (*update_irq)(void *, int);
     void *update_arg;
@@ -108,6 +110,7 @@ typedef struct {
     int ledstate;
     bool need_high_bit;
     unsigned int modifiers; /* bitmask of MOD_* constants above */
+    PS2KeymapQueue keymap;
 } PS2KbdState;
 
 typedef struct {
@@ -186,6 +189,9 @@ static void ps2_reset_queue(PS2State *s)
     q->rptr = 0;
     q->wptr = 0;
     q->count = 0;
+    if (s->keymap) {
+        memset(s->keymap, 0, sizeof(*s->keymap));
+    }
 }
 
 void ps2_queue(PS2State *s, int b)
@@ -436,6 +442,35 @@ static void ps2_keyboard_event(DeviceState *dev, QemuConsole *src,
     }
 }
 
+/* Called under the iothread lock. Only the mapped route may defer events. */
+static void ps2_keymap_flush(PS2State *s)
+{
+    PS2KeymapEvent next;
+
+    while (ps2_keymap_pop(s->keymap, runstate_is_running(),
+                          PS2_QUEUE_SIZE - 1 - s->queue.count, &next)) {
+        KeyValue key = { .type = KEY_VALUE_KIND_QCODE, .u.qcode.data = next.code };
+        InputKeyEvent press = { .key = &key, .down = next.down };
+        InputEvent event = { .type = INPUT_EVENT_KIND_KEY, .u.key.data = &press };
+        ps2_keyboard_event((DeviceState *)s, NULL, &event);
+    }
+}
+
+static void ps2_keymap_key(DeviceState *dev, QKeyCode code, bool down)
+{
+    PS2State *s = (PS2State *)dev;
+
+    ps2_keymap_push(s->keymap, code, down, runstate_is_running());
+    ps2_keymap_flush(s);
+}
+
+static void ps2_keymap_runstate(void *opaque, int running, RunState state)
+{
+    if (running) {
+        ps2_keymap_flush(opaque);
+    }
+}
+
 uint32_t ps2_read_data(PS2State *s)
 {
     PS2Queue *q;
@@ -460,6 +495,9 @@ uint32_t ps2_read_data(PS2State *s)
         s->update_irq(s->update_arg, 0);
         /* reassert IRQs if data left */
         s->update_irq(s->update_arg, q->count != 0);
+        if (s->keymap && s->keymap->count) {
+            ps2_keymap_flush(s);
+        }
     }
     return val;
 }
@@ -951,6 +989,7 @@ static int ps2_kbd_post_load(void* opaque, int version_id)
     if (version_id == 2)
         s->scancode_set=2;
 
+    memset(&s->keymap, 0, sizeof(s->keymap));
     ps2_common_post_load(ps2);
 
     return 0;
@@ -1030,8 +1069,9 @@ static const VMStateDescription vmstate_ps2_mouse = {
 
 static QemuInputHandler ps2_keyboard_handler = {
     .name  = "QEMU PS/2 Keyboard",
-    .mask  = INPUT_EVENT_MASK_KEY,
+    .mask  = INPUT_EVENT_MASK_KEY | INPUT_EVENT_MASK_PS2_KEY,
     .event = ps2_keyboard_event,
+    .ps2_key = ps2_keymap_key,
 };
 
 void *ps2_kbd_init(void (*update_irq)(void *, int), void *update_arg)
@@ -1042,6 +1082,8 @@ void *ps2_kbd_init(void (*update_irq)(void *, int), void *update_arg)
     s->common.update_irq = update_irq;
     s->common.update_arg = update_arg;
     s->scancode_set = 2;
+    s->common.keymap = &s->keymap;
+    qemu_add_vm_change_state_handler(ps2_keymap_runstate, &s->common);
     vmstate_register(NULL, 0, &vmstate_ps2_keyboard, s);
     qemu_input_handler_register((DeviceState *)s,
                                 &ps2_keyboard_handler);
