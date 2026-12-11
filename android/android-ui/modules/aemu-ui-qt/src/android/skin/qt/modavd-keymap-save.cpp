@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 #include "android/skin/qt/modavd-keymap-save.h"
+#include "android/skin/qt/modavd-keymap.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -21,6 +22,7 @@
 #include <QJsonDocument>
 #include <QLocale>
 #include <QProcess>
+#include <QSaveFile>
 #include <QTemporaryFile>
 #include <QTimer>
 #include <QUuid>
@@ -40,6 +42,23 @@ QString message(const char* english, const char* chinese) {
 }
 
 QString documentPath() { return qEnvironmentVariable("MODAVD_KEYMAP_DOCUMENT"); }
+
+// Owned by the single EmulatorQtWindow on its UI thread.
+QSet<int> windowEditableGuestKeys;
+
+QString guestKeyEditError(const QJsonObject& document) {
+    auto profiles = document.value("profiles").toArray();
+    profiles.append(document.value("replacementBackup").toObject().value("profile"));
+    for (const auto profile : profiles) {
+        for (const auto binding : profile.toObject().value("bindings").toArray()) {
+            const auto action = binding.toObject().value("action").toObject();
+            if (action.value("type") == "guestKey" && !canEditGuestKey(action.value("key").toString()))
+                return message("This window and ModAVD Manager must support all Android keys in this keymap.",
+                               "此窗口和 ModAVD 管理器需要支持方案中的所有 Android 按键。");
+        }
+    }
+    return {};
+}
 
 QJsonObject checkedDocument(const QJsonObject& document) {
     if (document.value("schemaVersion").toInt() != 1 ||
@@ -262,6 +281,64 @@ class SaveProcess : public QProcess {
 
 }  // namespace
 
+bool canEditGuestKey(const QString& key) {
+    return windowEditableGuestKeys.contains(modavdKeymapGuestKeyCode(key)) && !isStandaloneSnapshot() &&
+           qgetenv("MODAVD_KEYMAP_MANAGER_PROTOCOL") == "1";
+}
+
+#ifdef _WIN32
+// Manager reads this NUL-terminated JSON from the windowed QEMU PE while stopped.
+#pragma section(".mdkey", read)
+__declspec(allocate(".mdkey")) static const char kKeymapCapabilities[] =
+        R"({"protocol":1,"execute":["keymap.v1","guestKey.v1"],"edit":["keymap.v1","guestKey.v1"],"guestKeys":["ESCAPE"]})";
+
+QJsonObject windowCapabilities(bool hasKeyboard) {
+    auto capabilities = QJsonDocument::fromJson(QByteArray::fromRawData(
+            kKeymapCapabilities, sizeof(kKeymapCapabilities) - 1)).object();
+    if (!hasKeyboard) {
+        capabilities.insert("execute", QJsonArray{"keymap.v1"});
+        capabilities.insert("guestKeys", QJsonArray{});
+    }
+    if (!hasKeyboard || qgetenv("MODAVD_KEYMAP_MANAGER_PROTOCOL") != "1")
+        capabilities.insert("edit", QJsonArray{"keymap.v1"});
+    return capabilities;
+}
+
+void reportWindowCapabilities(quintptr window, QJsonObject capabilities) {
+    windowEditableGuestKeys.clear();
+    if (!window) return;
+    const auto hwnd = reinterpret_cast<HWND>(window);
+    constexpr auto property = L"ModAVD.Keymap.Protocol";
+    const auto protocol = reinterpret_cast<HANDLE>(1);
+    const auto report = qEnvironmentVariable("MODAVD_KEYMAP_CAPABILITY_REPORT");
+    FILETIME created, exited, kernel, user;
+    if (capabilities.value("protocol") != 1 || report.isEmpty() || isStandaloneSnapshot() ||
+        QDir::cleanPath(report).compare(QDir::cleanPath(documentPath() + ".capabilities.json"),
+                                        Qt::CaseInsensitive) != 0 ||
+        !GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) {
+        RemovePropW(hwnd, property);
+        return;
+    }
+    const quint64 creationTime = (quint64(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+    capabilities.insert("pid", qint64(GetCurrentProcessId()));
+    capabilities.insert("creationTime", QString::number(creationTime));
+    capabilities.insert("instance", qEnvironmentVariableIntValue("MODAVD_KEYMAP_INSTANCE"));
+    capabilities.insert("document", documentPath());
+    const auto bytes = QJsonDocument(capabilities).toJson(QJsonDocument::Compact);
+    // Keep the receipt across show/resume only while the actual report still matches.
+    QFile current(report);
+    if (GetPropW(hwnd, property) != protocol || !current.open(QIODevice::ReadOnly) ||
+        current.read(bytes.size() + 1) != bytes || current.error() != QFileDevice::NoError) {
+        current.close();
+        RemovePropW(hwnd, property);
+        QSaveFile file(report);
+        if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit() ||
+            !SetPropW(hwnd, property, protocol)) return;
+    }
+    windowEditableGuestKeys = modavdKeymapGuestKeys(capabilities, "edit");
+}
+#endif
+
 bool hasEditorContext() {
 #ifdef _WIN32
     return QDir::isAbsolutePath(documentPath());
@@ -285,6 +362,10 @@ bool isStandaloneSnapshot() {
 void saveDraftCopy(QObject* owner, const QString& path, const QJsonObject& document,
                       std::function<void(QString)> finished) {
 #ifdef _WIN32
+    if (const auto error = guestKeyEditError(document); !error.isEmpty()) {
+        finished(error);
+        return;
+    }
     const bool standalone = isStandaloneSnapshot();
     const QString suffix = standalone ? ".snapshot.json" : ".modavd-keymap.json";
     if (!QDir::isAbsolutePath(path) ||
@@ -403,6 +484,8 @@ QJsonObject loadDocument(QString* error) {
     const auto bytes = file.read(kMaxDocumentBytes + 1);
     const auto document = bytes.size() <= kMaxDocumentBytes
         ? checkedDocument(QJsonDocument::fromJson(bytes).object()) : QJsonObject();
+    *error = guestKeyEditError(document);
+    if (!error->isEmpty()) return {};
     if (document.isEmpty()) {
         *error = message("The keymap document has an invalid or unsupported format.",
                          "按键映射文件的格式无效或不受支持。");
@@ -413,6 +496,10 @@ QJsonObject loadDocument(QString* error) {
 void saveDocument(QObject* owner, const QJsonObject& document,
                   std::function<void(QJsonObject, QString)> finished) {
 #ifdef _WIN32
+    if (const auto error = guestKeyEditError(document); !error.isEmpty()) {
+        finished({}, error);
+        return;
+    }
     const QString cli = qEnvironmentVariable("MODAVD_KEYMAP_CLI");
     const QString root = qEnvironmentVariable("MODAVD_KEYMAP_ROOT");
     bool validInstance = false;

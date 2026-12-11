@@ -9,11 +9,15 @@
 #include <optional>
 #include <array>
 #include <QSize>
+#include <QSet>
 #include <QTimer>
 #include <functional>
 
 std::optional<int> modavdKeymapSequenceRemainingMs(const QJsonObject& action);
 QString modavdKeymapCodeForScan(int scan);
+bool modavdKeymapGuestKeyTrigger(const QJsonObject& trigger);
+int modavdKeymapGuestKeyCode(const QString& key);
+QSet<int> modavdKeymapGuestKeys(const QJsonObject& capabilities, const QString& operation);
 bool modavdKeymapViewportMatches(const QJsonObject& viewport, QSize size,
                                  int rotation);
 
@@ -27,12 +31,14 @@ public:
         std::function<void()> changed;
         std::function<void(int, QPointF)> nativeUp;
         std::function<void()> nativePenUp;
+        std::function<void(int, bool)> guestKey;
     };
 
     using Clock = qint64 (*)();  // monotonic milliseconds
     ModavdKeymap(QString path, Output output, Clock clock = nullptr);
     bool reload();
     void viewportChanged(QSize size, int rotation);
+    void setCapabilities(const QJsonObject& capabilities);
     void setEditing(bool editing);
     void setPaused(bool paused);
     void setTextMode(bool textMode);
@@ -55,7 +61,7 @@ public:
                bool inContent, bool reserved, bool otherHeld = false);
 
 private:
-    enum class Action { Tap, Hold, Sequence, Swipe, Joystick, LdPlayerJoystick, Back, Home };
+    enum class Action { Tap, Hold, Sequence, Swipe, Joystick, LdPlayerJoystick, Back, Home, GuestKeyHold, GuestKeyPulse };
     struct Step {
         std::optional<QPointF> point;  // empty for a wait
         int duration;
@@ -69,6 +75,7 @@ private:
         QStringList directions;  // up, down, left, right
         int mods = 0;
         int modifier = 0;
+        int guestKey = 0;
         bool immediate = false;
         Action action = Action::Tap;
         QVector<Step> steps;
@@ -109,6 +116,7 @@ private:
     bool beginContact(int rule, QPointF position, qint64 now);
     void advanceSequence(int rule, qint64 now);
     void end(int rule);
+    void releaseGuestKey(int key);
     void move(int rule, QPointF position);
     void updateJoystick(int rule);
     void advanceWheel(int rule, qint64 now);
@@ -140,6 +148,9 @@ private:
     QHash<int, qint64> mEarliestWheelDown;
     QVector<Contact> mPendingTouchUps;
     QVector<int> mPendingKeyUps;
+    QSet<int> mRequiredGuestKeys, mAvailableGuestKeys;
+    QHash<int, QSet<int>> mGuestKeyHolds;  // guest key -> active rules
+    QVector<int> mPendingGuestKeyUps;
     QSize mSize;
     int mRotation = 0;
     int mDeferredModifiers = 0;

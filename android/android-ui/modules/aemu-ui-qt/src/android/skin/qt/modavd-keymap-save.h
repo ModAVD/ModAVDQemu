@@ -24,6 +24,11 @@ namespace modavd::keymap {
 constexpr qint64 kMaxDocumentBytes = 8 * 1024 * 1024;
 
 bool hasEditorContext();
+bool canEditGuestKey(const QString& key);
+#ifdef _WIN32
+QJsonObject windowCapabilities(bool hasKeyboard);
+void reportWindowCapabilities(quintptr window, QJsonObject capabilities);
+#endif
 bool isStandaloneSnapshot();
 void saveDraftCopy(QObject* owner, const QString& path, const QJsonObject& document,
                       std::function<void(QString)> finished);

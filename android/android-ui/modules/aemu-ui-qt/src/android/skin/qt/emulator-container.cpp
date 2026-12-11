@@ -590,6 +590,7 @@ bool EmulatorContainer::viewportEvent(QEvent* event) {
 
 void EmulatorContainer::showEvent(QShowEvent* event) {
 #ifdef _WIN32
+    mEmulatorWindow->reportKeymapCapabilities();
     updateLeanMargins();
     if (mLeanFrame) {
         applyLeanFrame();

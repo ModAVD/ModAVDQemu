@@ -8,6 +8,12 @@
 #define INPUT_EVENT_MASK_REL   (1<<INPUT_EVENT_KIND_REL)
 #define INPUT_EVENT_MASK_ABS   (1<<INPUT_EVENT_KIND_ABS)
 
+/* Internal routing bit. The Android goldfish keyboard also accepts ordinary key events. */
+#define INPUT_EVENT_MASK_PS2_KEY (1U << INPUT_EVENT_KIND__MAX)
+
+bool qemu_input_has_ps2_keyboard(void);
+void qemu_input_send_ps2_key(QKeyCode qcode, bool down);
+
 #define INPUT_EVENT_ABS_MIN    0x0000
 #define INPUT_EVENT_ABS_MAX    0x7FFF
 
@@ -23,6 +29,7 @@ struct QemuInputHandler {
     uint32_t               mask;
     QemuInputHandlerEvent  event;
     QemuInputHandlerSync   sync;
+    void (*ps2_key)(DeviceState *dev, QKeyCode code, bool down);
 };
 
 QemuInputHandlerState *qemu_input_handler_register(DeviceState *dev,

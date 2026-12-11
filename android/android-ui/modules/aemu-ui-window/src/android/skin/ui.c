@@ -291,6 +291,13 @@ bool skin_ui_process_events(SkinUI* ui) {
             skin_window_redraw(ui->window, NULL);
             break;
 
+        case kEventKeymapGuestKeyDown:
+        case kEventKeymapGuestKeyUp:
+            if (getConsoleAgents()->user_event->sendKeymapGuestKey)
+                getConsoleAgents()->user_event->sendKeymapGuestKey(
+                        ev.u.key.keycode, ev.type == kEventKeymapGuestKeyDown);
+            break;
+
         case kEventKeyDown:
         case kEventKeymapModifierDown:
             DE("EVENT: kEventKeyDown scancode=%d mod=0x%x",
