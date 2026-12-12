@@ -745,10 +745,14 @@ int qemu_bind_wrap(int sockfd, const struct sockaddr *addr,
 
 
 #undef socket
+#undef accept
+#undef closesocket
+#include "android/utils/socket-win32.h"
+
 int qemu_socket_wrap(int domain, int type, int protocol)
 {
     int ret;
-    ret = socket(domain, type, protocol);
+    ret = socket_win32_create(domain, type, protocol);
     if (ret < 0) {
         errno = socket_error();
     }
@@ -756,12 +760,11 @@ int qemu_socket_wrap(int domain, int type, int protocol)
 }
 
 
-#undef accept
 int qemu_accept_wrap(int sockfd, struct sockaddr *addr,
                      socklen_t *addrlen)
 {
     int ret;
-    ret = accept(sockfd, addr, addrlen);
+    ret = socket_win32_accept(sockfd, addr, addrlen);
     if (ret < 0) {
         errno = socket_error();
     }
@@ -793,7 +796,6 @@ int qemu_ioctlsocket_wrap(int fd, int req, void *val)
 }
 
 
-#undef closesocket
 int qemu_closesocket_wrap(int fd)
 {
     int ret;
