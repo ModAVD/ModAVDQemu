@@ -18,6 +18,10 @@
 #include <QString>
 
 class QObject;
+class QProcess;
+
+// Restrict handle inheritance on Windows for each start of this process.
+void limitToStandardHandles(QProcess* process);
 
 // Observe display 0 of the specified guest for the lifetime of owner.
 void watchLeanDisplayRotation(QObject* owner, const QString& adb,

@@ -30,15 +30,8 @@
 
 namespace {
 
-// QProcess starts the child with bInheritHandles = TRUE, so the adb client
-// would inherit every inheritable handle of the emulator, not just its three
-// standard handles. Sockets are inheritable by default on Windows, and that
-// includes the connection the adb server opened to the emulator's adb port.
-// The adb client below stays up for the whole session; with a copy of that
-// socket in it, closing the connection in the emulator (adbd restarts after
-// "adb root" / "adb unroot") no longer reaches the adb server, so the server
-// waits for a disconnect that never comes. Limit the inherited handles to the
-// child's standard handles, as android::base::Command does.
+// A child holding the emulator's adb socket keeps the connection alive
+// across an adbd restart. Give it only the handles QProcess uses for stdio.
 class StdHandlesOnly {
 public:
     StdHandlesOnly() = default;
@@ -51,6 +44,7 @@ public:
     // QProcess (which owns the modifier, and so this object) goes away.
     void apply(QProcess::CreateProcessArguments* args) {
         reset();
+        args->inheritHandles = false;
         const STARTUPINFOW* qtInfo = args->startupInfo;
         if (!qtInfo || !(qtInfo->dwFlags & STARTF_USESTDHANDLES)) {
             return;
@@ -70,14 +64,14 @@ public:
         SIZE_T size = 0;
         if (!InitializeProcThreadAttributeList(nullptr, 1, 0, &size) &&
             GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
-            fail("size");
+            fail(args, "size");
             return;
         }
         mStorage.reset(new char[size]);
         auto* list =
                 reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(mStorage.get());
         if (!InitializeProcThreadAttributeList(list, 1, 0, &size)) {
-            fail("init");
+            fail(args, "init");
             return;
         }
         mList = list;
@@ -86,23 +80,23 @@ public:
                                        mHandles.data(),
                                        mHandles.size() * sizeof(HANDLE),
                                        nullptr, nullptr)) {
-            fail("update");
+            fail(args, "update");
             return;
         }
         ZeroMemory(&mInfo, sizeof(mInfo));
         mInfo.StartupInfo = *qtInfo;
         mInfo.StartupInfo.cb = sizeof(mInfo);
         mInfo.lpAttributeList = list;
+        args->inheritHandles = true;
         args->startupInfo = &mInfo.StartupInfo;
         args->flags |= EXTENDED_STARTUPINFO_PRESENT;
     }
 
 private:
-    // Leave Qt's arguments alone: the watcher still works, it just inherits
-    // too much, as it did before.
-    void fail(const char* step) {
-        qWarning("lean display rotation: cannot limit the adb client's "
-                 "handles (%s, error %lu)",
+    void fail(QProcess::CreateProcessArguments* args, const char* step) {
+        args->inheritHandles = false;
+        args->applicationName = L"?";  // Report FailedToStart, never inherit all.
+        qWarning("Cannot restrict child handles (%s, error %lu)",
                  step, static_cast<unsigned long>(GetLastError()));
         reset();
     }
@@ -125,19 +119,25 @@ private:
 }  // namespace
 #endif  // _WIN32
 
+void limitToStandardHandles(QProcess* process) {
+#ifdef _WIN32
+    process->setCreateProcessArgumentsModifier(
+            [handles = std::make_shared<StdHandlesOnly>()](
+                    QProcess::CreateProcessArguments* args) {
+                handles->apply(args);
+            });
+#else
+    (void)process;
+#endif
+}
+
 void watchLeanDisplayRotation(QObject* owner, const QString& adb,
                               const QString& port, const QString& serial,
                               std::function<void(int)> onRotation) {
     // Subscribe from just before the snapshot so an app switch during the
     // query is included. A reconnect takes a new snapshot.
     auto* stream = new QProcess(owner);
-#ifdef _WIN32
-    stream->setCreateProcessArgumentsModifier(
-            [handles = std::make_shared<StdHandlesOnly>()](
-                    QProcess::CreateProcessArguments* args) {
-                handles->apply(args);
-            });
-#endif
+    limitToStandardHandles(stream);
     stream->setProgram(adb);
     stream->setArguments({"-P", port, "-s", serial, "shell",
             "since=$(date +%s.%N) || exit 1; "
