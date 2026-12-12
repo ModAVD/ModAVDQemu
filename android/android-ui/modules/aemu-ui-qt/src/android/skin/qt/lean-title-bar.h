@@ -25,9 +25,8 @@ class QPushButton;
 class QResizeEvent;
 
 // The title bar the lean window draws itself (ModAVD#58), at the top of the
-// emulator window: the window's icon and title on the left, then screenshot
-// (ModAVD#231), volume while the emulator plays sound (ModAVD#226), rotate
-// (ModAVD#225), back,
+// emulator window: the window's icon and title on the left, then volume while
+// the emulator plays sound (ModAVD#226), rotate (ModAVD#225), back,
 // home, a divider, minimize, maximize / restore (ModAVD#185) and close on the
 // right (lean_title_bar::items()). It shows the title and icon of the window
 // it sits in. Moving the window by the title bar, and the system menu, are
@@ -55,16 +54,12 @@ public:
     void setBootCovered(bool covered);
 
     QPushButton* keymapButton() const { return mKeymap; }
-    QPushButton* screenshotButton() const { return mScreenshot; }
     // Null without sound.
     QPushButton* volumeButton() const { return mVolume; }
     // Whether the volume button can be used: without adb it is disabled
     // and its tool tip says |reason| (the only title bar button with one).
     void setVolumeAvailable(bool available, const QString& reason);
     bool volumeAvailable() const { return mVolumeAvailable; }
-    // A short note under the screenshot button that goes away by itself, as
-    // when a screenshot was not saved; it does not stop anything.
-    void showScreenshotNotice(const QString& text);
     QPushButton* rotateButton() const { return mRotate; }
     // Whether the rotate button can be used, as setVolumeAvailable(): it
     // turns the guest's picture over adb.
@@ -105,7 +100,6 @@ private:
     QLabel* mIcon = nullptr;
     QLabel* mTitle = nullptr;
     QPushButton* mKeymap = nullptr;
-    QPushButton* mScreenshot = nullptr;
     QPushButton* mVolume = nullptr;
     bool mVolumeAvailable = true;
     QPushButton* mRotate = nullptr;

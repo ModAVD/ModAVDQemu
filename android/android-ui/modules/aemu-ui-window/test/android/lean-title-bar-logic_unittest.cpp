@@ -21,18 +21,18 @@ using tb::Item;
 
 TEST(LeanTitleBarLogic, ItemsWithVolume) {
     const std::vector<Item> expected = {
-            Item::Screenshot, Item::Volume,   Item::Rotate,
-            Item::Back,       Item::Home,     Item::Divider,
-            Item::Minimize,   Item::Maximize, Item::Close};
+            Item::Volume,   Item::Rotate,   Item::Back,
+            Item::Home,     Item::Divider,  Item::Minimize,
+            Item::Maximize, Item::Close};
     EXPECT_EQ(tb::items(true), expected);
 }
 
 TEST(LeanTitleBarLogic, ItemsWithoutVolume) {
     // Rotate stays right next to back.
-    const std::vector<Item> expected = {Item::Screenshot, Item::Rotate,
-                                        Item::Back,       Item::Home,
-                                        Item::Divider,    Item::Minimize,
-                                        Item::Maximize,   Item::Close};
+    const std::vector<Item> expected = {Item::Rotate,   Item::Back,
+                                        Item::Home,     Item::Divider,
+                                        Item::Minimize, Item::Maximize,
+                                        Item::Close};
     EXPECT_EQ(tb::items(false), expected);
 }
 

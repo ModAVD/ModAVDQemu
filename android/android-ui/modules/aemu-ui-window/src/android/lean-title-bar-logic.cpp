@@ -28,7 +28,7 @@ constexpr char kMusicStream[] = "3";
 }  // namespace
 
 std::vector<Item> items(bool volumeShown) {
-    std::vector<Item> result = {Item::Screenshot};
+    std::vector<Item> result;
     if (volumeShown) {
         result.push_back(Item::Volume);
     }

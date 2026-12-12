@@ -75,8 +75,8 @@ QString themeStyleSheet(const tb::Palette& p) {
 
 // An icon whose disabled look is its own picture at |opacity| over the title
 // bar, in either theme (ModAVD#386), instead of what the style makes of it
-// from the application's palette, which follows neither theme. The
-// screenshot, rotate, back and home buttons are disabled while the guest
+// from the application's palette, which follows neither theme. The rotate,
+// back and home buttons are disabled while the guest
 // boots (ModAVD#387) and must still be seen to be there.
 class DimmedWhenDisabled final : public QIconEngine {
 public:
@@ -193,10 +193,8 @@ LeanTitleBar::LeanTitleBar(QWidget* window, bool volumeShown, bool keymapShown)
         layout->addWidget(mKeymap);
     }
 
-    // The screenshot and volume icons are drawn at the window buttons' size,
-    // as on the side toolbar.
-    mScreenshot = addButton("screen_shot", QString::fromUtf8("截图"),
-                            kWindowIconSize);
+    // The volume icon is drawn at the window buttons' size, as on the side
+    // toolbar.
     if (volumeShown) {
         mVolume = addButton("volume_up", QString::fromUtf8("音量"),
                             kWindowIconSize);
@@ -218,9 +216,6 @@ LeanTitleBar::LeanTitleBar(QWidget* window, bool volumeShown, bool keymapShown)
     using android::lean_title_bar::Item;
     for (Item item : android::lean_title_bar::items(volumeShown)) {
         switch (item) {
-            case Item::Screenshot:
-                layout->addWidget(mScreenshot);
-                break;
             case Item::Volume:
                 layout->addWidget(mVolume);
                 break;
@@ -269,7 +264,7 @@ void LeanTitleBar::applyTheme() {
     }
     mDark = dark;
     setStyleSheet(themeStyleSheet(tb::palette(mDark)));
-    for (QPushButton* button : {mKeymap, mScreenshot, mVolume, mRotate, mBack, mHome,
+    for (QPushButton* button : {mKeymap, mVolume, mRotate, mBack, mHome,
                                 mMinimize, mMaximize, mClose}) {
         if (button) {
             updateButtonIcon(button);
@@ -310,7 +305,6 @@ QPushButton* LeanTitleBar::addButton(const char* icon,
 int LeanTitleBar::buttonsLeft() const {
     // The first button shown; back or home may be hidden for some AVDs.
     for (QWidget* widget : {static_cast<QWidget*>(mKeymap),
-                            static_cast<QWidget*>(mScreenshot),
                             static_cast<QWidget*>(mVolume),
                             static_cast<QWidget*>(mRotate),
                             static_cast<QWidget*>(mBack),
@@ -347,7 +341,7 @@ void LeanTitleBar::setBootCovered(bool covered) {
 void LeanTitleBar::updateGuestButtons() {
     const bool enabled = mButtonsEnabled && !mBootCovered;
     if (mKeymap) mKeymap->setEnabled(enabled);
-    for (QPushButton* button : {mScreenshot, mBack, mHome}) {
+    for (QPushButton* button : {mBack, mHome}) {
         button->setEnabled(enabled);
     }
     if (mVolume) {
@@ -374,13 +368,6 @@ void LeanTitleBar::setRotateAvailable(bool available, const QString& reason) {
     mRotate->setToolTip(available ? QString() : reason);
     mRotate->setAccessibleName(available ? QString::fromUtf8("旋转屏幕")
                                          : reason);
-}
-
-void LeanTitleBar::showScreenshotNotice(const QString& text) {
-    constexpr int kNoticeMs = 4000;
-    QToolTip::showText(
-            mScreenshot->mapToGlobal(QPoint(0, mScreenshot->height())), text,
-            mScreenshot, QRect(), kNoticeMs);
 }
 
 void LeanTitleBar::setMaximizedQuery(std::function<bool()> query) {
