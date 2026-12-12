@@ -15,7 +15,7 @@
 #include "android/emulation/control/adb/AdbInterface.h"
 
 #include <assert.h>    // for assert
-#include <algorithm>   // for all_of, sort
+#include <algorithm>   // for all_of, find, max_element
 #include <fcntl.h>     // for O_CREAT, O_EXCL, O_RDONLY
 #include <inttypes.h>  // for PRId64
 #include <stdint.h>    // for int64_t
@@ -382,7 +382,6 @@ static Optional<int> extractProtocolVersion(std::string_view adbPath) {
 // Returns nothing:
 // - if the path does not exist.
 // - if the path is not executable.
-// - if the executable does not produce a version string.
 static Optional<std::string> platformPath(std::string_view root) {
     if (root.empty()) {
         LOG(DEBUG) << " no root specified: ";
@@ -396,31 +395,22 @@ static Optional<std::string> platformPath(std::string_view root) {
 }
 
 std::vector<std::string> AdbLocatorImpl::availableAdb() {
-    std::vector<std::string> available = {};
-    // First try finding ADB by the environment variable.
-    auto adb = platformPath(android::ConfigDirs::getSdkRootDirectoryByEnv());
-    if (adb && extractProtocolVersion(*adb)) {
-        available.push_back(std::move(*adb));
-    }
-
-    // Try finding it based on the emulator executable
-    adb = platformPath(android::ConfigDirs::getSdkRootDirectoryByPath());
-    if (adb && extractProtocolVersion(*adb)) {
-        available.push_back(std::move(*adb));
-    }
-
-    // See if it is on the path.
-    adb = System::get()->which(PathUtils::toExecutableName("adb"));
-    if (adb && extractProtocolVersion(*adb)) {
-        available.push_back(std::move(*adb));
-    }
-
-    LOG(DEBUG) << "Found: " << available.size() << " adb executables";
-    for (const auto& install : available) {
-        LOG(DEBUG) << "Adb: " << install;
-    }
-
-    return available;
+    // The launcher and the environment often point to the same SDK. Keep
+    // search order and deduplicate before running any child processes.
+    std::vector<std::string> candidates;
+    auto add = [&candidates](Optional<std::string> path) {
+        if (!path) {
+            return;
+        }
+        if (std::find(candidates.begin(), candidates.end(), *path) ==
+            candidates.end()) {
+            candidates.push_back(std::move(*path));
+        }
+    };
+    add(platformPath(android::ConfigDirs::getSdkRootDirectoryByEnv()));
+    add(platformPath(android::ConfigDirs::getSdkRootDirectoryByPath()));
+    add(System::get()->which(PathUtils::toExecutableName("adb")));
+    return candidates;
 }
 
 // Gets the reported adb protocol version from the given executable
@@ -444,10 +434,12 @@ std::unique_ptr<AdbInterface> AdbInterface::Builder::build() {
 
 // Discovers which adb executables are available.
 void AdbInterfaceImpl::discoverAdbInstalls() {
-    auto adbs = mLocator->availableAdb();
-    for (const auto& install : adbs) {
-        mAvailableAdbInstalls.push_back(std::make_pair(
-                install, mLocator->getAdbProtocolVersion(install)));
+    // Use the same probe to validate the executable and remember its
+    // protocol. A failed or unparseable 'adb version' is not a usable adb.
+    for (auto& install : mLocator->availableAdb()) {
+        if (auto version = mLocator->getAdbProtocolVersion(install)) {
+            mAvailableAdbInstalls.emplace_back(std::move(install), version);
+        }
     }
 }
 
@@ -498,15 +490,14 @@ void AdbInterfaceImpl::selectAdbPath() {
         }
     }
 
-    // Sort available adb installations by protocol version. Unknown versions
-    // are least preferred. Note that we sort using >=, so biggest numbers
-    // first.
-    std::sort(mAvailableAdbInstalls.begin(), mAvailableAdbInstalls.end(),
-              [](const AdbEntry& fst, const AdbEntry& snd) {
-                  return fst.second &&
-                         (!snd.second || fst.second >= snd.second);
-              });
-    std::tie(mAutoAdbPath, adbVersion) = mAvailableAdbInstalls.front();
+    // Prefer the newest protocol without reordering equally good SDKs
+    // or changing search order for a subsequent daemon match.
+    const auto best = std::max_element(
+            mAvailableAdbInstalls.begin(), mAvailableAdbInstalls.end(),
+            [](const AdbEntry& a, const AdbEntry& b) {
+                return a.second < b.second;
+            });
+    std::tie(mAutoAdbPath, adbVersion) = *best;
     mAdbVersionCurrent = adbVersion ? *adbVersion >= kMinAdbProtocol : false;
 }
 
