@@ -29,7 +29,9 @@
 #include "android/utils/path.h"
 
 #include <d3d9.h>
+#include <dxgi.h>
 #include <windows.h>
+#include <wrl/client.h>
 
 #include <ctype.h>
 
@@ -271,52 +273,88 @@ void parse_gpu_info_list_windows(const std::string& contents,
     }
 }
 
-static bool queryGpuInfoD3D(GpuInfoList* gpus) {
-    LPDIRECT3D9 pD3D = Direct3DCreate9(D3D_SDK_VERSION);
-    UINT numAdapters = pD3D->GetAdapterCount();
+static void recordGpu(GpuInfoList* gpus, UINT vendorId, UINT deviceId,
+                      const std::string& model) {
+    char vendor[16], device[16];
+    snprintf(vendor, sizeof(vendor), "%04x", vendorId);
+    snprintf(device, sizeof(device), "%04x", deviceId);
+    gpus->addGpu();
+    GpuInfo& gpu = gpus->currGpu();
+    gpu.os = "W";
+    gpu.make = vendor;
+    gpu.device_id = device;
+    gpu.model = model;
+    crashhandler_append_message_format(
+            "gpu found. vendor id %04x device id 0x%04x\n", vendorId, deviceId);
+}
 
-    char vendoridBuf[16] = {};
-    char deviceidBuf[16] = {};
-
-    // MAX_DEVICE_IDENTIFIER_STRING can be pretty big,
-    // don't allocate on stack.
-    std::vector<char> descriptionBuf(MAX_DEVICE_IDENTIFIER_STRING + 1, '\0');
-
-    if (numAdapters == 0)
+// A hybrid system can select a different D3D9 adapter from the one driving
+// the desktop. Only use DXGI when all hardware adapters agree on the fields
+// used by the feature rules. Ignore WARP after a hardware adapter.
+static bool acceptDxgiAdapter(const DXGI_ADAPTER_DESC1& desc,
+                              DXGI_ADAPTER_DESC1* selected) {
+    if (desc.Flags & DXGI_ADAPTER_FLAG_REMOTE) {
         return false;
+    }
+    if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) {
+        return selected->VendorId != 0;
+    }
+    if (!desc.VendorId || !desc.DeviceId || !desc.Description[0]) {
+        return false;
+    }
+    if (!selected->VendorId) {
+        *selected = desc;
+        return true;
+    }
+    return desc.VendorId == selected->VendorId &&
+           desc.DeviceId == selected->DeviceId &&
+           !wcscmp(desc.Description, selected->Description);
+}
 
-    // The adapter that is equal to D3DADAPTER_DEFAULT is the primary display
-    // adapter. D3DADAPTER_DEFAULT is currently defined to be 0, btw---but this
-    // is more future proof
-    for (UINT i = 0; i < numAdapters; i++) {
-        if (i == D3DADAPTER_DEFAULT) {
-            gpus->addGpu();
-            GpuInfo& gpu = gpus->currGpu();
-            gpu.os = "W";
-
-            D3DADAPTER_IDENTIFIER9 id;
-            pD3D->GetAdapterIdentifier(0, 0, &id);
-            snprintf(vendoridBuf, sizeof(vendoridBuf), "%04x",
-                     (unsigned int)id.VendorId);
-            snprintf(deviceidBuf, sizeof(deviceidBuf), "%04x",
-                     (unsigned int)id.DeviceId);
-            snprintf(&descriptionBuf[0], MAX_DEVICE_IDENTIFIER_STRING, "%s",
-                     id.Description);
-            gpu.make = vendoridBuf;
-            gpu.device_id = deviceidBuf;
-            gpu.model = &descriptionBuf[0];
-            crashhandler_append_message_format(
-                    "gpu found. vendor id %04x device id 0x%04x\n",
-                    (unsigned int)(id.VendorId), (unsigned int)(id.DeviceId));
-            return true;
-        }
+static bool queryGpuInfoDxgi(GpuInfoList* gpus) {
+    if (GetSystemMetrics(SM_REMOTESESSION)) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+        return false;
     }
 
-    return false;
+    DXGI_ADAPTER_DESC1 selected = {};
+    for (UINT i = 0;; ++i) {
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+        HRESULT hr = factory->EnumAdapters1(i, &adapter);
+        if (hr == DXGI_ERROR_NOT_FOUND) {
+            break;
+        }
+        DXGI_ADAPTER_DESC1 desc = {};
+        if (FAILED(hr) || FAILED(adapter->GetDesc1(&desc)) ||
+            !acceptDxgiAdapter(desc, &selected)) {
+            return false;
+        }
+    }
+    if (!selected.VendorId || !factory->IsCurrent()) {
+        return false;
+    }
+    recordGpu(gpus, selected.VendorId, selected.DeviceId,
+              Win32UnicodeString::convertToUtf8(selected.Description));
+    return true;
+}
+
+static bool queryGpuInfoD3D(GpuInfoList* gpus) {
+    Microsoft::WRL::ComPtr<IDirect3D9> d3d;
+    d3d.Attach(Direct3DCreate9(D3D_SDK_VERSION));
+    D3DADAPTER_IDENTIFIER9 id = {};
+    if (!d3d || !d3d->GetAdapterCount() ||
+        FAILED(d3d->GetAdapterIdentifier(D3DADAPTER_DEFAULT, 0, &id))) {
+        return false;
+    }
+    recordGpu(gpus, id.VendorId, id.DeviceId, id.Description);
+    return true;
 }
 
 void getGpuInfoListNative(GpuInfoList* gpus) {
-    if (queryGpuInfoD3D(gpus))
+    if (queryGpuInfoDxgi(gpus) || queryGpuInfoD3D(gpus))
         return;
 
     crashhandler_append_message_format("d3d gpu query failed.\n");

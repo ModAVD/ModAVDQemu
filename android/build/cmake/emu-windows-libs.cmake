@@ -205,6 +205,7 @@ set(WINDOWS_LIBS
     diaguids
     dismapi
     dmoguids
+    dxgi
     dxguid
     gdi32
     imagehlp
