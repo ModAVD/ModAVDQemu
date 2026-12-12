@@ -24,6 +24,7 @@
 
 #ifdef _WIN32
 #include "aemu/base/sockets/Winsock.h"
+#include "android/utils/socket-win32.h"
 #else
 #  include <sys/socket.h>
 #  include <unistd.h>
@@ -444,7 +445,7 @@ int socketTcpBindAndListen(int socket, const SockAddressStorage* addr) {
 #ifdef _WIN32
 int socketAccept(int socket) {
     errno = 0;
-    int ret = ::accept(socket, NULL, NULL);
+    int ret = socket_win32_accept(socket, NULL, NULL);
     ON_SOCKET_ERROR_RETURN_M1(ret);
     return ret;
 }
@@ -558,7 +559,11 @@ static int socketCreateTcpFor(int domain) {
     socketInitWinsock();
 #endif
     errno = 0;
+#ifdef _WIN32
+    int s = socket_win32_create(domain, SOCK_STREAM, 0);
+#else
     int s = ::socket(domain, SOCK_STREAM | SOCK_CLOEXEC, 0);
+#endif
     ON_SOCKET_ERROR_RETURN_M1(s);
 #ifdef SO_NOSIGPIPE
     // Disable SIGPIPE generation on Darwin.
@@ -724,12 +729,14 @@ int socketTcp6LoopbackClient(int port) {
 
 int socketAcceptAny(int serverSocket) {
     errno = 0;
-#ifdef __linux__
+#if defined(_WIN32)
+    int s = socket_win32_accept(serverSocket, NULL, NULL);
+#elif defined(__linux__)
     int s = HANDLE_EINTR(::accept4(serverSocket, NULL, NULL, SOCK_CLOEXEC));
-#else  // !__linux__
+#else
     int s = HANDLE_EINTR(::accept(serverSocket, NULL, NULL));
     fdSetCloexec(s);
-#endif  // !__linux__
+#endif
     ON_SOCKET_ERROR_RETURN_M1(s);
     return s;
 }

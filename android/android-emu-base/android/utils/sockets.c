@@ -44,6 +44,7 @@
 #  include <winsock2.h>
 #  include <windows.h>
 #  include <ws2tcpip.h>
+#  include "android/utils/socket-win32.h"
 #else /* !_WIN32 */
 #  include <sys/ioctl.h>
 #  include <sys/socket.h>
@@ -956,7 +957,11 @@ socket_create( SocketFamily  family, SocketType  type )
         return set_errno(EINVAL);
     }
 
+#ifdef _WIN32
+    QSOCKET_CALL(ret, socket_win32_create(sfamily, stype, 0));
+#else
     QSOCKET_CALL(ret, socket(sfamily, stype | SOCK_CLOEXEC, 0));
+#endif
     if (ret < 0)
         return fix_errno();
 
@@ -1142,7 +1147,9 @@ socket_accept( int  fd, SockAddress*  address )
     socklen_t         addrlen = sizeof(addr);
     int               ret;
 
-#ifdef __linux__
+#if defined(_WIN32)
+    QSOCKET_CALL(ret, socket_win32_accept(fd, addr.sa, &addrlen));
+#elif defined(__linux__)
     QSOCKET_CALL(ret, accept4(fd, addr.sa, &addrlen, SOCK_CLOEXEC));
 #else
     QSOCKET_CALL(ret, accept(fd, addr.sa, &addrlen));
@@ -1453,7 +1460,9 @@ socket_accept_any( int  server_fd )
 {
     int  fd;
 
-#ifdef __linux__
+#if defined(_WIN32)
+    QSOCKET_CALL(fd, socket_win32_accept(server_fd, NULL, NULL));
+#elif defined(__linux__)
     QSOCKET_CALL(fd, accept4( server_fd, NULL, 0, SOCK_CLOEXEC ));
 #else
     QSOCKET_CALL(fd, accept( server_fd, NULL, 0 ));
@@ -1570,7 +1579,7 @@ socket_pair(int *fd1, int *fd2)
      * this will create the second socket for the pair
      */
     len = sizeof sockin;
-    s1  = accept(s0, (struct sockaddr*) &sockin, &len);
+    s1 = socket_win32_accept(s0, (struct sockaddr*) &sockin, &len);
     if (s1 == INVALID_SOCKET) {
         closesocket (s0);
         closesocket (s2);
