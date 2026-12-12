@@ -272,6 +272,7 @@ public:
         mLeanGuestUserRotation = userRotation;
     }
     QSize guestAreaSize() const;
+    bool hasPortraitBootFrame() const { return mPortraitBootArea.isValid(); }
     bool isInZoomMode() const;
     bool isWindowMinimized() const { return mWindowIsMinimized; }
     ToolWindow* toolWindow() const;
@@ -596,6 +597,9 @@ private:
     bool mKeymapGameOverride = false;
 
     void maskWindowFrame();
+    bool startsInPortrait() const;
+    void setPortraitBootFrame(const QSize& target, QPoint origin, QScreen* screen);
+    void scaleWindow(const QSize& target);
     // Sizes the window for a guest screen that went from |guestBefore| to
     // |guest|, or leaves the window as it is and has the guest screen fitted
     // into it.
@@ -836,6 +840,9 @@ private:
     unsigned int mHardRefreshCountDown = 0;
     void applySkinRotation(SkinRotation rot);
     bool mFollowGuestRotation = false;
+    // Space reserved for the first portrait surface (#421). Keep it
+    // through repeated scale callbacks until the frame changes or turns.
+    QSize mPortraitBootArea;
     SkinRotation mOrientation;  // Rotation of the main window
     // What mOrientation started at, from hw.initialOrientation (ModAVD#225).
     SkinRotation mInitialOrientation = SKIN_ROTATION_0;

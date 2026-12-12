@@ -759,8 +759,8 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
     // The rotate button turns between this and the other orientation
     // (ModAVD#225). The AVD's own magic skin boots in the screen's shape,
     // upright for the boot animation, and keeps the orientation config.ini
-    // asked for aside: that one is the start, which the lean window turns to
-    // once the boot animation is over.
+    // asked for aside. The Windows frame can already be portrait while
+    // the skin waits for Android to finish the boot animation (#421).
     mInitialOrientation = mOrientation;
     if (const char* configured = skin_configured_initial_orientation()) {
         const bool landscape = !strcasecmp(configured, "landscape");
@@ -2549,6 +2549,20 @@ void EmulatorQtWindow::slot_fill(SkinSurface* s,
     s->bitmap->fill(rect, color);
 }
 
+static QPoint savedWindowPosition() {
+    QPoint pos;
+    user_config_get_window_pos(&pos.rx(), &pos.ry());
+    return pos;
+}
+
+bool EmulatorQtWindow::startsInPortrait() const {
+    return mFirstShowWindowCall && mContainer.letterboxes() &&
+           !getConsoleAgents()->settings->android_cmdLineOptions()->grpc_ui &&
+           skin_configured_initial_orientation() &&
+           mInitialOrientation == SKIN_ROTATION_90 &&
+           mOrientation == SKIN_ROTATION_0;
+}
+
 void EmulatorQtWindow::slot_getDevicePixelRatio(double* out_dpr,
                                                 QSemaphore* semaphore) {
     QSemaphoreReleaser semReleaser(semaphore);
@@ -2561,6 +2575,13 @@ void EmulatorQtWindow::slot_getDevicePixelRatio(double* out_dpr,
     // primary screen.
     QWindow* handle = window()->windowHandle();
     QScreen* screen = handle ? handle->screen() : window()->screen();
+    // The skin asks before showing the window. Use the same display for
+    // its first pixel conversion as for the saved portrait frame.
+    if (startsInPortrait()) {
+        if (auto* saved = QGuiApplication::screenAt(savedWindowPosition())) {
+            screen = saved;
+        }
+    }
     *out_dpr = screen ? screen->devicePixelRatio() : 1.0;
 }
 
@@ -2826,7 +2847,39 @@ void EmulatorQtWindow::slot_setDeviceGeometry(QRect rect,
 
 void EmulatorQtWindow::slot_setWindowPos(int x, int y, QSemaphore* semaphore) {
     QSemaphoreReleaser semReleaser(semaphore);
+    if (hasPortraitBootFrame()) {
+        const QPoint origin(x, y);
+        setPortraitBootFrame(mPortraitBootArea, origin,
+                             QGuiApplication::screenAt(origin));
+        return;
+    }
     mContainer.move(x, y);
+}
+
+void EmulatorQtWindow::setPortraitBootFrame(const QSize& target,
+                                            QPoint origin,
+                                            QScreen* screen) {
+    const QSize chrome = ToolWindow::windowChrome();
+    QSize frame = target + chrome;
+    if (!screen) {
+        screen = mContainer.screen();
+    }
+    if (screen) {
+        // Work area, title bar and frame are all in Qt logical pixels.
+        const QRect work = screen->availableGeometry();
+        const auto fit = android::lean_window::fitInto(
+                {target.width(), target.height()},
+                {chrome.width(), chrome.height()},
+                {0, 0, work.width(), work.height()});
+        frame = (QSize(fit.width, fit.height) + chrome)
+                        .expandedTo(mContainer.minimumSize());
+        origin.setX(qBound(work.x(), origin.x(),
+                           qMax(work.x(), work.right() + 1 - frame.width())));
+        origin.setY(qBound(work.y(), origin.y(),
+                           qMax(work.y(), work.bottom() + 1 - frame.height())));
+    }
+    mContainer.setGeometry(QRect(origin, frame));
+    mPortraitBootArea = mContainer.guestAreaSize();
 }
 
 void EmulatorQtWindow::slot_setWindowSize(int w, int h, QSemaphore* semaphore) {
@@ -2980,7 +3033,22 @@ void EmulatorQtWindow::slot_showWindow(SkinSurface* surface,
 void EmulatorQtWindow::resizeContainerForGuest(const QSize& guest,
                                                const QSize& guestBefore) {
     const QSize chrome = ToolWindow::windowChrome();
+    // The AVD's own magic skin keeps the wide boot animation upright
+    // (#225). Give it the same letterboxing as a snapped window, inside
+    // the final portrait frame from the very first show (#421).
+    if (startsInPortrait() && guest.width() > guest.height()) {
+        // The skin restores x/y after showing the window. Fit to that
+        // screen before the first show too, so the frame need not jump.
+        const QPoint origin = savedWindowPosition();
+        setPortraitBootFrame(guest.transposed(), origin,
+                             QGuiApplication::screenAt(origin));
+    }
     const QSize area = mContainer.guestAreaSize();
+    if (hasPortraitBootFrame() && area != mPortraitBootArea) {
+        // A resize while the animation is still wide sets the new
+        // portrait target. Once upright, resume normal edge fitting.
+        mPortraitBootArea = (mOrientation & 1) ? QSize() : area;
+    }
     const auto within = [](const QSize& a, const QSize& b, int pixels) {
         return std::abs(a.width() - b.width()) <= pixels &&
                std::abs(a.height() - b.height()) <= pixels;
@@ -2997,8 +3065,9 @@ void EmulatorQtWindow::resizeContainerForGuest(const QSize& guest,
                                 mLeanRotation.wideBefore &&
                         !mContainer.heldBySystem();
     const bool windowLeads =
-            !turned && mContainer.letterboxes() && !mFirstShowWindowCall &&
-            (mContainer.heldBySystem() || !within(area, guestBefore, 1));
+            hasPortraitBootFrame() ||
+            (!turned && mContainer.letterboxes() && !mFirstShowWindowCall &&
+             (mContainer.heldBySystem() || !within(area, guestBefore, 1)));
     if (!windowLeads) {
         mContainer.resize(guest + chrome);
         placeAfterLeanRotation(guest);
@@ -3030,7 +3099,10 @@ void EmulatorQtWindow::resizeContainerForGuest(const QSize& guest,
         return;
     }
     mRefitGuestArea = QSize();
-    if (!mContainer.heldBySystem() && within(area, guest, 4)) {
+    // The skin rounds up, fitInto rounds down. A repeated refit must
+    // not trim a pixel from the already visible boot frame.
+    if (!hasPortraitBootFrame() && !mContainer.heldBySystem() &&
+        within(area, guest, 4)) {
         // All but the guest screen's shape, after an edge was dragged: the
         // window closes around it.
         mContainer.resize(guest + chrome);
@@ -3391,9 +3463,11 @@ void EmulatorQtWindow::doResize(const QSize& size, bool isKbdShortcut) {
         slot_getDevicePixelRatio(&dpr);
     }
 
+    // The wide animation may need less than the normal 20% minimum
+    // to fit a short screen's portrait frame.
     simulateSetScale(android::lean_window::scaleToFit(
             {originalWidth, originalHeight}, {target.width(), target.height()},
-            dpr));
+            dpr, hasPortraitBootFrame()));
 
     maskWindowFrame();
 #ifdef __APPLE__
@@ -4637,12 +4711,49 @@ void EmulatorQtWindow::saveZoomPoints(const QPoint& focus,
     mViewportFocus = viewportFocus;
 }
 
+void EmulatorQtWindow::scaleWindow(const QSize& target) {
+    if (!hasPortraitBootFrame() || !mBackingSurface) {
+        doResize(target, true);
+        return;
+    }
+    if (mContainer.heldBySystem()) {
+        return;
+    }
+
+    // Until a drag or a turn releases the portrait frame, size it directly.
+    // After the first turn the rounded guest may still be a couple of pixels
+    // smaller, which would otherwise undo the shortcut on the next refit.
+    QSize portrait = mBackingSurface->bitmap->size();
+    if (portrait.width() > portrait.height()) {
+        portrait.transpose();
+    }
+    double dpr = 1.0;
+    if (getConsoleAgents()->settings->android_cmdLineOptions()->no_hidpi_scaling) {
+        slot_getDevicePixelRatio(&dpr);
+    }
+    // Apply the normal minimum to the portrait canvas. Only the animation
+    // inside it needs to shrink further.
+    const double scale = android::lean_window::scaleToFit(
+            {portrait.width(), portrait.height()},
+            {target.width(), target.height()}, dpr);
+    const auto logical = [scale, dpr](int side) {
+        return int(std::ceil(std::ceil(side * scale) / dpr));
+    };
+    QSize wanted(logical(portrait.width()), logical(portrait.height()));
+    const QSize minimum = mContainer.minimumSize() - ToolWindow::windowChrome();
+    if (wanted.width() < minimum.width() || wanted.height() < minimum.height()) {
+        wanted = portrait.scaled(minimum, Qt::KeepAspectRatioByExpanding);
+    }
+    setPortraitBootFrame(wanted, mContainer.pos(), mContainer.screen());
+    doResize(guestAreaSize());
+}
+
 void EmulatorQtWindow::scaleDown() {
-    doResize(guestAreaSize() / 1.1, true);
+    scaleWindow(guestAreaSize() / 1.1);
 }
 
 void EmulatorQtWindow::scaleUp() {
-    doResize(guestAreaSize() * 1.1, true);
+    scaleWindow(guestAreaSize() * 1.1);
 }
 
 void EmulatorQtWindow::fixScale() {
@@ -5256,10 +5367,18 @@ void EmulatorQtWindow::slot_nestedWarningMessageAccepted() {
 }
 
 void EmulatorQtWindow::followGuestRotation(SkinRotation rot) {
+    const bool firstDisplay = !mFollowGuestRotation;
     mFollowGuestRotation = true;
     if (rot != mOrientation) {
         if ((rot & 1) != (mOrientation & 1)) {
-            prepareLeanRotation();
+            // Android can report the wide layout before taking the saved
+            // rotation. Only the skin turns inside the first portrait frame.
+            if (hasPortraitBootFrame() && (firstDisplay || (rot & 1))) {
+                mRefitGuestArea = QSize();
+            } else {
+                mPortraitBootArea = QSize();
+                prepareLeanRotation();
+            }
         }
         applySkinRotation(rot);
     }
@@ -5279,7 +5398,9 @@ void EmulatorQtWindow::applySkinRotation(SkinRotation rot) {
     // it was correct before the rotation.
     mOrientation = rot;
     mScreenMaskChanged = true;
-    mContainer.prepareForRotation();
+    if (!hasPortraitBootFrame()) {
+        mContainer.prepareForRotation();
+    }
 
     {
         SkinEvent event = createSkinEvent(kEventLayoutRotate);

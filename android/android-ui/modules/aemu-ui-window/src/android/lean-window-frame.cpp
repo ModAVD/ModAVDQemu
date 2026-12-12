@@ -214,19 +214,20 @@ Rect placeKeepingCenter(const Rect& before, int width, int height,
     return {left, top, left + width, top + height};
 }
 
-double scaleToFit(const Size& original, const Size& target, double dpr) {
-    constexpr double kMinScale = 0.2;
+double scaleToFit(const Size& original, const Size& target, double dpr,
+                  bool allowBelowMinimum) {
     if (original.width <= 0 || original.height <= 0 || target.width <= 0 ||
         target.height <= 0 || dpr <= 0.0) {
-        return kMinScale;
+        return 0.2;
     }
+    const double minScale = allowBelowMinimum ? 0.0 : 0.2;
     const double maxW = dpr > 1.0 ? std::floor(target.width * dpr)
                                   : static_cast<double>(target.width);
     const double maxH = dpr > 1.0 ? std::floor(target.height * dpr)
                                   : static_cast<double>(target.height);
     double scale = std::min(maxW / original.width, maxH / original.height);
-    if (scale <= kMinScale) {
-        return kMinScale;
+    if (scale <= minScale) {
+        return minScale;
     }
     const auto fits = [&](double s) {
         double w = std::ceil(original.width * s);
@@ -238,10 +239,10 @@ double scaleToFit(const Size& original, const Size& target, double dpr) {
         return static_cast<int>(w) <= target.width &&
                static_cast<int>(h) <= target.height;
     };
-    for (int i = 0; i < 4 && scale > kMinScale && !fits(scale); ++i) {
+    for (int i = 0; i < 4 && scale > minScale && !fits(scale); ++i) {
         scale = std::nextafter(scale, 0.0);
     }
-    return std::max(kMinScale, scale);
+    return std::max(minScale, scale);
 }
 
 void RotationMemory::beginTurn(const Rect& currentFrame,
