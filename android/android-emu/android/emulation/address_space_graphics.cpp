@@ -22,6 +22,7 @@
 #include "aemu/base/memory/LazyInstance.h"
 #include "aemu/base/synchronization/Lock.h"
 #include "android/console.h"
+#include "android/cmdline-option.h"
 #include "android/snapshot/GfxstreamStreamAdapter.h"
 #include "host-common/address_space_device.h"
 #include "host-common/address_space_device.hpp"
@@ -381,7 +382,9 @@ private:
             stream->putBe32(1);
         }
 
-        stream->putBe64(block.bufferSize);
+        // Non-virtio snapshots have a fixed-size payload. Older readers ignore
+        // this field and always restore a full mapping at offsetIntoPhys.
+        stream->putBe64(block.external ? block.bufferSize : kAsgBlockSize);
         stream->putBe64(block.offsetIntoPhys);
         if (block.dedicatedContextHandle) {
             stream->putBe32(1);
@@ -397,6 +400,15 @@ private:
             // responsible for saving the external memory contents.
         } else {
             stream->write(block.buffer, block.bufferSize);
+            // Preserve the legacy wire layout even for manual saves after a
+            // cold boot. The suballocator saves its own usable extent.
+            static const char zeros[64 * 1024] = {};
+            for (size_t offset = block.bufferSize; offset < kAsgBlockSize; ) {
+                const size_t remaining = kAsgBlockSize - offset;
+                const size_t length = remaining < sizeof(zeros) ? remaining : sizeof(zeros);
+                stream->write(zeros, length);
+                offset += length;
+            }
         }
     }
 
@@ -469,6 +481,25 @@ private:
         alloc.hostmemId = block.hostmemId;
     }
 
+    // Ring storage uses a few pages per context. Keep the 16 MiB guest
+    // reservation and snapshot layout but map a smaller host prefix.
+    size_t backingSize(const AllocationCreateInfo& create) const {
+#ifdef _WIN32
+        if (!create.fromLoad && create.size == kAsgConsumerRingStorageSize &&
+            mPerContextBufferSize == (1u << 20) && agentsAvailable()) {
+            const auto* hw = get_address_space_device_hw_funcs();
+            const auto* settings = getConsoleAgents()->settings;
+            const auto* opts = settings && settings->android_cmdLineOptions ?
+                    settings->android_cmdLineOptions() : nullptr;
+            if (opts && opts->no_snapshot && hw->getGuestPageSize &&
+                hw->getGuestPageSize() == kAsgPageSize) {
+                return 1u << 20;
+            }
+        }
+#endif
+        return kAsgBlockSize;
+    }
+
     void fillBlockLocked(Block& block, struct AllocationCreateInfo& create) {
         if (create.dedicatedContextHandle) {
             if (!create.virtioGpu) {
@@ -516,15 +547,16 @@ private:
                     }
                 }
 
-                void* buf = aligned_buf_alloc(kAsgPageSize, kAsgBlockSize);
+                const size_t size = backingSize(create);
+                void* buf = aligned_buf_alloc(kAsgPageSize, size);
 
                 mControlOps->add_memory_mapping(
                     get_address_space_device_hw_funcs()->getPhysAddrStartLocked() +
-                        offsetIntoPhys, buf, kAsgBlockSize);
+                        offsetIntoPhys, buf, size);
 
                 block.buffer = (char*)buf;
-                block.bufferSize = kAsgBlockSize;
-                block.subAlloc = new SubAllocator(buf, kAsgBlockSize, kAsgPageSize);
+                block.bufferSize = size;
+                block.subAlloc = new SubAllocator(buf, size, kAsgPageSize);
                 block.offsetIntoPhys = offsetIntoPhys;
                 block.isEmpty = false;
             }
@@ -540,7 +572,7 @@ private:
                 get_address_space_device_hw_funcs()->getPhysAddrStartLocked() +
                     block.offsetIntoPhys,
                 block.buffer,
-                kAsgBlockSize);
+                block.bufferSize);
 
             get_address_space_device_hw_funcs()->freeSharedHostRegionLocked(
                 block.offsetIntoPhys);
