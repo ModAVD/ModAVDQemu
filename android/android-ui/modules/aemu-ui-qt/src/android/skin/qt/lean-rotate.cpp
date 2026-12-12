@@ -30,6 +30,7 @@
 #include "android/emulation/control/adb/AdbInterface.h"
 #include "android/lean-title-bar-logic.h"
 #include "android/skin/EmulatorSkin.h"
+#include "android/skin/qt/lean-display-rotation.h"
 #include "android/skin/qt/lean-title-bar.h"
 #include "android/utils/debug.h"
 
@@ -76,6 +77,7 @@ LeanRotateControl::LeanRotateControl(LeanTitleBar* titleBar,
     connect(mTitleBar->rotateButton(), &QPushButton::clicked, this,
             &LeanRotateControl::rotate);
 
+    limitToStandardHandles(&mSave);
     connect(&mSave, &QProcess::errorOccurred, this,
             [this](QProcess::ProcessError error) {
                 if (error == QProcess::FailedToStart) {
