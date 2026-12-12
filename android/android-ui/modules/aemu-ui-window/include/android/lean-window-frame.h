@@ -162,11 +162,13 @@ Size fitInto(const Size& guest, const Size& chrome, const Rect& work);
 Rect placeKeepingCenter(const Rect& before, int width, int height,
                         const Rect& work);
 
-// The scale (>= 0.2) that makes skin_window_resize's ceil(original * scale)
+// The scale that makes skin_window_resize's ceil(original * scale)
 // fit inside |target| without intermediate integer truncation (ModAVD#249).
 // With |dpr| > 1.0 (when -no-hidpi-scaling divides ceil(original * scale) by
 // |dpr| and ceils again), returns the un-divided scale.
-double scaleToFit(const Size& original, const Size& target, double dpr = 1.0);
+// Keep the normal 0.2 minimum unless fitting a letterboxed boot surface.
+double scaleToFit(const Size& original, const Size& target, double dpr = 1.0,
+                  bool allowBelowMinimum = false);
 
 // The frame and guest size remembered across turns of the lean window's
 // rotate button (ModAVD#249): turning back restores what was there before

@@ -140,6 +140,16 @@ constexpr int kButtonWidth = 40;
 constexpr int kNavIconSize = 20;
 constexpr int kWindowIconSize = 16;
 
+// Prefer the usual 40 pixels, but let the layout share the available
+// width on narrow portrait windows instead of overlapping the buttons.
+class TitleButton final : public QPushButton {
+public:
+    using QPushButton::QPushButton;
+    QSize sizeHint() const override {
+        return QSize(kButtonWidth, LeanTitleBar::kHeight);
+    }
+};
+
 }  // namespace
 
 // static
@@ -281,10 +291,12 @@ void LeanTitleBar::updateButtonIcon(QPushButton* button) {
 QPushButton* LeanTitleBar::addButton(const char* icon,
                                      const QString& tip,
                                      int iconSize) {
-    auto* button = new QPushButton(this);
+    auto* button = new TitleButton(this);
     button->setFocusPolicy(Qt::NoFocus);
     button->setFlat(true);
-    button->setFixedSize(kButtonWidth, kHeight);
+    button->setFixedHeight(kHeight);
+    button->setMinimumWidth(iconSize);
+    button->setMaximumWidth(kButtonWidth);
     // The light theme's icons are drawn dark, the dark theme's light.
     button->setProperty(kIconProperty, QString::fromLatin1(icon));
     updateButtonIcon(button);

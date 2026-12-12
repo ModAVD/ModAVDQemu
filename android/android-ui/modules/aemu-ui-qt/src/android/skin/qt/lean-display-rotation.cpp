@@ -141,7 +141,20 @@ void watchLeanDisplayRotation(QObject* owner, const QString& adb,
     stream->setProgram(adb);
     stream->setArguments({"-P", port, "-s", serial, "shell",
             "since=$(date +%s.%N) || exit 1; "
+#ifdef _WIN32
+            // InputManager can still have the old viewport after the last
+            // WindowManager notification. Snapshot the same source we watch.
+            // Keep the viewport fallback for other dumpsys formats.
+            "snapshot=$(dumpsys window displays | sed -n -E '"
+            "/^[[:space:]]*Display: mDisplayId=0([[:space:]]|$)/,"
+            "/^[[:space:]]*Display: /{ "
+            "/^[[:space:]]*mRotation=[0-3]([[:space:]]|$)/p; }'); "
+            "if [ -n \"$snapshot\" ]; then echo \"$snapshot\"; else "
+#endif
             "dumpsys input | sed -n '/^[[:space:]]*Viewport INTERNAL: displayId=0,/p'; "
+#ifdef _WIN32
+            "fi; "
+#endif
             "exec logcat -b system --uid=1000 -v raw -T \"$since\" "
             "-e '^Override config changes=.* for displayId=0$' "
             "WindowManager:I '*:S'"});
@@ -149,7 +162,7 @@ void watchLeanDisplayRotation(QObject* owner, const QString& adb,
     QObject::connect(stream, &QProcess::readyReadStandardOutput, stream,
                      [stream, onRotation = std::move(onRotation)] {
         static const QRegularExpression snapshot(
-                R"(^Viewport INTERNAL: displayId=0, .* orientation=([0-3]),)");
+                R"(^(?:mRotation=|Viewport INTERNAL: displayId=0, .* orientation=)([0-3])(?:[, ]|$))");
         static const QRegularExpression notification(
                 R"(^Override config changes=.* mDisplayRotation=ROTATION_(0|90|180|270) .* for displayId=0$)");
         int rotation = -1;

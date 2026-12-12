@@ -117,6 +117,11 @@ static WindowsLeanFrame::Geometry leanFrameGeometry(
     // The guest screen widget has the guest's shape, scaled.
     if (window->width() > 0 && window->height() > 0) {
         g.guestAspect = static_cast<double>(window->width()) / window->height();
+        // A drag during boot sizes the portrait frame, not the wide
+        // animation temporarily letterboxed inside it.
+        if (window->hasPortraitBootFrame() && g.guestAspect > 1.0) {
+            g.guestAspect = 1.0 / g.guestAspect;
+        }
     }
     const QSize minGuest =
             container->minimumSize() - ToolWindow::windowChrome();
