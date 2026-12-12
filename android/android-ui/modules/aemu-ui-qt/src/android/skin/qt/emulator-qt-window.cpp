@@ -3251,16 +3251,12 @@ void EmulatorQtWindow::screenshotFailed(const QString& dialogText) {
         showErrorDialog(dialogText, tr("Screenshot"));
         return;
     }
-    // The lean window says it in a short note that goes away by itself
-    // (ModAVD#231): no dialog to dismiss.
-    const QString text = QString::fromUtf8("截图没存上");
-    if (LeanTitleBar* titleBar = mToolWindow->leanTitleBar()) {
-        titleBar->showScreenshotNotice(text);
-    } else {
-        constexpr int kNoticeMs = 4000;
-        mContainer.messageCenter().addMessage(
-                text, Ui::OverlayMessageType::Error, kNoticeMs);
-    }
+    // The lean window says it in a short note in the message overlay that goes
+    // away by itself (ModAVD#231): no dialog to dismiss.
+    constexpr int kNoticeMs = 4000;
+    mContainer.messageCenter().addMessage(QString::fromUtf8("截图没存上"),
+                                          Ui::OverlayMessageType::Error,
+                                          kNoticeMs);
 }
 
 void EmulatorQtWindow::screenshot() {

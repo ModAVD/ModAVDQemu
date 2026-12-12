@@ -679,12 +679,12 @@ ToolWindow::ToolWindow(EmulatorQtWindow* window,
 
     if (leanToolbar()) {
         // Hide everything else; all_apps_button remains the home button for
-        // AVDs that use AllAppsForHomeTray. The screenshot button stays
-        // (ModAVD#231); on Windows the title bar has its own.
+        // AVDs that use AllAppsForHomeTray. No screenshot button: Ctrl+S
+        // still takes a screenshot.
         const QPushButton* keep[] = {
                 mToolsUi->close_button,    mToolsUi->minimize_button,
                 mToolsUi->back_button,     mToolsUi->home_button,
-                mToolsUi->all_apps_button, mToolsUi->scrShot_button,
+                mToolsUi->all_apps_button,
         };
         for (QPushButton* button : findChildren<QPushButton*>()) {
             if (std::find(std::begin(keep), std::end(keep), button) ==
@@ -994,12 +994,6 @@ void ToolWindow::createLeanTitleBar() {
     mEmulatorWindow->containerWindow()->setLeanTitleBarHeight(
             LeanTitleBar::kHeight);
 
-    // The screenshot goes where -save-path says, as the side toolbar's
-    // (ModAVD#231).
-    QObject::connect(mLeanTitleBar->screenshotButton(), &QPushButton::clicked,
-                     this, [this] {
-                         handleUICommand(QtUICommand::TAKE_SCREENSHOT, true);
-                     });
     if (volumeShown) {
         EmulatorQtWindow* window = mEmulatorWindow;
         auto* volume = new LeanVolumeControl(

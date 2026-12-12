@@ -17,15 +17,13 @@
 #include <vector>
 
 // What the lean window's title bar shows and what its volume and rotate
-// buttons ask of the guest (ModAVD#231 screenshot, ModAVD#226 volume,
-// ModAVD#225 rotate), without any windowing system, so that it can be tested
+// buttons ask of the guest (ModAVD#226 volume, ModAVD#225 rotate), without any windowing system, so that it can be tested
 // on its own.
 namespace android {
 namespace lean_title_bar {
 
 // The title bar's buttons, left to right, after the icon and the title.
 enum class Item {
-    Screenshot,
     Volume,
     Rotate,
     Back,
@@ -36,8 +34,9 @@ enum class Item {
     Close,
 };
 
-// The title bar's items in order: screenshot, volume when it is shown, rotate
-// right next to back, then home, a divider and the window buttons.
+// The title bar's items in order: volume when it is shown, rotate right next
+// to back, then home, a divider and the window buttons. There is no screenshot
+// button (ModAVD#231 had one); Ctrl+S still takes a screenshot.
 std::vector<Item> items(bool volumeShown);
 
 // Whether the title bar has the volume button: only while the emulator plays
