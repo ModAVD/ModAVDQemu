@@ -39,6 +39,8 @@ public:
     StdHandlesOnly& operator=(const StdHandlesOnly&) = delete;
     ~StdHandlesOnly() { reset(); }
 
+    int consecutiveFailures() const { return mFailures; }
+
     // Called by QProcess right before CreateProcess. Everything handed to
     // CreateProcess lives in this object until the next start or until the
     // QProcess (which owns the modifier, and so this object) goes away.
@@ -47,6 +49,7 @@ public:
         args->inheritHandles = false;
         const STARTUPINFOW* qtInfo = args->startupInfo;
         if (!qtInfo || !(qtInfo->dwFlags & STARTF_USESTDHANDLES)) {
+            mFailures = 0;
             return;
         }
         for (HANDLE h : {qtInfo->hStdInput, qtInfo->hStdOutput,
@@ -59,6 +62,7 @@ public:
             }
         }
         if (mHandles.empty()) {
+            mFailures = 0;
             return;
         }
         SIZE_T size = 0;
@@ -90,10 +94,12 @@ public:
         args->inheritHandles = true;
         args->startupInfo = &mInfo.StartupInfo;
         args->flags |= EXTENDED_STARTUPINFO_PRESENT;
+        mFailures = 0;
     }
 
 private:
     void fail(QProcess::CreateProcessArguments* args, const char* step) {
+        ++mFailures;
         args->inheritHandles = false;
         args->applicationName = L"?";  // Report FailedToStart, never inherit all.
         qWarning("Cannot restrict child handles (%s, error %lu)",
@@ -114,18 +120,24 @@ private:
     std::unique_ptr<char[]> mStorage;
     LPPROC_THREAD_ATTRIBUTE_LIST mList = nullptr;
     STARTUPINFOEXW mInfo = {};
+    int mFailures = 0;
 };
+
+std::shared_ptr<StdHandlesOnly> installHandleFilter(QProcess* process) {
+    auto handles = std::make_shared<StdHandlesOnly>();
+    process->setCreateProcessArgumentsModifier(
+            [handles](QProcess::CreateProcessArguments* args) {
+                handles->apply(args);
+            });
+    return handles;
+}
 
 }  // namespace
 #endif  // _WIN32
 
 void limitToStandardHandles(QProcess* process) {
 #ifdef _WIN32
-    process->setCreateProcessArgumentsModifier(
-            [handles = std::make_shared<StdHandlesOnly>()](
-                    QProcess::CreateProcessArguments* args) {
-                handles->apply(args);
-            });
+    installHandleFilter(process);
 #else
     (void)process;
 #endif
@@ -137,7 +149,9 @@ void watchLeanDisplayRotation(QObject* owner, const QString& adb,
     // Subscribe from just before the snapshot so an app switch during the
     // query is included. A reconnect takes a new snapshot.
     auto* stream = new QProcess(owner);
-    limitToStandardHandles(stream);
+#ifdef _WIN32
+    const auto handles = installHandleFilter(stream);
+#endif
     stream->setProgram(adb);
     stream->setArguments({"-P", port, "-s", serial, "shell",
             "since=$(date +%s.%N) || exit 1; "
@@ -186,8 +200,17 @@ void watchLeanDisplayRotation(QObject* owner, const QString& adb,
     QObject::connect(stream, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
                      stream, reconnect);
     QObject::connect(stream, &QProcess::errorOccurred, stream,
-                     [reconnect](QProcess::ProcessError error) {
+                     [=](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
+#ifdef _WIN32
+            // A persistent local setup error cannot be fixed by restarting
+            // adbd. Allow two retries without ever inheriting all handles.
+            if (handles->consecutiveFailures() >= 3) {
+                qWarning("Stopping display rotation watcher after three "
+                         "consecutive handle list failures");
+                return;
+            }
+#endif
             reconnect();
         }
     });
