@@ -18,6 +18,10 @@
 #include "aemu/base/AlignedBuf.h"
 #include "aemu/base/synchronization/Lock.h"
 #include "android/utils/misc.h"
+#ifdef _WIN32
+#include "android/cmdline-option.h"
+#include "android/console.h"
+#endif
 #include "host-common/crash-handler.h"
 #include <map>
 #include <unordered_set>
@@ -347,7 +351,34 @@ AddressSpaceSharedSlotsHostMemoryAllocatorContext::allocate(
         }
     }
 
-    const uint32_t defaultSize = 64u << 20;
+    uint32_t defaultSize = 64u << 20;
+#ifdef _WIN32
+    // Presentation and capture can keep five frames live at once. Leave
+    // room for one more and keep a 16 MiB target for small requests.
+    // Grow to the old budget if the first mapping fills up.
+    if (g_blocks.size() <= 1 && agentsAvailable() &&
+        m_hw->getGuestPageSize() == GetPageSize()) {
+        const auto* settings = getConsoleAgents()->settings;
+        const auto* opts = settings && settings->android_cmdLineOptions ?
+                settings->android_cmdLineOptions() : nullptr;
+        if (opts && opts->no_snapshot) {
+            if (g_blocks.empty() && alignedSize && alignedSize <= (8u << 20)) {
+                const uint32_t count = std::max(6u, (16u << 20) / alignedSize);
+                defaultSize = count * alignedSize;
+            } else if (!g_blocks.empty() && g_blocks.begin()->second.bitsSize < defaultSize) {
+                // Empty-block cleanup may retain either half.
+                const uint32_t first = g_blocks.begin()->second.bitsSize;
+                defaultSize -= first;
+                // A change in frame size can strand space in the first block.
+                // Fit a whole last frame instead of adding another 64 MiB.
+                if (alignedSize && alignedSize <= (16u << 20) &&
+                    !g_blocks.begin()->second.freeSubblocks.empty()) {
+                    defaultSize = ((defaultSize + alignedSize - 1) / alignedSize) * alignedSize;
+                }
+            }
+        }
+    }
+#endif
     MemBlock newBlock(m_ops, m_hw, std::max(alignedSize, defaultSize));
     const uint64_t physAddr = newBlock.allocate(alignedSize);
     if (!physAddr) {
@@ -385,6 +416,20 @@ AddressSpaceSharedSlotsHostMemoryAllocatorContext::unallocate(
 }
 
 void AddressSpaceSharedSlotsHostMemoryAllocatorContext::gcEmptyBlocks(int allowedEmpty) {
+#ifdef _WIN32
+    // Releasing all frames must not leave only the small overflow mapping:
+    // a subsequent presentation cycle would have to rebuild the larger one.
+    if (allowedEmpty == 1 && g_blocks.size() == 2) {
+        auto first = g_blocks.begin();
+        auto last = g_blocks.rbegin();
+        if (first->second.bitsSize < last->second.bitsSize &&
+            last->second.bitsSize < (64u << 20) &&
+            first->second.isAllFree() && last->second.isAllFree()) {
+            g_blocks.erase(first);
+            return;
+        }
+    }
+#endif
     auto i = g_blocks.begin();
     while (i != g_blocks.end()) {
         if (i->second.isAllFree()) {
