@@ -584,6 +584,26 @@ TEST(LeanWindowFrame, ScaleToFitDoesNotShrinkAcrossRoundTrips) {
     EXPECT_EQ(h, 618);
 }
 
+TEST(LeanWindowFrame, ScaleToFitAllowsSmallPortraitWindow) {
+    const lw::Size original{1080, 1920};
+    const lw::Size target{200, 240};
+    EXPECT_DOUBLE_EQ(0.2, lw::scaleToFit(original, target));
+    EXPECT_DOUBLE_EQ(0.125, lw::scaleToFit(original, target, 1.0, true));
+}
+
+TEST(LeanWindowFrame, ScaleToFitBelowMinimumHonorsFractionalDpr) {
+    const lw::Size original{1080, 1920};
+    const lw::Size target{99, 200};
+    const double dpr = 1.25;
+    const double scale = lw::scaleToFit(original, target, dpr, true);
+    EXPECT_GT(scale, 0.0);
+    EXPECT_LT(scale, 0.2);
+    EXPECT_DOUBLE_EQ(123.0, std::ceil(original.width * scale));
+    EXPECT_LE(std::ceil(std::ceil(original.width * scale) / dpr), target.width);
+    EXPECT_LE(std::ceil(std::ceil(original.height * scale) / dpr), target.height);
+    EXPECT_DOUBLE_EQ(0.2, lw::scaleToFit(original, target, 0.0, true));
+}
+
 TEST(LeanWindowFrame, ScaleToFitNeverOvershootsUnderCeil) {
     // Cases where target / original can round up by 1 ULP under IEEE-754 and
     // would overshoot by 1 px under skin_window_resize's ceil().
