@@ -133,6 +133,7 @@ bool SafeShutdown::prepareAdbCommand(std::vector<std::string>* args) {
     }
     const int port = mActions.adbServerPort();
     if (port <= 0) {
+        mSkippedGuestShutdown = true;
         if (!mAdbPortWarned) {
             mAdbPortWarned = true;
             dinfo("%s: no adb server port (-adb-server-port or "
