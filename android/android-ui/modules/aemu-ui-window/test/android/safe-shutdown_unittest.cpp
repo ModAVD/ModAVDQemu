@@ -465,6 +465,23 @@ TEST_F(SafeShutdownTest, CommandsMayCompleteAfterTheShutdownIsGone) {
     EXPECT_TRUE(host.tasks.empty());
 }
 
+TEST_F(SafeShutdownTest, SendsEachGuestCommandAsOneArgument) {
+    // The host's command interpreter (cmd.exe on Windows) must not take the
+    // guest's && or ; for its own.
+    auto shutdown = make();
+    shutdown->start();
+    ASSERT_EQ(adb.commands.size(), 1u);
+    ASSERT_EQ(adb.commands[0].args.size(), 3u);
+    EXPECT_EQ(adb.commands[0].args[2],
+              "sync && getprop sys.boot_completed 0");
+
+    adb.complete(0, 0);
+    host.runTasks();
+    ASSERT_EQ(adb.commands.size(), 2u);
+    ASSERT_EQ(adb.commands[1].args.size(), 3u);
+    EXPECT_EQ(adb.commands[1].args[2], "svc power shutdown");
+}
+
 TEST_F(SafeShutdownTest, RunsBeforeSyncWordsInTheFirstSync) {
     // ModAVD#225: the rotate button's display rotation goes back first, in
     // the same guest shell as the sync.
@@ -474,6 +491,10 @@ TEST_F(SafeShutdownTest, RunsBeforeSyncWordsInTheFirstSync) {
     ASSERT_EQ(adb.commands.size(), 1u);
     EXPECT_EQ(adb.line(0),
               "wait-for-device shell settings put system user_rotation 0 ; "
+              "sync && getprop sys.boot_completed 0");
+    ASSERT_EQ(adb.commands[0].args.size(), 3u);
+    EXPECT_EQ(adb.commands[0].args[2],
+              "settings put system user_rotation 0 ; "
               "sync && getprop sys.boot_completed 0");
     adb.complete(0, 0);
     host.runTasks();

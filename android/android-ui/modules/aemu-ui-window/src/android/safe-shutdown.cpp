@@ -89,6 +89,20 @@ std::string firstOutputLine(const OptionalAdbCommandResult& result) {
     return {};
 }
 
+// The guest shell command as one adb argument. adb joins its arguments with
+// spaces anyway, and one argument keeps the host's command interpreter (the
+// adb call runs through cmd.exe on Windows) from taking && or ; for its own.
+std::string shellCommand(const std::vector<std::string>& words) {
+    std::string command;
+    for (const auto& word : words) {
+        if (!command.empty()) {
+            command += ' ';
+        }
+        command += word;
+    }
+    return command;
+}
+
 }  // namespace
 
 SafeShutdown::SafeShutdown(std::string name,
@@ -139,20 +153,23 @@ void SafeShutdown::start() {
     // off (Task Manager, Windows ending the session), and it no longer hangs
     // on the fallback sync after the timeout, when adbd may be gone.
     // Whatever has to go into the guest before it shuts down runs in the same
-    // shell, ahead of the sync (adb shell joins the words; the ; is the
-    // guest's). Android shuts down through its framework after this, so the
-    // settings it writes have time to reach the disk.
-    std::vector<std::string> args = {"wait-for-device", "shell"};
+    // shell, ahead of the sync (the ; is the guest's). Android shuts down
+    // through its framework after this, so the settings it writes have time
+    // to reach the disk.
+    std::vector<std::string> guestWords;
     if (mActions.beforeSync) {
         const std::vector<std::string> before = mActions.beforeSync();
         if (!before.empty()) {
             dinfo("%s: running '%s ...' in the guest first", mName.c_str(),
                   before.front().c_str());
-            args.insert(args.end(), before.begin(), before.end());
-            args.push_back(";");
+            guestWords.insert(guestWords.end(), before.begin(), before.end());
+            guestWords.push_back(";");
         }
     }
-    args.insert(args.end(), {"sync", "&&", "getprop", "sys.boot_completed", "0"});
+    guestWords.insert(guestWords.end(),
+                      {"sync", "&&", "getprop", "sys.boot_completed", "0"});
+    std::vector<std::string> args = {"wait-for-device", "shell",
+                                    shellCommand(guestWords)};
     const auto shared = mShared;
     shared->syncStarted();
     auto command = adb->runAdbCommand(
@@ -206,7 +223,8 @@ void SafeShutdown::requestGuestPowerOff() {
     }
     const auto shared = mShared;
     auto command = adb->runAdbCommand(
-            {"wait-for-device", "shell", "svc", "power", "shutdown"},
+            {"wait-for-device", "shell",
+             shellCommand({"svc", "power", "shutdown"})},
             [shared](const OptionalAdbCommandResult& result) {
                 const bool timedOut = !result;
                 const std::string output = firstOutputLine(result);
@@ -245,8 +263,8 @@ void SafeShutdown::requestInitPowerOff() {
     }
     const auto shared = mShared;
     auto command = adb->runAdbCommand(
-            {"wait-for-device", "shell", "su", "0", "setprop", "sys.powerctl",
-             "shutdown"},
+            {"wait-for-device", "shell",
+             shellCommand({"su", "0", "setprop", "sys.powerctl", "shutdown"})},
             [shared](const OptionalAdbCommandResult& result) {
                 const bool success = result && result->exit_code == 0;
                 Shared::post(shared, [success](SafeShutdown& self) {
