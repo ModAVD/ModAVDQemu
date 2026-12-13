@@ -110,6 +110,10 @@ public:
     // Forced counts too: a close request in the seconds before QEMU quits
     // must not start anything else.
     bool inProgress() const { return mState != State::Idle; }
+    // Whether the guest was left alone because no adb server port was given:
+    // Android was not asked to shut down. In decoupled client mode the engine
+    // keeps running when the window quits.
+    bool skippedGuestShutdown() const { return mSkippedGuestShutdown; }
 
     void start();
     // The host's timer: Android has not powered off in time.
@@ -146,6 +150,7 @@ private:
     const Actions mActions;
     State mState = State::Idle;
     bool mAdbPortWarned = false;
+    bool mSkippedGuestShutdown = false;
     // What the adb callbacks hold on to: they may complete after this object
     // is gone.
     const std::shared_ptr<Shared> mShared;

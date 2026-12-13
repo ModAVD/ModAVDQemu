@@ -1413,7 +1413,15 @@ void EmulatorQtWindow::closeEvent(QCloseEvent* event) {
             modal->close();
         }
         // The kill guard started with the shutdown still bounds the teardown.
-        dinfo("Safe toolbar shutdown: the emulator has stopped; quitting");
+        if (mSafeShutdown->skippedGuestShutdown()) {
+            // No adb server port: the guest was not synced or shut down. The
+            // window goes alone; the engine runs in another process and stays.
+            dinfo("Safe toolbar shutdown: the window is quitting without "
+                  "shutting Android down; the emulator engine is still "
+                  "running");
+        } else {
+            dinfo("Safe toolbar shutdown: the emulator has stopped; quitting");
+        }
         mEngineExitTimer.stop();
         mSafeShutdown->stopped();
     }

@@ -171,6 +171,7 @@ protected:
 TEST_F(SafeShutdownTest, SyncsThenAsksAndroidToPowerOff) {
     auto shutdown = make();
     EXPECT_FALSE(shutdown->inProgress());
+    EXPECT_FALSE(shutdown->skippedGuestShutdown());
     shutdown->start();
 
     EXPECT_EQ(shutdown->state(), State::StoppingGuest);
@@ -513,6 +514,7 @@ TEST_F(SafeShutdownTest, SkipsAdbWithoutAServerPort) {
     shutdown->start();
     EXPECT_TRUE(adb.commands.empty());
     EXPECT_EQ(shutdown->state(), State::Forced);
+    EXPECT_TRUE(shutdown->skippedGuestShutdown());
     EXPECT_EQ(host.quits, 1);
 }
 
