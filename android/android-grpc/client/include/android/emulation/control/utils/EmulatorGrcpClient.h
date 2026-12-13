@@ -64,6 +64,10 @@ public:
     // This will call TryCancel on all activeContexts.
     void cancelAll(std::chrono::milliseconds maxWait = std::chrono::seconds(1));
     virtual bool hasOpenChannel(bool tryConnect = true);
+    // Whether the channel is connected (or idle), without waiting for it.
+    // With |tryConnect| an idle channel is asked to connect first, so the
+    // next call tells whether the endpoint is still there.
+    virtual bool isChannelUp(bool tryConnect = false);
     std::string address() const { return mEndpoint.target(); }
 
     static absl::StatusOr<std::unique_ptr<EmulatorGrpcClient>> loadFromProto(
@@ -92,6 +96,7 @@ class EmulatorTestClient : public EmulatorGrpcClient {
 public:
     EmulatorTestClient() {}
     bool hasOpenChannel(bool tryConnect = true) override { return true; }
+    bool isChannelUp(bool tryConnect = false) override { return true; }
 };
 
 class EmulatorGrpcClient::Builder {

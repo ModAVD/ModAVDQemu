@@ -33,6 +33,7 @@
 #include "android/emulation/compatibility_check.h"
 #include "android/emulation/control/globals_agent.h"
 #include "android/emulation/control/user_event_agent.h"
+#include "android/emulation/control/utils/EmulatorGrcpClient.h"
 #include "android/emulator-safe-shutdown.h"
 #include "android/emulator-window.h"
 #include "android/hw-sensors.h"
@@ -174,6 +175,13 @@ using android::emulation::AvdCompatibility;
 using android::emulation::AvdCompatibilityManager;
 using android::emulation::FilePusher;
 using android::emulation::ModavdImePipe;
+
+// How often the engine's gRPC channel is checked while shutting down in
+// decoupled client mode, and how many failed checks in a row mean that the
+// engine is gone. The kill guard that started with the shutdown stays as the
+// timeout fallback.
+constexpr int kEngineExitPollMs = 500;
+constexpr int kEngineDownPollsToQuit = 10;  // 5 seconds
 
 // What the safe shutdown (android/safe-shutdown.h) needs from the window. The
 // shutdown runs on the UI thread; its adb commands complete on the
@@ -868,6 +876,9 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
     mSafeShutdownTimeout.setSingleShot(true);
     QObject::connect(&mSafeShutdownTimeout, &QTimer::timeout, this,
                      [this] { mSafeShutdown->powerOffTimedOut(); });
+    mEngineExitTimer.setInterval(kEngineExitPollMs);
+    QObject::connect(&mEngineExitTimer, &QTimer::timeout, this,
+                     &EmulatorQtWindow::pollEngineExit);
     QObject::connect(this, &EmulatorQtWindow::requestUpdate, this,
                      &EmulatorQtWindow::slot_requestUpdate);
     QObject::connect(this, &EmulatorQtWindow::setDeviceGeometry, this,
@@ -1365,6 +1376,7 @@ void EmulatorQtWindow::closeEvent(QCloseEvent* event) {
         }
         // The kill guard started with the shutdown still bounds the teardown.
         dinfo("Safe toolbar shutdown: the emulator has stopped; quitting");
+        mEngineExitTimer.stop();
         mSafeShutdown->stopped();
     }
 
@@ -5157,6 +5169,31 @@ bool EmulatorQtWindow::safeShutdownInProgress() const {
 
 void EmulatorQtWindow::startSafeShutdown() {
     mSafeShutdown->start();
+    // In decoupled client mode the engine runs in another process. The gRPC
+    // channel is the connection we have to it: when it stops coming back, the
+    // engine is gone and there is nothing left to wait for. The kill guard
+    // that start() armed stays as the timeout fallback.
+    const auto* opts = getConsoleAgents()->settings->android_cmdLineOptions();
+    if (opts->fishtank && opts->fishtank[0]) {
+        mEngineDownPolls = 0;
+        mEngineExitTimer.start();
+    }
+}
+
+void EmulatorQtWindow::pollEngineExit() {
+    auto client = android::emulation::control::EmulatorGrpcClient::me();
+    // An idle channel is asked to connect, so the next poll sees whether the
+    // endpoint is still there.
+    if (client && client->isChannelUp(/*tryConnect=*/true)) {
+        mEngineDownPolls = 0;
+        return;
+    }
+    if (++mEngineDownPolls < kEngineDownPollsToQuit) {
+        return;
+    }
+    mEngineExitTimer.stop();
+    dinfo("Safe toolbar shutdown: the emulator engine is gone; quitting");
+    queueQuitEvent();
 }
 
 void EmulatorQtWindow::hideForSafeShutdown() {

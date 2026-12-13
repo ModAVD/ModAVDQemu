@@ -135,6 +135,11 @@ bool EmulatorGrpcClient::hasOpenChannel(bool tryConnect) {
     return state == GRPC_CHANNEL_READY || state == GRPC_CHANNEL_IDLE;
 }
 
+bool EmulatorGrpcClient::isChannelUp(bool tryConnect) {
+    auto state = mChannel->GetState(tryConnect);
+    return state == GRPC_CHANNEL_READY || state == GRPC_CHANNEL_IDLE;
+}
+
 EmulatorGrpcClient::EmulatorGrpcClient(Endpoint dest,
                                        InterceptorFactories interceptors)
     : mEndpoint(dest) {
