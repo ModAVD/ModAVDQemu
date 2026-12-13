@@ -2111,6 +2111,15 @@ help_no_direct_adb(stralloc_t* out)
     );
 }
 
+static void
+help_adb_server_port(stralloc_t* out)
+{
+    PRINTF(
+    "  TCP port of the adb server used by the emulator in decoupled client\n"
+    "  mode. When unset, the value of ANDROID_ADB_SERVER_PORT is used.\n\n"
+    );
+}
+
 static void help_check_snapshot_loadable(stralloc_t* out) {
     PRINTF("  Check if a snapshot is loadable.\n"
            "  -check-snapshot-loadable <snapshot name|snapshot TAR file>\n");

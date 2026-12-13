@@ -19,6 +19,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -144,6 +145,9 @@ protected:
         };
         actions.registerWithAdbServer = [this] { ++registrations; };
         actions.beforeSync = [this] { return beforeSync; };
+        if (adbServerPort) {
+            actions.adbServerPort = [this] { return *adbServerPort; };
+        }
         return std::make_unique<SafeShutdown>(
                 "Test shutdown", &host,
                 [this, withAdb]() -> AdbInterface* {
@@ -159,6 +163,7 @@ protected:
     int registrations = 0;
     bool vmPaused = false;
     std::vector<std::string> beforeSync;
+    std::optional<int> adbServerPort;
 };
 
 }  // namespace
@@ -480,6 +485,35 @@ TEST_F(SafeShutdownTest, SendsEachGuestCommandAsOneArgument) {
     ASSERT_EQ(adb.commands.size(), 2u);
     ASSERT_EQ(adb.commands[1].args.size(), 3u);
     EXPECT_EQ(adb.commands[1].args[2], "svc power shutdown");
+}
+
+TEST_F(SafeShutdownTest, PassesTheAdbServerPortToEveryCommand) {
+    adbServerPort = 5555;
+    auto shutdown = make();
+    shutdown->start();
+    ASSERT_EQ(adb.commands.size(), 1u);
+    EXPECT_EQ(adb.commands[0].args[0], "-P");
+    EXPECT_EQ(adb.commands[0].args[1], "5555");
+    EXPECT_EQ(adb.line(0),
+              "-P 5555 wait-for-device shell sync && getprop "
+              "sys.boot_completed 0");
+
+    adb.complete(0, 0);
+    host.runTasks();
+    ASSERT_EQ(adb.commands.size(), 2u);
+    EXPECT_EQ(adb.commands[1].args[0], "-P");
+    EXPECT_EQ(adb.commands[1].args[1], "5555");
+}
+
+TEST_F(SafeShutdownTest, SkipsAdbWithoutAServerPort) {
+    // Decoupled client, but neither the option nor the environment names the
+    // adb server: never fall back to 5037.
+    adbServerPort = -1;
+    auto shutdown = make();
+    shutdown->start();
+    EXPECT_TRUE(adb.commands.empty());
+    EXPECT_EQ(shutdown->state(), State::Forced);
+    EXPECT_EQ(host.quits, 1);
 }
 
 TEST_F(SafeShutdownTest, RunsBeforeSyncWordsInTheFirstSync) {
