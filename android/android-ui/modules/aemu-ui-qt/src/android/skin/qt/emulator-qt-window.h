@@ -251,6 +251,9 @@ public:
     void startSafeShutdown();
     void hideForSafeShutdown();
     bool safeShutdownInProgress() const;
+    // Decoupled client mode: quits once the engine behind the gRPC channel is
+    // gone, instead of waiting for the kill guard.
+    void pollEngineExit();
     // Windows ending the session: WM_QUERYENDSESSION (returns whether to
     // refuse it) and WM_ENDSESSION (|ending| is its wParam).
     bool queryEndSession(bool critical);
@@ -829,6 +832,10 @@ private:
     std::unique_ptr<SafeShutdownHost> mSafeShutdownHost;
     std::unique_ptr<android::SafeShutdown> mSafeShutdown;
     QTimer mSafeShutdownTimeout;
+    // Decoupled client mode: polls the engine's gRPC channel while shutting
+    // down; the kill guard stays as the timeout fallback.
+    QTimer mEngineExitTimer;
+    int mEngineDownPolls = 0;
     bool mHiddenForSafeShutdown = false;
 #ifdef _WIN32
     bool mSessionEndBlocked = false;
