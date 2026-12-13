@@ -142,6 +142,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -182,6 +183,39 @@ using android::emulation::ModavdImePipe;
 // timeout fallback.
 constexpr int kEngineExitPollMs = 500;
 constexpr int kEngineDownPollsToQuit = 10;  // 5 seconds
+
+// Whether this window is a decoupled client: the engine runs in another
+// process, with its own adb server.
+static bool isDecoupledClient() {
+    const auto* opts = getConsoleAgents()->settings->android_cmdLineOptions();
+    return opts->fishtank && opts->fishtank[0];
+}
+
+static int parseAdbServerPort(const char* value) {
+    if (!value || !*value) {
+        return -1;
+    }
+    char* end = nullptr;
+    const long port = strtol(value, &end, 0);
+    if (end == value || *end != '\0' || port <= 0 || port >= 65536) {
+        dwarning("Ignoring invalid adb server port: %s", value);
+        return -1;
+    }
+    return static_cast<int>(port);
+}
+
+// The adb server port for this window's adb commands in decoupled client
+// mode: -adb-server-port, else ANDROID_ADB_SERVER_PORT. -1 when neither names
+// one: adb must not fall back to 5037.
+static int decoupledAdbServerPort() {
+    const auto* opts = getConsoleAgents()->settings->android_cmdLineOptions();
+    int port = parseAdbServerPort(opts->adb_server_port);
+    if (port <= 0) {
+        port = parseAdbServerPort(
+                System::get()->envGet("ANDROID_ADB_SERVER_PORT").c_str());
+    }
+    return port;
+}
 
 // What the safe shutdown (android/safe-shutdown.h) needs from the window. The
 // shutdown runs on the UI thread; its adb commands complete on the
@@ -865,6 +899,10 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
             },
             [this] {
                 auto actions = android::emulatorSafeShutdownActions();
+                if (isDecoupledClient()) {
+                    const int adbPort = decoupledAdbServerPort();
+                    actions.adbServerPort = [adbPort] { return adbPort; };
+                }
                 // The display rotation the rotate button set would be the
                 // next boot's start (ModAVD#225): put it back first.
                 actions.beforeSync = [this] {
@@ -5307,9 +5345,19 @@ void EmulatorQtWindow::runAdbShellPowerDownAndQuit() {
         return;
     }
     mStartedAdbStopProcess = true;
+    std::vector<std::string> args = {"shell", "stop"};
+    if (isDecoupledClient()) {
+        const int port = decoupledAdbServerPort();
+        if (port <= 0) {
+            dinfo("No adb server port; skipping 'adb shell stop'");
+            queueQuitEvent();
+            return;
+        }
+        args.insert(args.begin(), {"-P", std::to_string(port)});
+    }
     (*mAdbInterface)
             ->runAdbCommand(
-                    {"shell", "stop"},
+                    args,
                     [this](const android::emulation::
                                    OptionalAdbCommandResult&) {
                         queueQuitEvent();

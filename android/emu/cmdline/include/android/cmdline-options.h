@@ -281,6 +281,8 @@ OPT_FLAG(camera_hq_edge, "Enable high qualify edge processing for emulated camer
 
 OPT_FLAG(no_direct_adb, "Use external adb executable for internal communication.")
 
+OPT_PARAM(adb_server_port, "<port>", "TCP port of the adb server used in decoupled client mode (default: $ANDROID_ADB_SERVER_PORT).")
+
 OPT_PARAM(check_snapshot_loadable,
           "<snapshot name|exported snapshot tar file>",
           "Check if a snasphot is loadable.")

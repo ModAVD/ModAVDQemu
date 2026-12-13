@@ -82,6 +82,11 @@ public:
         // Makes the adb server know the instance again, in case the server
         // was restarted since boot.
         std::function<void()> registerWithAdbServer;
+        // The adb server port to pass to adb with -P. Unset when the window
+        // and the engine share a process: adb's own default is right there.
+        // In decoupled client mode it returns -1 when no port was given, and
+        // the adb steps are then skipped rather than let adb use 5037.
+        std::function<int()> adbServerPort;
         // Guest shell words to run just before the first sync, in the same
         // shell (ModAVD#225: putting the display rotation back); none when
         // empty or not set.
@@ -130,12 +135,17 @@ private:
     void requestGuestPowerOff();
     void requestInitPowerOff();
     void startSync();
+    // Adds -P <port> to an adb command. Returns false when this is a
+    // decoupled client without a port: the command must not run, or adb
+    // would fall back to 5037.
+    bool prepareAdbCommand(std::vector<std::string>* args);
 
     const std::string mName;
     Host* const mHost;
     const std::function<emulation::AdbInterface*()> mAdb;
     const Actions mActions;
     State mState = State::Idle;
+    bool mAdbPortWarned = false;
     // What the adb callbacks hold on to: they may complete after this object
     // is gone.
     const std::shared_ptr<Shared> mShared;

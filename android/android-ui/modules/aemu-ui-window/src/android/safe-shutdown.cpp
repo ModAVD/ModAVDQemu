@@ -126,6 +126,25 @@ void SafeShutdown::detach() {
     mShared->owner = nullptr;
 }
 
+bool SafeShutdown::prepareAdbCommand(std::vector<std::string>* args) {
+    if (!mActions.adbServerPort) {
+        // The window and the engine share a process: adb's own default.
+        return true;
+    }
+    const int port = mActions.adbServerPort();
+    if (port <= 0) {
+        if (!mAdbPortWarned) {
+            mAdbPortWarned = true;
+            dinfo("%s: no adb server port (-adb-server-port or "
+                  "ANDROID_ADB_SERVER_PORT); skipping the guest sync and "
+                  "shutdown", mName.c_str());
+        }
+        return false;
+    }
+    args->insert(args->begin(), {"-P", std::to_string(port)});
+    return true;
+}
+
 void SafeShutdown::start() {
     if (mState != State::Idle) {
         return;
@@ -170,6 +189,10 @@ void SafeShutdown::start() {
                       {"sync", "&&", "getprop", "sys.boot_completed", "0"});
     std::vector<std::string> args = {"wait-for-device", "shell",
                                     shellCommand(guestWords)};
+    if (!prepareAdbCommand(&args)) {
+        forceQuit();
+        return;
+    }
     const auto shared = mShared;
     shared->syncStarted();
     auto command = adb->runAdbCommand(
@@ -222,9 +245,15 @@ void SafeShutdown::requestGuestPowerOff() {
         return;
     }
     const auto shared = mShared;
+    std::vector<std::string> args = {
+            "wait-for-device", "shell",
+            shellCommand({"svc", "power", "shutdown"})};
+    if (!prepareAdbCommand(&args)) {
+        forceQuit();
+        return;
+    }
     auto command = adb->runAdbCommand(
-            {"wait-for-device", "shell",
-             shellCommand({"svc", "power", "shutdown"})},
+            args,
             [shared](const OptionalAdbCommandResult& result) {
                 const bool timedOut = !result;
                 const std::string output = firstOutputLine(result);
@@ -262,9 +291,15 @@ void SafeShutdown::requestInitPowerOff() {
         return;
     }
     const auto shared = mShared;
+    std::vector<std::string> args = {
+            "wait-for-device", "shell",
+            shellCommand({"su", "0", "setprop", "sys.powerctl", "shutdown"})};
+    if (!prepareAdbCommand(&args)) {
+        forceQuit();
+        return;
+    }
     auto command = adb->runAdbCommand(
-            {"wait-for-device", "shell",
-             shellCommand({"su", "0", "setprop", "sys.powerctl", "shutdown"})},
+            args,
             [shared](const OptionalAdbCommandResult& result) {
                 const bool success = result && result->exit_code == 0;
                 Shared::post(shared, [success](SafeShutdown& self) {
@@ -302,10 +337,15 @@ void SafeShutdown::startSync() {
     }
 
     mActions.registerWithAdbServer();
+    std::vector<std::string> args = {"wait-for-device", "shell", "sync"};
+    if (!prepareAdbCommand(&args)) {
+        forceQuit();
+        return;
+    }
     const auto shared = mShared;
     shared->syncStarted();
     auto command = adb->runAdbCommand(
-            {"wait-for-device", "shell", "sync"},
+            args,
             [shared](const OptionalAdbCommandResult& result) {
                 shared->syncFinished();
                 const bool success = result && result->exit_code == 0;
@@ -376,11 +416,15 @@ void SafeShutdown::syncForSessionEnd() {
     }
     dinfo("%s: syncing the guest once more as Windows ends the session",
           mName.c_str());
+    std::vector<std::string> args = {"shell", "sync"};
+    if (!prepareAdbCommand(&args)) {
+        return;
+    }
     const auto shared = mShared;
     const std::string name = mName;
     shared->syncStarted();
     auto command = adb->runAdbCommand(
-            {"shell", "sync"},
+            args,
             [shared, name](const OptionalAdbCommandResult& result) {
                 shared->syncFinished();
                 if (!result || result->exit_code != 0) {
