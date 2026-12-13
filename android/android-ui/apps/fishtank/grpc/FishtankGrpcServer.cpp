@@ -42,7 +42,8 @@ namespace {
 // one is asked for: two windows must not race for the same one. The engine is
 // told where it listens when the UiController is registered.
 constexpr int kGrpcPortRange = 1024;
-constexpr const char* kDefaultAddress = "[::1]";
+// Only this machine talks to it: the window and the engine are both local.
+constexpr const char* kLoopbackAddress = "[::1]";
 }  // namespace
 
 namespace android {
@@ -60,12 +61,10 @@ absl::Status FishtankGrpcServer::setup(int preferred_port, bool enable_tls) {
     // range of one keeps withPortRange from trying any other.
     int grpc_start = 0;
     int grpc_end = 1;
-    std::string address = kDefaultAddress;
 
     if (preferred_port > 0) {
         grpc_start = preferred_port;
         grpc_end = grpc_start + kGrpcPortRange;
-        address = "[::]";
     }
 
     // Fishtank will handle the ui controller interaction.
@@ -76,7 +75,7 @@ absl::Status FishtankGrpcServer::setup(int preferred_port, bool enable_tls) {
                            .withConsoleAgents(getConsoleAgents())
                            .withLogging(true)
                            .withPortRange(grpc_start, grpc_end)
-                           .withAddress(address)
+                           .withAddress(kLoopbackAddress)
                            .withService(uiController);
 
     if (enable_tls) {
