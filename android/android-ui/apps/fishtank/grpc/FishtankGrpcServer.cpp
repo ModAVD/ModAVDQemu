@@ -38,7 +38,9 @@ using android::emulation::forwarding::ForwardingRule;
 using android::emulation::forwarding::ServiceForwarder;
 
 namespace {
-constexpr int kDefaultGrpcPort = 8554;
+// The gRPC server for the UI (not the emulator's) picks its own port unless
+// one is asked for: two windows must not race for the same one. The engine is
+// told where it listens when the UiController is registered.
 constexpr int kGrpcPortRange = 1024;
 constexpr const char* kDefaultAddress = "[::1]";
 }  // namespace
@@ -54,8 +56,10 @@ absl::Status FishtankGrpcServer::setup(int preferred_port, bool enable_tls) {
         return absl::OkStatus();
     }
 
-    int grpc_start = kDefaultGrpcPort;
-    int grpc_end = grpc_start + kGrpcPortRange;
+    // Without a preferred port, port 0 lets the system pick a free one; the
+    // range of one keeps withPortRange from trying any other.
+    int grpc_start = 0;
+    int grpc_end = 1;
     std::string address = kDefaultAddress;
 
     if (preferred_port > 0) {

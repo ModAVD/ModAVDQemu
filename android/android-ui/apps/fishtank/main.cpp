@@ -452,7 +452,7 @@ static void startFishtankGrpc(AndroidOptions* opts) {
     if (opts->grpc) {
         if (!absl::SimpleAtoi(opts->grpc, &preferredPort)) {
             LOG(WARNING) << "Invalid gRPC port specified: " << opts->grpc
-                         << ". Using default: " << 8554;
+                         << ". Using an automatically selected port.";
         }
     }
 
