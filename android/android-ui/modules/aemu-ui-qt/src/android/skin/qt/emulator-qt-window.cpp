@@ -3049,6 +3049,16 @@ void EmulatorQtWindow::slot_showWindow(SkinSurface* surface,
         }
     }
 
+    if (mFirstShowWindowCall &&
+        getConsoleAgents()->settings->android_cmdLineOptions()->grpc_ui) {
+        // 创建顶层窗口时就使用初始缩放所依据的屏幕，避免按前台屏幕的
+        // 像素比换算首次窗口尺寸。皮肤层稍后才会恢复窗口位置。
+        const QPoint origin = savedWindowPosition();
+        if (auto* screen = QGuiApplication::screenAt(origin)) {
+            mContainer.setScreen(screen);
+            mContainer.move(origin);
+        }
+    }
     showNormal();
     const QSize guestBefore = size();
     setFixedSize(rect.size());
