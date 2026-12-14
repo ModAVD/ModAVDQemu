@@ -186,3 +186,23 @@ android_add_test(
        ui-shared-stream)
 
 target_include_directories(ui-shared-stream_unittest PRIVATE src test)
+
+# Scales the guest screen for fishtank's window (see frame-scaler.h). No Qt in it, so
+# it has a plain gtest.
+android_add_library(
+  TARGET ui-frame-scaler
+  LICENSE Apache-2.0
+  SOURCE_DIR
+  src
+  INCLUDES
+  src
+  SRC android/skin/qt/frame-scaler.cpp
+  DEPS webrtc-yuv)
+
+android_add_test(
+  TARGET ui-frame-scaler_unittest
+  SOURCE_DIR test
+  SRC FrameScalerTest.cpp
+  DEPS gmock_main ui-frame-scaler webrtc-yuv)
+
+target_include_directories(ui-frame-scaler_unittest PRIVATE src test)
