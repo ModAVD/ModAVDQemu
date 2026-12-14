@@ -2651,7 +2651,12 @@ void EmulatorQtWindow::slot_getDevicePixelRatio(double* out_dpr,
     QScreen* screen = handle ? handle->screen() : window()->screen();
     // The skin asks before showing the window. Use the same display for
     // its first pixel conversion as for the saved portrait frame.
-    if (startsInPortrait()) {
+    // The standalone window (fishtank) opens one guest pixel on one screen
+    // pixel, which needs the ratio of the screen it will be on, the one its
+    // saved position is on, not the primary one (ModAVD#576).
+    if (startsInPortrait() ||
+        (mFirstShowWindowCall &&
+         getConsoleAgents()->settings->android_cmdLineOptions()->grpc_ui)) {
         if (auto* saved = QGuiApplication::screenAt(savedWindowPosition())) {
             screen = saved;
         }
