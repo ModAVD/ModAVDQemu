@@ -28,6 +28,7 @@ android_qt_lib(
       android/skin/qt/extended-window.cpp
       android/skin/qt/extended.ui
       android/skin/qt/FramelessDetector.cpp
+      android/skin/qt/guest-screen-image.cpp
       android/skin/qt/GlassesStatusOverlay.cpp
       android/skin/qt/init-qt.cpp
       android/skin/qt/lean-display-rotation.cpp
@@ -112,6 +113,7 @@ android_qt_lib(
        Qt${QT_VERSION_MAJOR}::Core
        Qt${QT_VERSION_MAJOR}::Gui
        Qt${QT_VERSION_MAJOR}::Svg
+       ui-frame-scaler
        ui-shared-stream
        ui-shared-stream
        ui::common
