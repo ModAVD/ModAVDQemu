@@ -395,14 +395,16 @@ void MultiDisplayWidget::initializeStreamer(StreamTransport transport_type) {
 }
 
 void MultiDisplayWidget::slot_updateGuestScreen(const QImage& frame) {
-    mGuestScreenPixmap = QPixmap::fromImage(frame);
+    mGuestScreen.setFrame(frame);
     update();
 }
 
 void MultiDisplayWidget::paintEvent(QPaintEvent* event) {
-    if (!mGuestScreenPixmap.isNull()) {
+    if (!mGuestScreen.isNull()) {
         QPainter painter(this);
-        painter.drawPixmap(rect(), mGuestScreenPixmap);
+        const qreal dpr = devicePixelRatioF() > 0 ? devicePixelRatioF() : 1.0;
+        const QSize pixelSize(qRound(width() * dpr), qRound(height() * dpr));
+        painter.drawImage(QPoint(0, 0), mGuestScreen.scaledTo(pixelSize, dpr));
     } else {
         GLWidget::paintEvent(event);
     }

@@ -27,6 +27,7 @@
 // #include "android/skin/qt/car-cluster-window.h"
 #include "android/skin/qt/emulator-container.h"
 #include "android/skin/qt/emulator-overlay.h"
+#include "android/skin/qt/guest-screen-image.h"
 #include "android/skin/qt/modavd-keymap.h"
 #include "android/skin/qt/error-dialog.h"
 // #include "android/skin/qt/extended-pages/car-cluster-connector/car-cluster-connector.h"
@@ -633,7 +634,7 @@ private:
 
     SkinSurface* mBackingSurface;
 
-    QPixmap mGuestScreenPixmap;
+    GuestScreenImage mGuestScreen;
     QPixmap mScaledBackingImage;
     bool mBackingBitmapChanged = true;
 

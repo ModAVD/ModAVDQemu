@@ -2138,10 +2138,20 @@ void EmulatorQtWindow::paintEvent(QPaintEvent*) {
             painter.drawPixmap(r, mScaledBackingImage);
         }
     }
-    if (!mGuestScreenPixmap.isNull()) {
-        // Draw the pixmap to fill the frame's contents rect or device geometry if available
+    if (!mGuestScreen.isNull()) {
+        // Draw the guest screen to fill the frame's contents rect or device geometry if available.
+        // The frame is scaled to the window's size in device pixels here, with a filter that
+        // keeps thin lines and small text readable when the window is smaller than the guest
+        // screen, then drawn one to one. Letting QPainter scale it would use nearest neighbour.
         auto r = (mBackingSurface && mDeviceGeometry.isValid()) ? mDeviceGeometry : contentsRect();
-        painter.drawPixmap(r, mGuestScreenPixmap);
+        double dpr = 1.0;
+        slot_getDevicePixelRatio(&dpr);
+        if (dpr <= 0.0) {
+            dpr = 1.0;
+        }
+        const QSize pixelSize(qRound(r.width() * dpr), qRound(r.height() * dpr));
+        const QImage& guestScreen = mGuestScreen.scaledTo(pixelSize, dpr);
+        painter.drawImage(r.topLeft(), guestScreen);
         if (mScreenMaskChanged) {
             updateScreenMask();
         }
@@ -2249,7 +2259,7 @@ void EmulatorQtWindow::initializeStreamer(std::string_view shm_handle,
 
 void EmulatorQtWindow::slot_updateGuestScreen(const QImage& frame) {
     // This code runs safely on the UI thread.
-    mGuestScreenPixmap = QPixmap::fromImage(frame);
+    mGuestScreen.setFrame(frame);
     // Trigger a repaint of the window to display the new pixmap.
     update();
 }

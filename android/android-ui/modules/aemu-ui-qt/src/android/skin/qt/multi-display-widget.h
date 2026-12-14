@@ -15,6 +15,7 @@
 
 #include "GLES3/gl3.h"
 #include "android/skin/qt/gl-widget.h"
+#include "android/skin/qt/guest-screen-image.h"
 #include "android/skin/qt/mouse-event-handler.h"
 #include "android/skin/qt/SharedStreamEmulator.h"
 
@@ -57,7 +58,7 @@ private:
     GLuint createShader(GLint shaderType, const char* shaderText);
     void clearGL();
     std::unique_ptr<SharedStreamEmulator> mStreamer;
-    QPixmap mGuestScreenPixmap;
+    GuestScreenImage mGuestScreen;
     void slot_updateGuestScreen(const QImage& frame);
 
 protected:
