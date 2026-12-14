@@ -647,11 +647,10 @@ int main(int argc, char* argv[]) {
         });
     }
     if (!opts->qt_hide_window) {
-        if (opts->grpc_ui) {
-            LOG(INFO) << "Visible ui, initializing pixel streamer via gRPC";
-            window->initializeStreamer("", StreamTransport::Standard);
+        if (!pixels.valid()) {
+            LOG(ERROR) << "Failed to create temporary file for screenshot stream";
         } else {
-            LOG(INFO) << "Visible ui, initializing pixel streamer at: "
+            LOG(INFO) << "Visible ui, initializing MMAP pixel streamer at: "
                       << pixels.path();
             window->initializeStreamer("file:///" + pixels.path(),
                                        StreamTransport::MMAP);

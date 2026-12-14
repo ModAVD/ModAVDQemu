@@ -2181,21 +2181,33 @@ void EmulatorQtWindow::setSharedMemoryRenderer(SharedMemoryRenderer* renderer) {
 
 void EmulatorQtWindow::initializeStreamer(std::string_view shm_handle,
                                           StreamTransport transport_type) {
-    mTransportType = transport_type;
     using android::emulation::control::Image;
     using android::emulation::control::ImageFormat;
-
-    int width = getConsoleAgents()->settings->hw()->hw_lcd_width;
-    int height = getConsoleAgents()->settings->hw()->hw_lcd_height;
 
     connect(this, &EmulatorQtWindow::frameReady, this,
             &EmulatorQtWindow::slot_updateGuestScreen);
 
-    if (transport_type == StreamTransport::MMAP && !shm_handle.empty()) {
+    if (transport_type == StreamTransport::MMAP) {
+        const auto* hw = getConsoleAgents()->settings->hw();
+        size_t capacity = SharedStreamEmulator::rgb888BufferSize(
+                hw->hw_lcd_width, hw->hw_lcd_height);
+        // 后端当前显示模式可能比 AVD 的默认尺寸大。
+        uint32_t width = 0, height = 0;
+        if (getMultiDisplay(0, nullptr, nullptr, &width, &height, nullptr,
+                            nullptr, nullptr)) {
+            capacity = std::max(
+                    capacity, SharedStreamEmulator::rgb888BufferSize(width, height));
+        }
+        if (shm_handle.empty() || !capacity) {
+            LOG(ERROR) << "Invalid screenshot mapping handle or display size";
+            return;
+        }
         mSharedMemoryRenderer = std::make_unique<SharedMemoryRenderer>(
-                std::string(shm_handle), width, height,
+                std::string(shm_handle), capacity,
                 SharedMemoryRenderer::ImgFormat::RGB888);
-        mSharedMemoryRenderer->initialize();
+        if (!mSharedMemoryRenderer->initialize()) {
+            return;
+        }
 
         connect(mSharedMemoryRenderer.get(), &SharedMemoryRenderer::frameReady,
                 this, &EmulatorQtWindow::slot_updateGuestScreen);
@@ -2204,13 +2216,13 @@ void EmulatorQtWindow::initializeStreamer(std::string_view shm_handle,
     mStreamer = std::make_unique<SharedStreamEmulator>(
             shm_handle,
             [this, transport_type](const Image* image) {
-                if (image && image->has_format()) {
-                    mActiveDisplayId = image->format().display();
+                if (!image || !image->has_format()) {
+                    return;
                 }
+                mActiveDisplayId = image->format().display();
                 if (transport_type == StreamTransport::MMAP) {
-                    if (mSharedMemoryRenderer) {
-                        mSharedMemoryRenderer->update();
-                    }
+                    mSharedMemoryRenderer->update(image->format().width(),
+                                                  image->format().height());
                 } else {
                     const std::string& data = image->image();
                     if (data.empty()) {
@@ -2248,12 +2260,8 @@ void EmulatorQtWindow::initializeStreamer(std::string_view shm_handle,
                     }
                 }
             },
-            // Shared memory (MMAP) transport requires pre-allocated fixed buffer dimensions.
-            // Standard gRPC streaming adapts dynamically to incoming image frame packet sizes,
-            // so we initialize dimensions to 0 to allow dynamic adaptation.
-            (transport_type == StreamTransport::MMAP) ? width : 0,
-            (transport_type == StreamTransport::MMAP) ? height : 0,
-            transport_type);
+            // 0 × 0 取当前方向的原图，窗口缩放只在客户端做。
+            0, 0, transport_type);
     mStreamer->startStream();
 }
 
@@ -5767,7 +5775,8 @@ bool EmulatorQtWindow::addMultiDisplayWindow(uint32_t id,
             // create qt window for the 1st time.
             mMultiDisplayWindow[id].reset(new MultiDisplayWidget(w, h, id));
             if (mStreamer) {
-                mMultiDisplayWindow[id]->initializeStreamer(mTransportType);
+                // 副窗口只从 Image.image() 读像素，没有自己的共享映射。
+                mMultiDisplayWindow[id]->initializeStreamer(StreamTransport::Standard);
             }
             char title[16];
             uint32_t tId;

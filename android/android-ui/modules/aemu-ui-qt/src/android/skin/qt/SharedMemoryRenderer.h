@@ -59,14 +59,12 @@ public:
      * @param name The handle for the shared memory region. This can be a named
      *             handle for a shared memory object, or a URI for a
      *             memory-mapped file (e.g., "file:///path/to/file").
-     * @param width The width of the image in pixels.
-     * @param height The height of the image in pixels.
+     * @param capacity 共享映射的字节数，须覆盖两个方向。
      * @param format The format of the image data in the shared memory.
      * @param parent The parent QObject, for memory management.
      */
     SharedMemoryRenderer(const std::string& name,
-                         int width,
-                         int height,
+                         size_t capacity,
                          ImgFormat format,
                          QObject* parent = nullptr);
     ~SharedMemoryRenderer();
@@ -89,7 +87,7 @@ public:
      * a frame update. It reads the current data from the shared memory,
      * creates a QImage, and emits the frameReady() signal with the new image.
      */
-    void update();
+    void update(int width, int height);
 
 signals:
     /**
@@ -103,8 +101,5 @@ signals:
 
 private:
     android::base::SharedMemory mSharedMemory;
-    int mWidth;
-    int mHeight;
     ImgFormat mFormat;
-    int mBytesPerPixel;  // Only valid for raw formats
 };

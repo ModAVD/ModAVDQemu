@@ -543,7 +543,6 @@ signals:
 private:
     std::unique_ptr<SharedMemoryRenderer> mSharedMemoryRenderer;
     std::unique_ptr<SharedStreamEmulator> mStreamer;
-    StreamTransport mTransportType = StreamTransport::MMAP;
     std::atomic<uint32_t> mActiveDisplayId{0};
     QPixmap mScreenMaskPixmap;
     QPixmap mRotatedScreenMaskPixmap;

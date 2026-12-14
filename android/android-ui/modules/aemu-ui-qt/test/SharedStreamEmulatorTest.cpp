@@ -29,6 +29,7 @@
 
 #include "absl/strings/str_cat.h"
 #include "aemu/base/files/PathUtils.h"
+#include "aemu/base/memory/SharedMemory.h"
 #include "android/base/system/System.h"
 #include "android/base/testing/TestSystem.h"
 #include "android/base/testing/TestTempDir.h"
@@ -191,6 +192,59 @@ TEST_F(SharedStreamEmulatorTest, CorrectRequestParameters) {
     EXPECT_EQ(mService.mRequest.transport().handle(), handle);
 
     mStreamer->stopStream();
+}
+
+TEST_F(SharedStreamEmulatorTest, NativeSizeMmapRequest) {
+    using android::base::SharedMemory;
+    TestTempDir dir("fishtank");
+    ASSERT_NE(dir.path(), nullptr);
+    const std::string handle =
+            "file:///" + android::base::pj(dir.pathString(), "pixels.tmp");
+    const size_t capacity = SharedStreamEmulator::rgb888BufferSize(1920, 1081);
+    ASSERT_GT(capacity, 0u);
+    SharedMemory pixels(handle, capacity);
+    ASSERT_EQ(0, pixels.create(0600));
+    ASSERT_TRUE(pixels.isMapped());
+
+    std::promise<uint8_t> lastByte;
+    auto callback = [&](const Image* image) {
+        EXPECT_TRUE(image->image().empty());
+        lastByte.set_value(static_cast<const uint8_t*>(pixels.get())[capacity - 1]);
+    };
+    mStreamer = std::make_unique<SharedStreamEmulator>(
+            handle, callback, 0, 0, StreamTransport::MMAP, mClient);
+    mStreamer->startStream();
+
+    auto future = mService.mStreamStartedPromise.get_future();
+    ASSERT_EQ(future.wait_for(std::chrono::seconds(5)),
+              std::future_status::ready);
+    EXPECT_EQ(mService.mRequest.width(), 0);
+    EXPECT_EQ(mService.mRequest.height(), 0);
+    EXPECT_EQ(mService.mRequest.display(), 0);
+    EXPECT_EQ(mService.mRequest.format(), ImageFormat::RGB888);
+    EXPECT_EQ(mService.mRequest.transport().channel(), ImageTransport::MMAP);
+    ASSERT_EQ(mService.mRequest.transport().handle(), handle);
+
+    // 用服务端收到的句柄打开同一文件，写完才发空消息通知客户端。
+    SharedMemory writer(mService.mRequest.transport().handle(), capacity);
+    ASSERT_EQ(0, writer.open(SharedMemory::AccessMode::READ_WRITE));
+    ASSERT_TRUE(writer.isMapped());
+    static_cast<uint8_t*>(writer.get())[capacity - 1] = 0x5a;
+    mService.sendFrame();
+    auto received = lastByte.get_future();
+    const auto status = received.wait_for(std::chrono::seconds(5));
+    mStreamer->stopStream();
+    ASSERT_EQ(status, std::future_status::ready);
+    EXPECT_EQ(received.get(), 0x5a);
+}
+
+TEST(SharedStreamBufferTest, CoversAlignedRowsInBothOrientations) {
+    EXPECT_EQ(1920u * 1080 * 3, SharedStreamEmulator::rgb888BufferSize(1920, 1080));
+    // 旋转后每行 1081 × 3 字节，服务端要求按 3244 字节预留。
+    EXPECT_EQ(3244u * 1920, SharedStreamEmulator::rgb888BufferSize(1920, 1081));
+    EXPECT_EQ(3244u * 1920, SharedStreamEmulator::rgb888BufferSize(1081, 1920));
+    EXPECT_EQ(0u, SharedStreamEmulator::rgb888BufferSize(0, 1080));
+    EXPECT_EQ(0u, SharedStreamEmulator::rgb888BufferSize(1920, -1));
 }
 
 TEST_F(SharedStreamEmulatorTest, StandardTransportRequest) {

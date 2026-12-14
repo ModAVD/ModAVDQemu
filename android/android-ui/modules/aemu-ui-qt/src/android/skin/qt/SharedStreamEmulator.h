@@ -14,6 +14,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <string>
@@ -95,6 +96,9 @@ public:
                     client = nullptr,
             uint32_t displayId = 0);
     ~SharedStreamEmulator();
+
+    // RGB888 映射须能容纳同一显示器两个方向的原尺寸画面。
+    static size_t rgb888BufferSize(int width, int height);
 
     // This class manages a thread and raw pointers, it is not safe to copy or
     // move.

@@ -13,6 +13,9 @@
 // limitations under the License.
 #include "android/skin/qt/SharedStreamEmulator.h"
 
+#include <algorithm>
+#include <limits>
+
 #include "aemu/base/logging/Log.h"
 #include "android/emulation/control/utils/EmulatorGrcpClient.h"
 #include "emulator_controller.grpc.pb.h"
@@ -47,6 +50,18 @@ SharedStreamEmulator::SharedStreamEmulator(
 
 SharedStreamEmulator::~SharedStreamEmulator() {
     stopStream();
+}
+
+size_t SharedStreamEmulator::rgb888BufferSize(int width, int height) {
+    if (width <= 0 || height <= 0) {
+        return 0;
+    }
+    // 新引擎打开映射时按 4 字节对齐行距。旋转后每行的填充量可能不同。
+    const auto bytes = [](uint64_t w, uint64_t h) {
+        return ((w * 3 + 3) & ~uint64_t{3}) * h;
+    };
+    const auto size = std::max(bytes(width, height), bytes(height, width));
+    return size <= std::numeric_limits<size_t>::max() ? size : 0;
 }
 
 void SharedStreamEmulator::startStream() {
