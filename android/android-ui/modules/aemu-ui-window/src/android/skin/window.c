@@ -19,6 +19,7 @@
 #include "host-common/crash-handler.h"  // for crashhandler_die_format
 #include "host-common/multi_display_agent.h"
 #include "android/emulator-window.h"
+#include "android/initial-window-scale.h"
 #include "host-common/feature_control.h"
 #include "host-common/hw-config.h"
 #include "host-common/hw-lcd.h"           // for LCD_DENSITY_MDPI
@@ -1752,8 +1753,40 @@ SkinWindow* skin_window_create(SkinLayout* slayout,
     }
 
 
+    // The standalone window (fishtank, -grpc-ui) opens one guest pixel on one
+    // screen pixel instead of following the guest's hw.lcd.density; a window
+    // that does not fit the screen is still scaled down (ModAVD#576). The
+    // classic window keeps the code below as it is.
+    const bool standalone_one_to_one =
+            enable_scale && user_window_scale_is_invalid &&
+            getConsoleAgents()->settings->android_cmdLineOptions()->grpc_ui;
+    if (standalone_one_to_one) {
+        // Screen pixels per logical pixel: with HiDPI scaling off the window
+        // is already measured in screen pixels (see skin_window_resize).
+        double px_per_logical = window->dpr;
+        if (getConsoleAgents()
+                    ->settings->android_cmdLineOptions()
+                    ->no_hidpi_scaling) {
+            px_per_logical = 1.0;
+        }
+        int monitor_w = monitor.size.w;
+        int monitor_h = monitor.size.h;
+#if defined(__APPLE__)
+        // The logical monitor rect is in logical pixels on macOS.
+        monitor_w = (int)(monitor_w * px_per_logical);
+        monitor_h = (int)(monitor_h * px_per_logical);
+#endif
+        scale_w = scale_h = fishtank_initial_window_scale(
+                win_w, win_h, monitor_w, monitor_h, px_per_logical);
+        VERBOSE_PRINT(init,
+                      "Opening the window one guest pixel on one screen "
+                      "pixel: scale %.4f (device pixel ratio %.2f, "
+                      "monitor %dx%d)",
+                      scale_w, px_per_logical, monitor_w, monitor_h);
+    }
+
     // Adjust the default scale for a 1-to-1 logical pixel ratio.
-    if (enable_scale && user_window_scale_is_invalid) {
+    if (!standalone_one_to_one && enable_scale && user_window_scale_is_invalid) {
         int hw_lcd_density = getConsoleAgents()->settings->hw()->hw_lcd_density;
         if (hw_lcd_density != LCD_DENSITY_MDPI) {
             double hw_scale = (double) LCD_DENSITY_MDPI / hw_lcd_density;
@@ -1777,7 +1810,7 @@ SkinWindow* skin_window_create(SkinLayout* slayout,
 
 
     // If the window is still too big, adjust to about 30% to 80% of the screen size.
-    if (enable_scale) {
+    if (enable_scale && !standalone_one_to_one) {
         if ((0.8 * monitor.size.w) < (win_w * scale_w) && win_w > 1.)
             scale_w = 0.80 * monitor.size.w / win_w;
         if ((0.8 * monitor.size.h) < (win_h * scale_h) && win_h > 1.)
