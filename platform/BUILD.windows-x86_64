@@ -6,6 +6,21 @@
 load("@goldfish_build//rules:windows_resources.bzl", "windows_manifest_resource", "windows_resources")
 windows_manifest_resource(name = "qemu-img_manifest_rc", binary_filename = "qemu-img.exe")
 windows_manifest_resource(name = "qemu-system-x86_64_manifest_rc", binary_filename = "qemu-system-x86_64.exe")
+# Give rc.exe the Bazel exec-root path rather than relying on its resource search path.
+genrule(
+    name = "modavd_qemu_icon_script",
+    srcs = ["google/build/modavd-task-icon.ico"],
+    outs = ["modavd-task-icon.rc"],
+    cmd_bash = "printf '1 ICON \"%s\"\\n' '$(execpath google/build/modavd-task-icon.ico)' > \"$@\"",
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
+windows_resources(
+    name = "modavd_qemu_icon_rc",
+    rc_files = [":modavd-task-icon.rc"],
+    resources = ["google/build/modavd-task-icon.ico"],
+    target_compatible_with = ["@platforms//os:windows"],
+)
 cc_binary(
    copts = ['-Wno-constant-conversion', '-Wno-macro-redefined', '-Wno-invalid-noreturn', '-Wno-bitfield-constant-conversion', '-Wno-int-to-void-pointer-cast', '-Wno-unused-command-line-argument', '-Wno-undef', '-Wno-microsoft-enum-forward-reference', '-Wno-microsoft-include', '-Wno-deprecated-declarations', '-fms-extensions'],
    deps = ['@glib//glib', '@glib//gmodule', '@zlib//:zlib', ':libauthz', ':libblock', ':libcrypto', ':libevent-loop-base', ':libio', ':libprintstub', ':libqemuutil', ':libqom', ':qemu-headers', ':trace_backend_deps', '//google/compat/windows:compat', ':qemu-img_manifest_rc'],
@@ -31,7 +46,7 @@ cc_interface_binary(
 )
 cc_interface_binary(
    copts = ['-Wno-constant-conversion', '-Wno-macro-redefined', '-Wno-invalid-noreturn', '-Wno-bitfield-constant-conversion', '-Wno-int-to-void-pointer-cast', '-Wno-unused-command-line-argument', '-Wno-undef', '-Wno-microsoft-enum-forward-reference', '-Wno-microsoft-include', '-Wno-deprecated-declarations', '-fms-extensions'],
-   deps = ['@dtc//:libfdt', '@glib//glib', '@glib//gmodule', '@libslirp', '@pixman//:pixman-1', '@pixman//:pixman_simd', '@zlib//:zlib', ':libauthz', ':libblock', ':libblockdev', ':libchardev', ':libcrypto', ':libevent-loop-base', ':libhwcore', ':libio', ':libmigration', ':libqemu-x86_64-softmmu', ':libqemuaudio', ':libqemuutil', ':libqmp', ':libqom', ':qemu-headers', ':trace_backend_deps', '//google/compat/windows:compat', ':qemu-system-x86_64_manifest_rc'],
+   deps = ['@dtc//:libfdt', '@glib//glib', '@glib//gmodule', '@libslirp', '@pixman//:pixman-1', '@pixman//:pixman_simd', '@zlib//:zlib', ':libauthz', ':libblock', ':libblockdev', ':libchardev', ':libcrypto', ':libevent-loop-base', ':libhwcore', ':libio', ':libmigration', ':libqemu-x86_64-softmmu', ':libqemuaudio', ':libqemuutil', ':libqmp', ':libqom', ':qemu-headers', ':trace_backend_deps', '//google/compat/windows:compat', ':qemu-system-x86_64_manifest_rc', ':modavd_qemu_icon_rc'],
    # buildifier: leave-alone
    includes = ['.', 'qapi'],
    linkopts = ['-Wl,/SUBSYSTEM:CONSOLE'],

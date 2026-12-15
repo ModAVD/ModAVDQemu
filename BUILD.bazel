@@ -1211,6 +1211,7 @@ cc_interface_binary(
     deps = select({
         "@goldfish_build//platforms:is_windows_x64": [
             ":qemu-system-x86_64_manifest_rc",
+            ":modavd_qemu_icon_rc",
             "//google/compat/windows:compat",
             "@glib//gmodule",
         ],
@@ -16254,6 +16255,22 @@ windows_manifest_resource(
 windows_manifest_resource(
     name = "qemu-system-x86_64_manifest_rc",
     binary_filename = "qemu-system-x86_64.exe",
+)
+
+# Give rc.exe the Bazel exec-root path rather than relying on its resource search path.
+genrule(
+    name = "modavd_qemu_icon_script",
+    srcs = ["google/build/modavd-task-icon.ico"],
+    outs = ["modavd-task-icon.rc"],
+    cmd_bash = "printf '1 ICON \"%s\"\\n' '$(execpath google/build/modavd-task-icon.ico)' > \"$@\"",
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
+windows_resources(
+    name = "modavd_qemu_icon_rc",
+    rc_files = [":modavd-task-icon.rc"],
+    resources = ["google/build/modavd-task-icon.ico"],
+    target_compatible_with = ["@platforms//os:windows"],
 )
 
 windows_resources(
