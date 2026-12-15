@@ -53,6 +53,7 @@
 #include "android/utils/debug.h"
 #include "android/utils/string.h"  // for str_reset
 #include "android/utils/system.h"
+#include "agents/ime_agent.h"
 #include "fishtank_agents.h"
 #include "grpc/FishtankGrpcServer.h"
 
@@ -214,7 +215,8 @@ static std::string resolveAdbPathFromSdkRoot() {
  *
  * @param discovery_file Path to the discovery .ini file.
  */
-static void setupEnvFromDiscovery(const std::string& discovery_file) {
+static void setupEnvFromDiscovery(const std::string& discovery_file,
+                                  std::string* discoveredSerial) {
     auto system = System::get();
     if (discovery_file.empty() || !system->pathIsFile(discovery_file)) {
         return;
@@ -238,6 +240,7 @@ static void setupEnvFromDiscovery(const std::string& discovery_file) {
             }
         }
 
+        *discoveredSerial = discoveryFile.getString("port.serial", "");
         int serialPort = discoveryFile.getInt("port.serial", -1);
         if (serialPort > 0) {
             android_serial_number_port = serialPort;
@@ -513,7 +516,8 @@ int main(int argc, char* argv[]) {
     }
 
     std::string discovery_file = discoverEmulatorFile(argc, argv);
-    setupEnvFromDiscovery(discovery_file);
+    std::string discoveredSerial;
+    setupEnvFromDiscovery(discovery_file, &discoveredSerial);
 
     // Extract AVD ID from discovery file if not already provided on cmdline.
     std::string avdId = getAvdIdFromDiscovery(discovery_file);
@@ -564,6 +568,8 @@ int main(int argc, char* argv[]) {
         LOG(FATAL) << "Failed to parse common command line options.";
     }
 
+    // 下方会把 -fishtank 的原值替换为发现文件路径，先保留请求的控制台端口。
+    const std::string requestedSerial = opts->fishtank ? opts->fishtank : "";
     if (!discovery_file.empty()) {
         str_reset(&opts->fishtank, discovery_file.c_str());
     }
@@ -625,6 +631,11 @@ int main(int argc, char* argv[]) {
     android::files::TemporaryFile pixels;
     EmulatorQtWindow* window = EmulatorQtWindow::getInstance();
     if (window) {
+        if (opts->grpc_ui && !opts->qt_hide_window) {
+            window->setHostImeTransport(android::fishtank::createImeAgent(
+                    requestedSerial, discoveredSerial,
+                    opts->adb_server_port ? opts->adb_server_port : ""));
+        }
         syncDisplayModeWithBackend(window);
         // Connect outbound UI resizable display switches to setDisplayMode. When the user
         // selects a new preset size in the local UI tool window, this signal automatically
