@@ -61,6 +61,7 @@
 #include "android/skin/qt/extended-pages/snapshot-page.h"
 #include "android/skin/qt/extended-pages/telephony-controller.h"
 #include "android/skin/qt/extended-pages/telephony-page.h"
+#include "android/skin/qt/host-ime-transport.h"
 #include "android/skin/qt/lean-title-bar.h"
 #include "android/skin/qt/multi-display-widget.h"
 #include "android/skin/qt/native-keyboard-event-handler.h"
@@ -177,6 +178,53 @@ using android::emulation::AvdCompatibilityManager;
 using android::emulation::FilePusher;
 using android::emulation::ModavdImePipe;
 
+namespace {
+
+class PipeImeTransport final : public HostImeTransport {
+public:
+    void subscribe(StateCallback callback) override {
+        static_assert(unsigned(kConnectionChanged) ==
+                      ModavdImePipe::kConnectionChanged);
+        static_assert(unsigned(kFocusChanged) == ModavdImePipe::kFocusChanged);
+        static_assert(unsigned(kCursorChanged) == ModavdImePipe::kCursorChanged);
+        static_assert(kKeyDownUp == ModavdImePipe::kKeyDownUp);
+        mId = ModavdImePipe::addStateCallback(
+                [cb = std::move(callback)](const ModavdImePipe::State& s,
+                                           unsigned changes) {
+                    cb(snapshot(s), changes);
+                });
+    }
+
+    void unsubscribe() override { ModavdImePipe::removeStateCallback(mId); }
+    State getState() const override { return snapshot(ModavdImePipe::getState()); }
+    void setTextMode(bool on) override { ModavdImePipe::setTextMode(on); }
+    bool sendCommit(const std::string& text) override {
+        return ModavdImePipe::sendCommit(text);
+    }
+    bool sendPreedit(int32_t cursor, const std::string& text) override {
+        return ModavdImePipe::sendPreedit(cursor, text);
+    }
+    bool sendFinishComposing() override {
+        return ModavdImePipe::sendFinishComposing();
+    }
+    bool sendKey(uint32_t keycode, uint32_t metaState, uint8_t action) override {
+        return ModavdImePipe::sendKey(keycode, metaState, action);
+    }
+    bool sendDelete(int32_t before, int32_t after) override {
+        return ModavdImePipe::sendDelete(before, after);
+    }
+
+private:
+    static State snapshot(const ModavdImePipe::State& s) {
+        return {s.connected, s.version, s.active, s.inputType, s.imeOptions,
+                s.hasCursor, s.cursorLeft, s.cursorTop, s.cursorRight,
+                s.cursorBottom, s.textMode};
+    }
+    int mId = 0;
+};
+
+}  // namespace
+
 // How often the engine's gRPC channel is checked while shutting down in
 // decoupled client mode, and how many failed checks in a row mean that the
 // engine is gone. The kill guard that started with the shutdown stays as the
@@ -189,6 +237,11 @@ constexpr int kEngineDownPollsToQuit = 10;  // 5 seconds
 static bool isDecoupledClient() {
     const auto* opts = getConsoleAgents()->settings->android_cmdLineOptions();
     return opts->fishtank && opts->fishtank[0];
+}
+
+static bool usesFishtankIme() {
+    return isDecoupledClient() &&
+           getConsoleAgents()->settings->android_cmdLineOptions()->grpc_ui;
 }
 
 static int parseAdbServerPort(const char* value) {
@@ -1198,12 +1251,25 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
         mKeymap->reload();
     }
 #endif
-    // Follow what the guest input method reports. The callback runs on the
-    // thread that holds the VM lock; the destructor removes it before |this|
-    // goes away. The cursor QRect carries the guest's left, top, right and
-    // bottom as they are.
-    mHostImeCallbackId = ModavdImePipe::addStateCallback(
-            [this](const ModavdImePipe::State& state, unsigned changes) {
+    // 独立窗口由 fishtank 在界面初始化之后安装自己的传输。
+    if (!usesFishtankIme()) {
+        setHostImeTransport(std::make_unique<PipeImeTransport>());
+    }
+}
+
+void EmulatorQtWindow::setHostImeTransport(
+        std::unique_ptr<HostImeTransport> transport) {
+    if (mHostIme) {
+        mHostIme->unsubscribe();
+        setHostImeTextMode(false);
+    }
+    mHostIme = std::move(transport);
+    if (!mHostIme) {
+        return;
+    }
+    // 经典管道回调来自持有 VM 锁的线程，仍通过原信号回到界面线程。
+    mHostIme->subscribe(
+            [this](const HostImeTransport::State& state, unsigned changes) {
                 const QRect cursor(QPoint(state.cursorLeft, state.cursorTop),
                                    QPoint(state.cursorRight, state.cursorBottom));
                 emit runOnUiThread([this, connected = state.connected,
@@ -1230,7 +1296,10 @@ EmulatorQtWindow::~EmulatorQtWindow() {
     // adb commands of the safe shutdown may still complete; they no longer
     // reach the window.
     mSafeShutdown->detach();
-    ModavdImePipe::removeStateCallback(mHostImeCallbackId);
+    if (mHostIme) {
+        mHostIme->unsubscribe();
+        mHostIme.reset();
+    }
     if (mApkInstallCommand) {
         mApkInstallCommand->cancel();
     }
@@ -1449,6 +1518,9 @@ void EmulatorQtWindow::closeEvent(QCloseEvent* event) {
 
     const bool alreadyClosed = mClosed;
     mClosed = true;
+    if (usesFishtankIme()) {
+        setHostImeTransport(nullptr);
+    }
     sClosed = true;
     crashhandler_exitmode(__FUNCTION__);
 
@@ -4025,9 +4097,9 @@ void EmulatorQtWindow::onHostImeState(bool connected,
     mHostImeHasCursor = hasCursor;
     mHostImeGuestCursor = guestCursor;
 #ifdef _WIN32
-    if (!connected || !active || (changes & ModavdImePipe::kFocusChanged))
+    if (!connected || !active || (changes & HostImeTransport::kFocusChanged))
         mKeymapGameOverride = false;
-    if (mKeymap && !connected && (changes & ModavdImePipe::kConnectionChanged))
+    if (mKeymap && !connected && (changes & HostImeTransport::kConnectionChanged))
         mKeymap->inputLost();
     const bool textMode = connected && active && !mKeymapGameOverride;
 #else
@@ -4035,11 +4107,16 @@ void EmulatorQtWindow::onHostImeState(bool connected,
     // keycode forwarding on, so they would reach the guest twice.
     const bool textMode = false;
 #endif
+    // 两个编辑框之间未必有 inactive。切换时丢弃上一个框的宿主组字。
+    if (textMode && mHostImeComposing &&
+        (changes & HostImeTransport::kFocusChanged) && usesFishtankIme()) {
+        setHostImeTextMode(false);
+    }
     if (textMode != mHostImeTextMode) {
         setHostImeTextMode(textMode);
     } else if (mHostImeTextMode &&
-               (changes & (ModavdImePipe::kFocusChanged |
-                           ModavdImePipe::kCursorChanged))) {
+               (changes & (HostImeTransport::kFocusChanged |
+                           HostImeTransport::kCursorChanged))) {
         QGuiApplication::inputMethod()->update(Qt::ImHints |
                                                Qt::ImCursorRectangle);
     }
@@ -4095,7 +4172,7 @@ void EmulatorQtWindow::setHostImeTextMode(bool on) {
         mContainer.setAttribute(Qt::WA_InputMethodEnabled, false);
     }
     inputMethod->update(Qt::ImEnabled | Qt::ImHints | Qt::ImCursorRectangle);
-    ModavdImePipe::setTextMode(on);
+    mHostIme->setTextMode(on);
     D("%s: host IME text mode %s", __func__, on ? "on" : "off");
 }
 
@@ -4245,7 +4322,8 @@ bool EmulatorQtWindow::hostImeSendKey(const QKeyEvent& event) {
         std::all_of(text.begin(), text.end(), [](QChar c) {
             return c.unicode() >= 0x20 && c.unicode() != 0x7f;
         })) {
-        return ModavdImePipe::sendCommit(text.toStdString());
+        // 独立窗口丢弃断线或队满时的文字和编辑键，不能再转给游戏。
+        return mHostIme->sendCommit(text.toStdString()) || usesFishtankIme();
     }
 
     // Editing keys, and Ctrl(+Shift)+letter. A dead key followed by Enter,
@@ -4289,8 +4367,8 @@ bool EmulatorQtWindow::hostImeSendKey(const QKeyEvent& event) {
     if (alt) {
         metaState |= kAndroidMetaAltOn;
     }
-    return ModavdImePipe::sendKey(keycode, metaState,
-                                  ModavdImePipe::kKeyDownUp);
+    return mHostIme->sendKey(keycode, metaState, HostImeTransport::kKeyDownUp) ||
+           usesFishtankIme();
 }
 
 void EmulatorQtWindow::hostImeNativeKeyDown(quint32 nativeScancode,
@@ -4366,13 +4444,13 @@ void EmulatorQtWindow::handleInputMethodEvent(QInputMethodEvent* event) {
         const int start = event->replacementStart();
         const int length = event->replacementLength();
         if (!mHostImeComposing && start <= 0 && length >= -start) {
-            ModavdImePipe::sendDelete(-start, length + start);
+            mHostIme->sendDelete(-start, length + start);
         } else {
             dwarning("host IME: replacement %d+%d not applied", start, length);
         }
     }
     if (!commit.isEmpty()) {
-        ModavdImePipe::sendCommit(commit.toStdString());
+        mHostIme->sendCommit(commit.toStdString());
         mHostImeComposing = false;
     }
     if (!preedit.isEmpty()) {
@@ -4383,11 +4461,11 @@ void EmulatorQtWindow::handleInputMethodEvent(QInputMethodEvent* event) {
                 break;
             }
         }
-        ModavdImePipe::sendPreedit(cursor, preedit.toStdString());
+        mHostIme->sendPreedit(cursor, preedit.toStdString());
         mHostImeComposing = true;
     } else if (commit.isEmpty() && mHostImeComposing) {
-        ModavdImePipe::sendPreedit(-1, std::string());
-        ModavdImePipe::sendFinishComposing();
+        mHostIme->sendPreedit(-1, std::string());
+        mHostIme->sendFinishComposing();
         mHostImeComposing = false;
     }
 }
@@ -5282,6 +5360,9 @@ void EmulatorQtWindow::hideForSafeShutdown() {
     // The windows go away at once; Android keeps shutting down behind them
     // and the process exits on its own (or after the bounded sync).
     mHiddenForSafeShutdown = true;
+    if (usesFishtankIme()) {
+        setHostImeTransport(nullptr);
+    }
     mContainer.hideModalOverlay();
     if (mToolWindow) {
         mToolWindow->hide();

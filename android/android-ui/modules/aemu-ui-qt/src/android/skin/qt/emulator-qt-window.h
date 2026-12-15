@@ -70,6 +70,7 @@ class EmulatorWindow;
 typedef struct SkinSurface SkinSurface;
 class SkinSurfaceBitmap;
 class SwipeGesture;
+class HostImeTransport;
 
 class CarClusterWindow;
 class CarClusterConnector;
@@ -306,9 +307,11 @@ public:
     void handleMouseWheelEvent(int delta, Qt::Orientation orientation);
     void handleKeyEvent(SkinEventType type, const QKeyEvent& event);
 
+    void setHostImeTransport(std::unique_ptr<HostImeTransport> transport);
+
     // Host IME text mode: while the guest input method (ModAVD Host Input)
     // reports an editable text field, typed text and composition from the
-    // host's own input method go to it over the modavd_ime pipe. UI thread.
+    // host's own input method go to it via the selected transport. UI thread.
     bool isHostImeTextMode() const { return mHostImeTextMode; }
     void handleInputMethodEvent(QInputMethodEvent* event);
     // An invalid value means the query is not the host IME's to answer.
@@ -653,7 +656,7 @@ private:
     std::unordered_set<int> mHeldModifiers;
 
     // Host IME text mode state, see isHostImeTextMode().
-    int mHostImeCallbackId = 0;
+    std::unique_ptr<HostImeTransport> mHostIme;
     bool mHostImeTextMode = false;
     bool mHostImeResetting = false;  // inside QInputMethod::reset()
     bool mHostImeComposing = false;  // the guest has composing text from us
