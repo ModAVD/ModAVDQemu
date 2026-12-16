@@ -45,6 +45,7 @@ public:
         // button is an ordinary client one, while the two are equal.
         int maxButtonLeft = 0;
         int maxButtonRight = 0;
+        android::lean_window::Rect appTabs = {};
         // The guest screen's width / height; 0 while it is not known.
         double guestAspect = 0;
         // The smallest guest screen, in device pixels.

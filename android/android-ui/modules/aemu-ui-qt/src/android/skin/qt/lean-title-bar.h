@@ -13,6 +13,10 @@
 // limitations under the License.
 #pragma once
 
+#include <QHash>
+#include <QIcon>
+#include <QList>
+#include <QRect>
 #include <QString>
 #include <QWidget>
 
@@ -21,11 +25,13 @@
 class QEvent;
 class QFrame;
 class QLabel;
+class QMenu;
 class QPushButton;
 class QResizeEvent;
+class QShortcut;
 
 // The title bar the lean window draws itself (ModAVD#58), at the top of the
-// emulator window: the window's icon and title on the left, then volume while
+// emulator window: the window icon and title on the left, then volume while
 // the emulator plays sound (ModAVD#226), rotate (ModAVD#225), back,
 // home, a divider, minimize, maximize / restore (ModAVD#185) and close on the
 // right (lean_title_bar::items()). It shows the title and icon of the window
@@ -52,6 +58,31 @@ public:
     int buttonsLeft() const;
     void setButtonsEnabled(bool enabled);
     void setBootCovered(bool covered);
+
+    // Only the Fishtank entry point opts in. Without this, keep the original
+    // instance title and native caption, with no tab controls or shortcuts.
+    void enableAppTabs();
+
+    // Task IDs are opaque and specific to this emulator instance. An empty
+    // active ID selects the fixed Android Home tab; an unmatched ID selects
+    // nothing. The app list must not contain the Home tab.
+    struct AppTab {
+        QString id;
+        QString title;
+        QIcon icon;
+        bool closeable = true;
+    };
+    void setAppTabs(const QList<AppTab>& tabs, const QString& activeId);
+    void setAppTabsEnabled(bool enabled);
+    // Interactive part of the tab strip, relative to this widget. The empty
+    // area beside it remains native window caption.
+    QRect appTabClientRect() const;
+
+signals:
+    void appTabActivated(const QString& id);
+    void appTabClosed(const QString& id);
+
+public:
 
     QPushButton* keymapButton() const { return mKeymap; }
     // Null without sound.
@@ -95,10 +126,40 @@ private:
     void updateGuestButtons();
     void updateTitle();
     void updateIcon();
+    QPushButton* addAppTabButton(QWidget* parent, bool checkable);
+    void updateAppTabAvailability();
+    void updateAppTabRoom();
+    void layoutAppTabs();
+    void activateAppTab(const QString& id);
+    void closeAppTab(const QString& id);
+    void showAppTabOverflow();
+    QList<QPushButton*> appTabFocusOrder() const;
+    void focusAppTabs();
+
+    struct AppTabWidgets {
+        QWidget* chip = nullptr;
+        QPushButton* activate = nullptr;
+        QPushButton* close = nullptr;
+    };
 
     QWidget* mWindow;
     QLabel* mIcon = nullptr;
     QLabel* mTitle = nullptr;
+    QWidget* mTitleArea = nullptr;
+    QWidget* mAppTabControls = nullptr;
+    QPushButton* mDesktopTab = nullptr;
+    QPushButton* mAppTabsOverflow = nullptr;
+    QMenu* mAppTabsMenu = nullptr;
+    QMenu* mCloseAppTabsMenu = nullptr;
+    QShortcut* mAppTabShortcut = nullptr;
+    QList<AppTab> mAppTabs;
+    QList<QString> mOverflowAppTabs;
+    QHash<QString, AppTabWidgets> mAppTabWidgets;
+    QIcon mAppTabFallback;
+    QString mInstanceTitle;
+    QString mActiveAppTabId = QStringLiteral("unavailable");
+    bool mAppTabsEnabled = false;
+    bool mDesktopAvailable = false;
     QPushButton* mKeymap = nullptr;
     QPushButton* mVolume = nullptr;
     bool mVolumeAvailable = true;

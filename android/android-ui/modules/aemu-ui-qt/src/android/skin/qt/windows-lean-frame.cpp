@@ -270,7 +270,8 @@ bool WindowsLeanFrame::handleMessage(void* message, qintptr* result) {
                     maximized ? 0 : devicePixels(g.scale, kTopBorder),
                     maximized ? 0 : devicePixels(g.scale, kCorner),
                     g.maxButtonLeft,
-                    g.maxButtonRight};
+                    g.maxButtonRight,
+                    g.appTabs};
             const lw::Hit hit =
                     lw::hitTest(layout, GET_X_LPARAM(msg->lParam) - visible.left,
                                 GET_Y_LPARAM(msg->lParam) - visible.top);
