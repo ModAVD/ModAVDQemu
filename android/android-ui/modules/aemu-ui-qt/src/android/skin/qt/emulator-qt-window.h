@@ -251,6 +251,10 @@ public:
     QPoint contentOffset() const;
 
     android::emulation::AdbInterface* getAdbInterface() const;
+    // The private adb server port for this window's adb commands:
+    // -adb-server-port, else ANDROID_ADB_SERVER_PORT; empty when neither
+    // names a usable private port (never 5037).
+    std::string adbServerPort() const;
     void startSafeShutdown();
     void hideForSafeShutdown();
     bool safeShutdownInProgress() const;

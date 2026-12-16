@@ -26,7 +26,6 @@
 #include <string>
 #include <utility>
 
-#include "android/base/system/System.h"
 #include "android/emulation/control/adb/AdbInterface.h"
 #include "android/lean-title-bar-logic.h"
 #include "android/skin/EmulatorSkin.h"
@@ -65,12 +64,16 @@ void postToUi(QPointer<LeanRotateControl> control,
 
 LeanRotateControl::LeanRotateControl(LeanTitleBar* titleBar,
                                      AdbGetter adb,
+                                     std::string adbServerPort,
                                      TargetGetter target,
                                      WindowRotator rotateWindow,
                                      InitialRotation initialRotation)
     : QObject(titleBar),
       mTitleBar(titleBar),
       mAdb(std::move(adb)),
+      mAdbServerPort(tb::resolveAdbServerPort(
+              adbServerPort.empty() ? nullptr : adbServerPort.c_str(),
+              nullptr)),
       mTarget(std::move(target)),
       mRotateWindow(std::move(rotateWindow)),
       mInitialRotation(std::move(initialRotation)) {
@@ -91,9 +94,7 @@ LeanRotateControl::LeanRotateControl(LeanTitleBar* titleBar,
     connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit,
             this, &LeanRotateControl::waitForSave);
 
-    const std::string port =
-            android::base::System::get()->envGet("ANDROID_ADB_SERVER_PORT");
-    if (!tb::adbServerPortUsable(port.empty() ? nullptr : port.c_str())) {
+    if (mAdbServerPort.empty()) {
         mAdbUsable = false;
         mTitleBar->setRotateAvailable(
                 false, QString::fromUtf8("旋转屏幕：没有可用的 adb 服务，转不了"));
@@ -124,7 +125,7 @@ void LeanRotateControl::checkAvailable() {
         return;
     }
     AdbInterface* adb = mAdb ? mAdb() : nullptr;
-    if (!adb || adb->detectedAdbPath().empty()) {
+    if (!adb || adb->adbPath().empty()) {
         mAdbUsable = false;
         mTitleBar->setRotateAvailable(
                 false, QString::fromUtf8("旋转屏幕：没找到 adb，转不了"));
@@ -144,7 +145,10 @@ void LeanRotateControl::startBootSync() {
     }
     QPointer<LeanRotateControl> self(this);
     auto command = adb->runAdbCommand(
-            tb::bootUserRotationArgs(tb::guestUserRotation(mInitialRotation())),
+            tb::withAdbServerPort(
+                    mAdbServerPort,
+                    tb::bootUserRotationArgs(
+                            tb::guestUserRotation(mInitialRotation()))),
             [self](const OptionalAdbCommandResult& result) {
                 const bool success = result && result->exit_code == 0;
                 postToUi(self, [success](LeanRotateControl& control) {
@@ -198,6 +202,7 @@ void LeanRotateControl::rotate() {
                          " && wm fixed-to-user-rotation " +
                          (portrait ? "disabled" : "enabled")};
     }
+    args = tb::withAdbServerPort(mAdbServerPort, std::move(args));
     mRotating = true;
     QPointer<LeanRotateControl> self(this);
     auto command = adb->runAdbCommand(

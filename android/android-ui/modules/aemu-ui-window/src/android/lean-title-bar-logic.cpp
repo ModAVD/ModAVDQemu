@@ -62,6 +62,28 @@ bool adbServerPortUsable(const char* value) {
     return port >= 1 && port != kDefaultAdbServerPort;
 }
 
+std::string resolveAdbServerPort(const char* optionValue,
+                                 const char* envValue) {
+    const char* chosen =
+            (optionValue && *optionValue) ? optionValue : envValue;
+    if (!adbServerPortUsable(chosen)) {
+        return {};
+    }
+    long port = 0;
+    for (const char* c = chosen; *c; ++c) {
+        port = port * 10 + (*c - '0');
+    }
+    return std::to_string(port);
+}
+
+std::vector<std::string> withAdbServerPort(const std::string& port,
+                                           std::vector<std::string> args) {
+    if (!port.empty()) {
+        args.insert(args.begin(), {"-P", port});
+    }
+    return args;
+}
+
 // `cmd media_session volume --adj same` adjusts by nothing and, with --show,
 // brings up the system's volume panel, as a volume key does. On API 34 the
 // shell's own `cmd media_session volume` is turned down by AppOps

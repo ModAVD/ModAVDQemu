@@ -66,6 +66,35 @@ TEST(LeanTitleBarLogic, AdbServerPortUsable) {
     EXPECT_FALSE(tb::adbServerPortUsable("20089 "));
 }
 
+TEST(LeanTitleBarLogic, ResolveAdbServerPort) {
+    // Only -adb-server-port (decoupled fishtank without env).
+    EXPECT_EQ(tb::resolveAdbServerPort("20050", nullptr), "20050");
+    EXPECT_EQ(tb::resolveAdbServerPort("20050", ""), "20050");
+    EXPECT_EQ(tb::resolveAdbServerPort("020050", nullptr), "20050");
+    // -adb-server-port takes precedence over ANDROID_ADB_SERVER_PORT.
+    EXPECT_EQ(tb::resolveAdbServerPort("20050", "20049"), "20050");
+    // Falls back to ANDROID_ADB_SERVER_PORT when option is absent or empty.
+    EXPECT_EQ(tb::resolveAdbServerPort(nullptr, "20049"), "20049");
+    EXPECT_EQ(tb::resolveAdbServerPort("", "20049"), "20049");
+    // Explicit invalid or default-5037 option does not fall back to env.
+    EXPECT_EQ(tb::resolveAdbServerPort("5037", "20049"), "");
+    EXPECT_EQ(tb::resolveAdbServerPort("bad", "20049"), "");
+    EXPECT_EQ(tb::resolveAdbServerPort("0", "20049"), "");
+    EXPECT_EQ(tb::resolveAdbServerPort("65536", "20049"), "");
+    // Unusable env or both absent yields empty.
+    EXPECT_EQ(tb::resolveAdbServerPort(nullptr, "5037"), "");
+    EXPECT_EQ(tb::resolveAdbServerPort(nullptr, "bad"), "");
+    EXPECT_EQ(tb::resolveAdbServerPort(nullptr, nullptr), "");
+    EXPECT_EQ(tb::resolveAdbServerPort("", ""), "");
+}
+
+TEST(LeanTitleBarLogic, WithAdbServerPort) {
+    EXPECT_EQ(tb::withAdbServerPort("20050", {"shell", "id"}),
+              (std::vector<std::string>{"-P", "20050", "shell", "id"}));
+    EXPECT_EQ(tb::withAdbServerPort("", {"shell", "id"}),
+              (std::vector<std::string>{"shell", "id"}));
+}
+
 TEST(LeanTitleBarLogic, ThemeFromEnv) {
     // The manager passes MODAVD_THEME=light|dark|system (ModAVD#386).
     EXPECT_EQ(tb::themeFromEnv("light"), tb::Theme::Light);

@@ -245,30 +245,29 @@ static bool usesFishtankIme() {
            getConsoleAgents()->settings->android_cmdLineOptions()->grpc_ui;
 }
 
-static int parseAdbServerPort(const char* value) {
-    if (!value || !*value) {
-        return -1;
+static std::string resolvedAdbServerPort() {
+    const auto* opts = getConsoleAgents()->settings->android_cmdLineOptions();
+    const char* optPort = opts ? opts->adb_server_port : nullptr;
+    const std::string envPort =
+            System::get()->envGet("ANDROID_ADB_SERVER_PORT");
+    std::string port = android::lean_title_bar::resolveAdbServerPort(
+            optPort, envPort.empty() ? nullptr : envPort.c_str());
+    if (port.empty()) {
+        if (optPort && *optPort) {
+            dwarning("Ignoring invalid adb server port: %s", optPort);
+        } else if (!envPort.empty()) {
+            dwarning("Ignoring invalid adb server port: %s", envPort.c_str());
+        }
     }
-    char* end = nullptr;
-    const long port = strtol(value, &end, 0);
-    if (end == value || *end != '\0' || port <= 0 || port >= 65536) {
-        dwarning("Ignoring invalid adb server port: %s", value);
-        return -1;
-    }
-    return static_cast<int>(port);
+    return port;
 }
 
 // The adb server port for this window's adb commands in decoupled client
 // mode: -adb-server-port, else ANDROID_ADB_SERVER_PORT. -1 when neither names
-// one: adb must not fall back to 5037.
+// a usable private port: adb must not fall back to 5037.
 static int decoupledAdbServerPort() {
-    const auto* opts = getConsoleAgents()->settings->android_cmdLineOptions();
-    int port = parseAdbServerPort(opts->adb_server_port);
-    if (port <= 0) {
-        port = parseAdbServerPort(
-                System::get()->envGet("ANDROID_ADB_SERVER_PORT").c_str());
-    }
-    return port;
+    const std::string port = resolvedAdbServerPort();
+    return port.empty() ? -1 : std::stoi(port);
 }
 
 // What the safe shutdown (android/safe-shutdown.h) needs from the window. The
@@ -4891,6 +4890,10 @@ QRect EmulatorQtWindow::deviceGeometry() const {
 
 android::emulation::AdbInterface* EmulatorQtWindow::getAdbInterface() const {
     return (*mAdbInterface);
+}
+
+std::string EmulatorQtWindow::adbServerPort() const {
+    return resolvedAdbServerPort();
 }
 
 void EmulatorQtWindow::toggleZoomMode() {

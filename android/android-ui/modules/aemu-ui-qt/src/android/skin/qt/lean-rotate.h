@@ -18,6 +18,7 @@
 
 #include <functional>
 #include <memory>
+#include <string>
 
 class LeanTitleBar;
 
@@ -33,9 +34,9 @@ class AdbInterface;
 // guest's display rotation with it over adb (`settings put system
 // user_rotation`), since the manager fixes the display to the user rotation
 // and the guest does not follow the sensors. adb runs on the AdbInterface's own
-// thread and talks only to the adb server that ANDROID_ADB_SERVER_PORT names,
-// as the volume button's: without one, or without adb, the button is disabled
-// and says why.
+// thread and talks only to the adb server that -adb-server-port or
+// ANDROID_ADB_SERVER_PORT names, as the volume button's: without one, or
+// without adb, the button is disabled and says why.
 //
 // The button turns between the orientation the window started at
 // (hw.initialOrientation) and the other one. As the guest boots the control
@@ -59,6 +60,7 @@ public:
 
     LeanRotateControl(LeanTitleBar* titleBar,
                       AdbGetter adb,
+                      std::string adbServerPort,
                       TargetGetter target,
                       WindowRotator rotateWindow,
                       InitialRotation initialRotation);
@@ -82,6 +84,7 @@ private:
     QProcess mSave;
     LeanTitleBar* mTitleBar;
     AdbGetter mAdb;
+    std::string mAdbServerPort;
     TargetGetter mTarget;
     WindowRotator mRotateWindow;
     InitialRotation mInitialRotation;
