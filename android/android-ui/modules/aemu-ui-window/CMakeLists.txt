@@ -31,7 +31,8 @@ android_add_library(
 android_add_test(
   TARGET aemu-ui-safe-shutdown_unittests
   SOURCE_DIR test
-  SRC android/safe-shutdown_unittest.cpp
+  SRC android/decoupled-exit-policy_unittest.cpp
+      android/safe-shutdown_unittest.cpp
   DEPS aemu-ui-safe-shutdown
        android-emu-adb-interface
        android-emu-agents

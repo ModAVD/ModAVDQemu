@@ -468,6 +468,15 @@ void EmulatorContainer::changeEvent(QEvent* event) {
 }
 
 void EmulatorContainer::closeEvent(QCloseEvent* event) {
+    // The external engine already exited and the quit event is on its way to
+    // the main loop thread; wait for it to finish instead of starting a guest
+    // shutdown against a dead engine.
+    if (mEmulatorWindow->isMainThreadRunning() &&
+        mEmulatorWindow->engineExited()) {
+        event->ignore();
+        return;
+    }
+
     // make sure the toolWindow's close button is the only exit point
     // from qt: we could get closeEvent directly from host windowing
     // framework. Once Qt quits, the tool window may be gone already; see

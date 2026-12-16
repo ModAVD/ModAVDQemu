@@ -80,6 +80,8 @@ void SharedStreamEmulator::startStream() {
 
 void SharedStreamEmulator::stopStream() {
     if (!mIsStreaming) {
+        mReader.reset();
+        mContext.reset();
         return;
     }
 
@@ -91,6 +93,8 @@ void SharedStreamEmulator::stopStream() {
     if (mStreamThread.joinable()) {
         mStreamThread.join();
     }
+    mReader.reset();
+    mContext.reset();
 }
 
 void SharedStreamEmulator::streamLoop() {

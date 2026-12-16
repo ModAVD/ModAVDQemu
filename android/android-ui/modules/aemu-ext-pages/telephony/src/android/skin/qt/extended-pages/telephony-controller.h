@@ -31,6 +31,10 @@ using TelephonyResultCallback = std::function<void(TelephonyResponseStatus)>;
 class TelephonyController {
 public:
     static TelephonyController* get();
+    // Returns the controller if it has already been initialized, or nullptr
+    // without creating one. Used during teardown so destroying an unused page
+    // does not open a new gRPC channel to an exiting engine.
+    static TelephonyController* getIfInitialized();
 #ifdef ENABLE_QT_TESTS
     static void setForTest(std::unique_ptr<TelephonyController> controller);
     static void resetForTest();

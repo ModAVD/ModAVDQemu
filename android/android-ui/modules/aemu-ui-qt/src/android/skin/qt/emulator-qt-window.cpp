@@ -34,6 +34,7 @@
 #include "android/emulation/control/globals_agent.h"
 #include "android/emulation/control/user_event_agent.h"
 #include "android/emulation/control/utils/EmulatorGrcpClient.h"
+#include "android/decoupled-exit-policy.h"
 #include "android/emulator-safe-shutdown.h"
 #include "android/emulator-window.h"
 #include "android/hw-sensors.h"
@@ -822,6 +823,8 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
                                        SLOT(slot_adbPushCanceled()));
                   }),
       mStartedAdbStopProcess(false),
+      mDecoupledExitPolicy(std::make_unique<android::DecoupledExitPolicy>(
+              kEngineDownPollsToQuit)),
       mHaveBeenFrameless(false) {
     qRegisterMetaType<QPainter::CompositionMode>();
     qRegisterMetaType<SkinRotation>();
@@ -1296,6 +1299,13 @@ EmulatorQtWindow::~EmulatorQtWindow() {
     // adb commands of the safe shutdown may still complete; they no longer
     // reach the window.
     mSafeShutdown->detach();
+    if (mEngineExitCleanup) {
+        auto cleanup = std::move(mEngineExitCleanup);
+        cleanup();
+    }
+    if (mStreamer) {
+        mStreamer.reset();
+    }
     if (mHostIme) {
         mHostIme->unsubscribe();
         mHostIme.reset();
@@ -1459,6 +1469,10 @@ void EmulatorQtWindow::slot_gpuWarningMessageAccepted() {
 
 void EmulatorQtWindow::closeEvent(QCloseEvent* event) {
     if (mKeymap) mKeymap->inputLost();
+    if (isMainThreadRunning() && mDecoupledExitPolicy->engineExited()) {
+        event->ignore();
+        return;
+    }
     // make sure to use the close button on tool window. Once Qt quits, the
     // tool window may be gone already; see slot_clearInstance.
     if (mToolWindow && !mToolWindow->isLeanToolbar() && isMainThreadRunning() &&
@@ -1477,6 +1491,8 @@ void EmulatorQtWindow::closeEvent(QCloseEvent* event) {
 
     const bool safeShutdownEnded =
             !isMainThreadRunning() && mSafeShutdown->inProgress();
+    const bool engineExitedEnded =
+            !isMainThreadRunning() && mDecoupledExitPolicy->engineExited();
     if (safeShutdownEnded) {
         if (auto* modal = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
             modal->close();
@@ -1493,10 +1509,16 @@ void EmulatorQtWindow::closeEvent(QCloseEvent* event) {
         }
         mEngineExitTimer.stop();
         mSafeShutdown->stopped();
+    } else if (engineExitedEnded) {
+        if (auto* modal = QApplication::activeModalWidget()) {
+            modal->close();
+        }
+        dinfo("Emulator engine has exited; quitting window");
+        mEngineExitTimer.stop();
     }
 
     // make sure to use the close button on tool window
-    if (mToolWindow && !mToolWindow->shouldClose()) {
+    if (!engineExitedEnded && mToolWindow && !mToolWindow->shouldClose()) {
         event->ignore();
         return;
     }
@@ -1514,7 +1536,9 @@ void EmulatorQtWindow::closeEvent(QCloseEvent* event) {
             iter.second->setEnabled(false);
     }
 
-    saveMultidisplayToConfig();
+    if (!engineExitedEnded && !(safeShutdownEnded && isDecoupledClient())) {
+        saveMultidisplayToConfig();
+    }
 
     const bool alreadyClosed = mClosed;
     mClosed = true;
@@ -1572,16 +1596,19 @@ void EmulatorQtWindow::closeEvent(QCloseEvent* event) {
         mContainer.hide();
         mOverlay.hide();
         hide();
+        mDecoupledExitPolicy->markClosed();
         event->accept();
-        if ((mHiddenForSafeShutdown || safeShutdownEnded) && !mClearedForQuit) {
-            // The windows were hidden when the safe shutdown started, so this
-            // close is not the last visible window closing and Qt would not
-            // leave its event loop: the process would end only by the kill
-            // guard, without the normal teardown. Quit here, as the hidden
-            // window mode does in EmulatorContainer::closeEvent. The windows
-            // stay up when Windows ends the session; quit then too rather
-            // than count on Qt seeing them close. Not when Qt is quitting
-            // already and closing the windows itself.
+        if ((mHiddenForSafeShutdown || safeShutdownEnded || engineExitedEnded) &&
+            !mClearedForQuit) {
+            // The windows were hidden when the safe shutdown started (or may
+            // already be hidden when the external engine exits), so this close
+            // is not the last visible window closing and Qt would not leave
+            // its event loop: the process would end only by the kill guard or
+            // manager timeout, without normal teardown. Quit here, as the
+            // hidden window mode does in EmulatorContainer::closeEvent. The
+            // windows stay up when Windows ends the session; quit then too
+            // rather than count on Qt seeing them close. Not when Qt is
+            // quitting already and closing the windows itself.
             qApp->quit();
         }
     }
@@ -2345,7 +2372,8 @@ void EmulatorQtWindow::slot_updateGuestScreen(const QImage& frame) {
 }
 
 void EmulatorQtWindow::show() {
-    if (mClosed || mHiddenForSafeShutdown) {
+    if (mClosed || mHiddenForSafeShutdown ||
+        mDecoupledExitPolicy->engineExited()) {
         return;
     }
     mContainer.show();
@@ -2653,6 +2681,15 @@ void EmulatorQtWindow::slot_clearInstance() {
     // windows itself, after the tool window below is gone: the close events
     // must not read the tool window or quit again.
     mClearedForQuit = true;
+    mDecoupledExitPolicy->markClosed();
+    mEngineExitTimer.stop();
+    if (mEngineExitCleanup) {
+        auto cleanup = std::move(mEngineExitCleanup);
+        cleanup();
+    }
+    if (mStreamer) {
+        mStreamer.reset();
+    }
 #ifndef __APPLE__
     if (mToolWindow) {
         delete mToolWindow;
@@ -3102,7 +3139,8 @@ void EmulatorQtWindow::slot_showWindow(SkinSurface* surface,
                                        QRect rect,
                                        QSemaphore* semaphore) {
     QSemaphoreReleaser semReleaser(semaphore);
-    if (mClosed || mHiddenForSafeShutdown) {
+    if (mClosed || mHiddenForSafeShutdown ||
+        mDecoupledExitPolicy->engineExited()) {
         return;
     }
     if (getConsoleAgents()
@@ -5324,6 +5362,10 @@ bool EmulatorQtWindow::safeShutdownInProgress() const {
     return mSafeShutdown->inProgress();
 }
 
+bool EmulatorQtWindow::engineExited() const {
+    return mDecoupledExitPolicy->engineExited();
+}
+
 void EmulatorQtWindow::startSafeShutdown() {
     mSafeShutdown->start();
     // In decoupled client mode the engine runs in another process. The gRPC
@@ -5331,8 +5373,8 @@ void EmulatorQtWindow::startSafeShutdown() {
     // engine is gone and there is nothing left to wait for. The kill guard
     // that start() armed stays as the timeout fallback.
     const auto* opts = getConsoleAgents()->settings->android_cmdLineOptions();
-    if (opts->fishtank && opts->fishtank[0]) {
-        mEngineDownPolls = 0;
+    if (opts->fishtank && opts->fishtank[0] &&
+        mDecoupledExitPolicy->onSafeShutdownStarted()) {
         mEngineExitTimer.start();
     }
 }
@@ -5341,16 +5383,45 @@ void EmulatorQtWindow::pollEngineExit() {
     auto client = android::emulation::control::EmulatorGrpcClient::me();
     // An idle channel is asked to connect, so the next poll sees whether the
     // endpoint is still there.
-    if (client && client->isChannelUp(/*tryConnect=*/true)) {
-        mEngineDownPolls = 0;
+    const bool channelUp = client && client->isChannelUp(/*tryConnect=*/true);
+    bool stopTimer = false;
+    const auto action =
+            mDecoupledExitPolicy->onChannelPoll(channelUp, &stopTimer);
+    if (stopTimer) {
+        mEngineExitTimer.stop();
+    }
+    if (action == android::DecoupledExitPolicy::Action::QuitActiveShutdown) {
+        dinfo("Safe toolbar shutdown: the emulator engine is gone; quitting");
+        queueQuitEvent();
+    }
+}
+
+void EmulatorQtWindow::setEngineExitCleanup(std::function<void()> cleanup) {
+    mEngineExitCleanup = std::move(cleanup);
+}
+
+void EmulatorQtWindow::notifyEngineExited() {
+    QMetaObject::invokeMethod(
+            this, [this] { onEngineExited(); }, Qt::QueuedConnection);
+}
+
+void EmulatorQtWindow::onEngineExited() {
+    if (mClearedForQuit || mClosed) {
         return;
     }
-    if (++mEngineDownPolls < kEngineDownPollsToQuit) {
+    bool stopTimer = false;
+    const auto action = mDecoupledExitPolicy->onProcessExited(&stopTimer);
+    if (stopTimer) {
+        mEngineExitTimer.stop();
+    }
+    if (action == android::DecoupledExitPolicy::Action::None) {
         return;
     }
-    mEngineExitTimer.stop();
-    dinfo("Safe toolbar shutdown: the emulator engine is gone; quitting");
-    queueQuitEvent();
+    if (isMainThreadRunning()) {
+        queueQuitEvent();
+    } else {
+        mContainer.close();
+    }
 }
 
 void EmulatorQtWindow::hideForSafeShutdown() {

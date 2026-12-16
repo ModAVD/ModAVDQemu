@@ -66,6 +66,12 @@ static std::mutex sMutex;
 }  // namespace
 
 // static
+TelephonyController* TelephonyController::getIfInitialized() {
+    std::lock_guard<std::mutex> lock(sMutex);
+    return sInstance;
+}
+
+// static
 TelephonyController* TelephonyController::get() {
     std::lock_guard<std::mutex> lock(sMutex);
     if (!sInstance) {

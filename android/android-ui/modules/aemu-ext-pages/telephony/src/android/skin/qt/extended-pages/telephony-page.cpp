@@ -82,7 +82,9 @@ TelephonyPage::TelephonyPage(QWidget* parent)
 }
 
 TelephonyPage::~TelephonyPage() {
-    TelephonyController::get()->setCallStateCallback(nullptr);
+    if (auto* controller = TelephonyController::getIfInitialized()) {
+        controller->setCallStateCallback(nullptr);
+    }
 }
 
 void TelephonyPage::showEvent(QShowEvent* event) {
