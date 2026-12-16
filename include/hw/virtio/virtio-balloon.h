@@ -71,6 +71,9 @@ struct VirtIOBalloon {
     uint32_t host_features;
 
     uint32_t poison_val;
+#ifdef _WIN32
+    uint64_t win32_reported_bytes; /* Host diagnostics, not migrated. */
+#endif
 
     /* State of the resettable container */
     ResettableState reset_state;

@@ -547,6 +547,10 @@ int qemu_daemon(int nochdir, int noclose);
 void *qemu_anon_ram_alloc(size_t size, uint64_t *align, bool shared,
                           bool noreserve);
 void qemu_anon_ram_free(void *ptr, size_t size);
+#ifdef _WIN32
+/* Reported private pages only: neither zero fill nor decommit is implied. */
+bool qemu_win32_trim_reported_pages(void *addr, size_t size, bool preserve);
+#endif
 int qemu_shm_alloc(size_t size, Error **errp);
 
 #ifdef _WIN32

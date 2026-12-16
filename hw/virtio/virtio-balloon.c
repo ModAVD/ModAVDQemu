@@ -338,6 +338,41 @@ static void balloon_stats_set_poll_interval(Object *obj, Visitor *v,
     balloon_stats_change_timer(s, 0);
 }
 
+#ifdef _WIN32
+static void balloon_report_win32(VirtIOBalloon *dev, RAMBlock *rb,
+                                 void *addr, size_t size)
+{
+    VirtIODevice *vdev = VIRTIO_DEVICE(dev);
+    uint64_t before = dev->win32_reported_bytes;
+    bool preserve;
+
+    /* Only anonymous private RAM allocated by QEMU, not caller-owned RAM. */
+    if (!virtio_vdev_has_feature(vdev, VIRTIO_BALLOON_F_REPORTING) ||
+        rb->fd != -1 || rb->guest_memfd != -1 ||
+        (rb->flags & ~(RAM_MIGRATABLE | RAM_RESIZEABLE)) ||
+        !size || !QEMU_PTR_IS_ALIGNED(addr, qemu_ram_pagesize(rb))) {
+        return;
+    }
+
+    /* Even a negotiated poison value of zero must survive the report. */
+    preserve = virtio_vdev_has_feature(vdev, VIRTIO_BALLOON_F_PAGE_POISON);
+    if (!qemu_win32_trim_reported_pages(addr, size, preserve)) {
+        return;
+    }
+
+    /*
+     * Keep this capability marker in the binary for the launcher. Count
+     * accepted reports, not savings: the guest may report a page again.
+     */
+    dev->win32_reported_bytes += size;
+    if (!before || (before >> 30) != (dev->win32_reported_bytes >> 30)) {
+        info_report("modavd:win32-balloon-report-v1: %" PRIu64
+                    " bytes reported (%s)", dev->win32_reported_bytes,
+                    preserve ? "preserve" : "discard");
+    }
+}
+#endif
+
 static void virtio_balloon_handle_report(VirtIODevice *vdev, VirtQueue *vq)
 {
     VirtIOBalloon *dev = VIRTIO_BALLOON(vdev);
@@ -347,11 +382,9 @@ static void virtio_balloon_handle_report(VirtIODevice *vdev, VirtQueue *vq)
         unsigned int i;
 
         /*
-         * When we discard the page it has the effect of removing the page
-         * from the hypervisor itself and causing it to be zeroed when it
-         * is returned to us. So we must not discard the page if it is
-         * accessible by another device or process, or if the guest is
-         * expecting it to retain a non-zero value.
+         * Do not discard if another device or process needs these pages,
+         * or if the guest expects a non-zero value. Generic discard returns
+         * zeroes; Win32 must handle negotiated zero poison separately.
          */
         if (virtio_balloon_inhibited() || dev->poison_val) {
             goto skip_element;
@@ -385,11 +418,16 @@ static void virtio_balloon_handle_report(VirtIODevice *vdev, VirtQueue *vq)
              * regions that overrun the end of the RAMBlock.
              */
             if (!QEMU_IS_ALIGNED(ram_offset | size, qemu_ram_pagesize(rb)) ||
-                (ram_offset + size) > qemu_ram_get_used_length(rb)) {
+                size > qemu_ram_get_used_length(rb) ||
+                ram_offset > qemu_ram_get_used_length(rb) - size) {
                 continue;
             }
 
+#ifdef _WIN32
+            balloon_report_win32(dev, rb, addr, size);
+#else
             ram_block_discard_range(rb, ram_offset, size);
+#endif
         }
 
 skip_element:
