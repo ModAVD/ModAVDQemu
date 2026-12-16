@@ -19,7 +19,6 @@
 #include <string>
 #include <utility>
 
-#include "android/base/system/System.h"
 #include "android/emulation/control/adb/AdbInterface.h"
 #include "android/lean-title-bar-logic.h"
 #include "android/skin/qt/lean-title-bar.h"
@@ -34,14 +33,19 @@ constexpr int kAdbTimeoutMs = 5000;
 
 }  // namespace
 
-LeanVolumeControl::LeanVolumeControl(LeanTitleBar* titleBar, AdbGetter adb)
-    : QObject(titleBar), mTitleBar(titleBar), mAdb(std::move(adb)) {
+LeanVolumeControl::LeanVolumeControl(LeanTitleBar* titleBar,
+                                     AdbGetter adb,
+                                     std::string adbServerPort)
+    : QObject(titleBar),
+      mTitleBar(titleBar),
+      mAdb(std::move(adb)),
+      mAdbServerPort(tb::resolveAdbServerPort(
+              adbServerPort.empty() ? nullptr : adbServerPort.c_str(),
+              nullptr)) {
     connect(mTitleBar->volumeButton(), &QPushButton::clicked, this,
             &LeanVolumeControl::showPanel);
 
-    const std::string port =
-            android::base::System::get()->envGet("ANDROID_ADB_SERVER_PORT");
-    if (!tb::adbServerPortUsable(port.empty() ? nullptr : port.c_str())) {
+    if (mAdbServerPort.empty()) {
         mTitleBar->setVolumeAvailable(
                 false, QString::fromUtf8("音量：没有可用的 adb 服务，调不了"));
     }
@@ -52,7 +56,7 @@ void LeanVolumeControl::checkAvailable() {
         return;
     }
     AdbInterface* adb = mAdb ? mAdb() : nullptr;
-    if (!adb || adb->detectedAdbPath().empty()) {
+    if (!adb || adb->adbPath().empty()) {
         mTitleBar->setVolumeAvailable(
                 false, QString::fromUtf8("音量：没找到 adb，调不了"));
     }
@@ -60,11 +64,11 @@ void LeanVolumeControl::checkAvailable() {
 
 void LeanVolumeControl::showPanel() {
     AdbInterface* adb = mAdb ? mAdb() : nullptr;
-    if (!adb) {
+    if (!adb || mAdbServerPort.empty()) {
         return;
     }
     // The panel is the answer; the command's own result says nothing more.
-    adb->runAdbCommand(tb::showVolumePanelArgs(),
-                       [](const OptionalAdbCommandResult&) {}, kAdbTimeoutMs,
-                       false);
+    adb->runAdbCommand(
+            tb::withAdbServerPort(mAdbServerPort, tb::showVolumePanelArgs()),
+            [](const OptionalAdbCommandResult&) {}, kAdbTimeoutMs, false);
 }

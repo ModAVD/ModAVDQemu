@@ -16,6 +16,7 @@
 #include <QObject>
 
 #include <functional>
+#include <string>
 
 class LeanTitleBar;
 
@@ -29,15 +30,18 @@ class AdbInterface;
 // volume panel for the media stream, as a volume key does, over adb (`cmd
 // media_session volume --show --adj same`). adb runs on the AdbInterface's own
 // thread, so the window does not wait for it. It talks only to the adb server
-// that ANDROID_ADB_SERVER_PORT names (the manager's own), never to 5037:
-// without one, or without adb, the button is disabled and says why.
+// that -adb-server-port or ANDROID_ADB_SERVER_PORT names (the manager's own),
+// never to 5037: without one, or without adb, the button is disabled and says
+// why.
 class LeanVolumeControl : public QObject {
     Q_OBJECT
 
 public:
     using AdbGetter = std::function<android::emulation::AdbInterface*()>;
 
-    LeanVolumeControl(LeanTitleBar* titleBar, AdbGetter adb);
+    LeanVolumeControl(LeanTitleBar* titleBar,
+                      AdbGetter adb,
+                      std::string adbServerPort);
 
     // Disables the button when there is no adb or no adb server of the
     // manager's to talk to. Asks the AdbInterface, so it is called once the
@@ -49,4 +53,5 @@ private:
 
     LeanTitleBar* mTitleBar;
     AdbGetter mAdb;
+    std::string mAdbServerPort;
 };

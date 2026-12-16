@@ -44,10 +44,22 @@ std::vector<Item> items(bool volumeShown);
 // is the -audio value, null when not given.
 bool volumeButtonShown(const char* audioBackend, bool noAudio);
 
-// Whether ANDROID_ADB_SERVER_PORT (|value|, null when not set) names an adb
-// server the volume control may talk to: a decimal port in 1..65535 other than
-// adb's default 5037, which the emulator must neither use nor start.
+// Whether an adb server port string (|value|, null when not set) names an adb
+// server the title-bar controls may talk to: a decimal port in 1..65535 other
+// than adb's default 5037, which the emulator must neither use nor start.
 bool adbServerPortUsable(const char* value);
+
+// Resolves the adb server port from -adb-server-port (|optionValue|) and
+// ANDROID_ADB_SERVER_PORT (|envValue|). -adb-server-port takes precedence when
+// non-empty; an unusable explicit -adb-server-port does not fall back to the
+// environment. Returns the canonical decimal port string, or empty when
+// neither names a usable private port.
+std::string resolveAdbServerPort(const char* optionValue,
+                                 const char* envValue);
+
+// Prepends {"-P", port} to |args| when |port| is non-empty.
+std::vector<std::string> withAdbServerPort(const std::string& port,
+                                           std::vector<std::string> args);
 
 // The adb arguments that bring up Android's own volume panel for the media
 // stream (STREAM_MUSIC) without changing the volume, as the volume button's

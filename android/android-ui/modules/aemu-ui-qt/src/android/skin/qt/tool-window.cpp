@@ -997,7 +997,8 @@ void ToolWindow::createLeanTitleBar() {
     if (volumeShown) {
         EmulatorQtWindow* window = mEmulatorWindow;
         auto* volume = new LeanVolumeControl(
-                mLeanTitleBar, [window] { return window->getAdbInterface(); });
+                mLeanTitleBar, [window] { return window->getAdbInterface(); },
+                window->adbServerPort());
         // The AdbInterface finds adb when it is first asked for; ask once
         // the window is up.
         QTimer::singleShot(0, volume, [volume] { volume->checkAvailable(); });
@@ -1010,6 +1011,7 @@ void ToolWindow::createLeanTitleBar() {
         EmulatorQtWindow* window = mEmulatorWindow;
         auto* rotate = new LeanRotateControl(
                 mLeanTitleBar, [window] { return window->getAdbInterface(); },
+                window->adbServerPort(),
                 [window] {
                     return android::lean_title_bar::rotateButtonTarget(
                             window->skinRotation(),
@@ -1076,12 +1078,13 @@ void ToolWindow::rotateLeanWindow(int rotation) {
     // Boot sync has finished. An app may override the user rotation, so turn
     // the skin only when the default display actually changes.
     auto* adb = mEmulatorWindow->getAdbInterface();
-    if (!adb || adb->serialString().empty()) {
+    const std::string port = mEmulatorWindow->adbServerPort();
+    if (!adb || adb->serialString().empty() || port.empty()) {
         return;
     }
     mWatchingLeanRotation = true;
     watchLeanDisplayRotation(this, QString::fromStdString(adb->adbPath()),
-            qEnvironmentVariable("ANDROID_ADB_SERVER_PORT"),
+            QString::fromStdString(port),
             QString::fromStdString(adb->serialString()), [this](int rotation) {
         const auto skin = static_cast<SkinRotation>((4 - rotation) % 4);
         mEmulatorWindow->followGuestRotation(skin);
