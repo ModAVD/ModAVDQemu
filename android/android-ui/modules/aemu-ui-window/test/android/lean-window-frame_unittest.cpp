@@ -42,6 +42,36 @@ TEST(LeanWindowFrame, HitTestTitleBar) {
     EXPECT_EQ(at(100, 32), Hit::Client);        // guest screen below
 }
 
+TEST(LeanWindowFrame, AppTabsAreClientButBlankCaptionAndResizeStayNative) {
+    auto l = kLayout;
+    l.appTabs = {10, 4, 290, 32};
+    l.maxButtonLeft = 630;
+    l.maxButtonRight = 670;
+    EXPECT_EQ(lw::hitTest(l, 9, 16), Hit::Caption);
+    EXPECT_EQ(lw::hitTest(l, 10, 16), Hit::Client);  // fixed Home
+    EXPECT_EQ(lw::hitTest(l, 289, 16), Hit::Client);  // close/overflow
+    EXPECT_EQ(lw::hitTest(l, 290, 16), Hit::Caption);  // drag and double-click
+    EXPECT_EQ(lw::hitTest(l, 21, 3), Hit::Top);
+    EXPECT_EQ(lw::hitTest(l, 11, 3), Hit::TopLeft);
+    EXPECT_EQ(lw::hitTest(l, 4, 16), Hit::Left);
+    EXPECT_EQ(lw::hitTest(l, 635, 16), Hit::MaxButton);
+    EXPECT_EQ(lw::hitTest(l, 719, 16), Hit::Right);
+}
+
+TEST(LeanWindowFrame, AppTabsAtFractionalDpiAndMaximized) {
+    lw::Layout l = {1080, 1968, 48, 827, 8, 6, 24,
+                    946, 1005, {15, 6, 435, 48}};
+    EXPECT_EQ(lw::hitTest(l, 15, 6), Hit::Client);
+    EXPECT_EQ(lw::hitTest(l, 434, 47), Hit::Client);
+    EXPECT_EQ(lw::hitTest(l, 435, 47), Hit::Caption);
+    EXPECT_EQ(lw::hitTest(l, 250, 5), Hit::Top);
+    EXPECT_EQ(lw::hitTest(l, 950, 6), Hit::MaxButton);
+    l.border = l.topBorder = l.corner = 0;
+    EXPECT_EQ(lw::hitTest(l, 250, 5), Hit::Caption);
+    EXPECT_EQ(lw::hitTest(l, 250, 6), Hit::Client);
+    EXPECT_EQ(lw::hitTest(l, 950, 0), Hit::MaxButton);
+}
+
 TEST(LeanWindowFrame, HitTestGuestScreen) {
     EXPECT_EQ(at(360, 600), Hit::Client);
     EXPECT_EQ(at(5, 600), Hit::Client);

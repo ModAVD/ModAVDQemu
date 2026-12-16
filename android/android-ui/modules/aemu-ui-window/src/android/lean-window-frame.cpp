@@ -66,7 +66,14 @@ Hit hitTest(const Layout& l, int x, int y) {
                        : (nearBottom ? Hit::BottomRight : Hit::Right);
     }
     if (y < l.titleHeight) {
-        return x >= l.buttonsLeft ? buttonAt(l, x) : Hit::Caption;
+        if (x >= l.buttonsLeft) {
+            return buttonAt(l, x);
+        }
+        const Rect& tabs = l.appTabs;
+        return x >= tabs.left && x < tabs.right &&
+                       y >= tabs.top && y < tabs.bottom
+                       ? Hit::Client
+                       : Hit::Caption;
     }
     return Hit::Client;
 }

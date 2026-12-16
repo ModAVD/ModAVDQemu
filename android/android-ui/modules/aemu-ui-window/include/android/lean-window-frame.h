@@ -73,12 +73,15 @@ struct Layout {
     // the title bar, inside the buttons; none while the two are equal.
     int maxButtonLeft = 0;
     int maxButtonRight = 0;
+    // Interactive app tabs on the left of the caption. A half-open rectangle
+    // in device pixels, empty when the title bar has no tabs.
+    Rect appTabs = {};
 };
 
 // What is under the point (x, y) of the window: a resize band, the part of the
 // title bar that moves the window, the maximize / restore button, or the
-// client (the other buttons, the guest screen). The buttons stay clickable
-// except in the bands of the corners and along the right edge.
+// client (the other buttons, the app tabs, the guest screen). The app tabs
+// never override native resize bands; the window buttons keep their hit zones.
 Hit hitTest(const Layout& layout, int x, int y);
 
 // The maximize / restore button (ModAVD#185) shows what a click does: maximize

@@ -29,6 +29,15 @@ android_add_executable(
       opengles.cpp
       main.cpp)
 
+# Application tabs belong to the Windows Fishtank window, not the shared
+# Classic emulator or the headless Next backend.
+if(WIN32)
+  target_sources(fishtank PRIVATE
+    app-tabs/fishtank-app-tabs.cpp
+    app-tabs/modavd-app-task-model.cpp
+    app-tabs/modavd-app-tasks.cpp)
+endif()
+
 target_compile_options(fishtank PRIVATE -Wmissing-field-initializers -Werror=missing-field-initializers)
 
 if(APPLE)

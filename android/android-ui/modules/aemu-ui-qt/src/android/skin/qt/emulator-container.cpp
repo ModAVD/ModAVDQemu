@@ -106,6 +106,16 @@ static WindowsLeanFrame::Geometry leanFrameGeometry(
             window->toolWindow() ? window->toolWindow()->leanTitleBar() : nullptr;
     g.buttonsLeft = device(titleBar ? titleBar->buttonsLeft()
                                     : container->width());
+    if (titleBar && titleBar->isVisible()) {
+        const QRect tabs = titleBar->appTabClientRect();
+        if (!tabs.isEmpty()) {
+            // Scale both edges, not width/height, so adjacent zones agree at
+            // fractional DPI. QRect::right()/bottom() are inclusive.
+            g.appTabs = {device(tabs.x()), device(tabs.y()),
+                         device(tabs.x() + tabs.width()),
+                         device(tabs.y() + tabs.height())};
+        }
+    }
     // The maximize / restore button is the system's maximize button to
     // Windows (ModAVD#185), while it can be clicked; disabled, during the
     // safe shutdown, it is an ordinary client button again.

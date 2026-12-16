@@ -20,6 +20,7 @@
 #include "android/base/system/System.h"
 
 #ifdef _WIN32
+#include "app-tabs/fishtank-app-tabs.h"
 #include <windows.h>
 #endif
 
@@ -644,6 +645,13 @@ int main(int argc, char* argv[]) {
                     requestedSerial, discoveredSerial,
                     opts->adb_server_port ? opts->adb_server_port : ""));
         }
+#ifdef _WIN32
+        if (opts->grpc_ui && !opts->qt_hide_window) {
+            android::fishtank::installAppTabs(*window,
+                    resolveAdbPathFromSdkRoot(), requestedSerial, discoveredSerial,
+                    opts->adb_server_port);
+        }
+#endif
         syncDisplayModeWithBackend(window);
         // Connect outbound UI resizable display switches to setDisplayMode. When the user
         // selects a new preset size in the local UI tool window, this signal automatically
