@@ -62,6 +62,11 @@ target_link_libraries(service_forwarder_client PRIVATE ${PROTOBUF_LIBRARIES}
                       PUBLIC android-grpc-endpoint)
 
 android_add_library(
+  TARGET fishtank-engine-watcher
+  LICENSE Apache-2.0
+  SRC agents/engine_watcher.cpp)
+
+android_add_library(
   TARGET fishtank-ime
   LICENSE Apache-2.0
   SRC agents/ime_agent.cpp)
@@ -72,7 +77,8 @@ target_link_libraries(fishtank-ime PUBLIC Qt${QT_VERSION_MAJOR}::Network)
 # Link against the necessary libraries
 target_link_libraries(
   fishtank
-  PRIVATE fishtank-ime
+  PRIVATE fishtank-engine-watcher
+          fishtank-ime
           aemu-ui-qt
           aemu-ui-qt-base
           android-emu
@@ -379,6 +385,14 @@ foreach(qt_dep ${QT5_SHARED_DEPENDENCIES} ${QT5_WEBENGINE_SHARED_DEPENDENCIES})
     endif()
   endif()
 endforeach()
+
+android_add_test(
+  TARGET fishtank-engine-watcher_unittest
+  SRC agents/engine_watcher_unittest.cpp
+  DEPS fishtank-engine-watcher gmock_main)
+target_include_directories(
+  fishtank-engine-watcher_unittest
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../modules/aemu-ui-window/include)
 
 android_add_test(
   TARGET fishtank-ime_unittest

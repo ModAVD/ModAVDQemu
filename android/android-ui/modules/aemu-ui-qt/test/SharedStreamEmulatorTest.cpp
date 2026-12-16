@@ -59,12 +59,15 @@ public:
         while (!context->IsCancelled()) {
             std::unique_lock<std::mutex> lock(mMutex);
             mFrameSentCv.wait_for(lock, std::chrono::milliseconds(10),
-                                  [&] { return mFramesToSend > 0; });
+                                  [&] { return mFramesToSend > 0 || mEndStream; });
 
             if (mFramesToSend > 0) {
                 Image img;
                 writer->Write(img);
                 mFramesToSend--;
+            }
+            if (mEndStream) {
+                break;
             }
         }
         return grpc::Status::OK;
@@ -76,6 +79,12 @@ public:
         mFrameSentCv.notify_one();
     }
 
+    void endStream() {
+        std::lock_guard<std::mutex> lock(mMutex);
+        mEndStream = true;
+        mFrameSentCv.notify_one();
+    }
+
     std::promise<void> mStreamStartedPromise;
     ImageFormat mRequest;
 
@@ -83,6 +92,7 @@ private:
     std::mutex mMutex;
     std::condition_variable mFrameSentCv;
     int mFramesToSend{0};
+    bool mEndStream{false};
 };
 
 // A test fixture for managing the gRPC server and client instances.
@@ -323,6 +333,28 @@ TEST_F(SharedStreamEmulatorTest, DoubleStartIsHandled) {
 
     mStreamer->stopStream();
     // Test passes if it doesn't crash or hang.
+}
+
+TEST_F(SharedStreamEmulatorTest, StopStreamReleasesClientContext) {
+    mStreamer = std::make_unique<SharedStreamEmulator>(
+            "test_handle", nullptr, 1920, 1080,
+            StreamTransport::MMAP, mClient);
+    mStreamer->startStream();
+
+    auto started = mService.mStreamStartedPromise.get_future();
+    ASSERT_EQ(started.wait_for(std::chrono::seconds(5)),
+              std::future_status::ready);
+
+    // Even when the server ends the stream first, stopStream() must release
+    // its ClientContext so subsequent EmulatorGrpcClient::cancelAll() calls do
+    // not block waiting for an orphaned context.
+    mService.endStream();
+    mStreamer->stopStream();
+
+    const auto t0 = std::chrono::steady_clock::now();
+    mClient->cancelAll(std::chrono::seconds(1));
+    const auto elapsed = std::chrono::steady_clock::now() - t0;
+    EXPECT_LT(elapsed, std::chrono::milliseconds(500));
 }
 
 }  // namespace

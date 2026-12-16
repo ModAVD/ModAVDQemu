@@ -77,6 +77,7 @@ class CarClusterConnector;
 class MultiDisplayWidget;
 class SharedMemoryRenderer;
 namespace android {
+class DecoupledExitPolicy;
 class SafeShutdown;
 }  // namespace android
 #include "android/skin/qt/SharedStreamEmulator.h"
@@ -256,6 +257,14 @@ public:
     // Decoupled client mode: quits once the engine behind the gRPC channel is
     // gone, instead of waiting for the kill guard.
     void pollEngineExit();
+    // Decoupled client mode: thread-safe notification that the external engine
+    // process has exited, so the window quits cleanly without running guest
+    // shutdown or waiting for the manager's kill timeout.
+    void notifyEngineExited();
+    bool engineExited() const;
+    // Registers a callback invoked before the window is destroyed (on quit) to
+    // stop and join any external engine watcher thread.
+    void setEngineExitCleanup(std::function<void()> cleanup);
     // Windows ending the session: WM_QUERYENDSESSION (returns whether to
     // refuse it) and WM_ENDSESSION (|ending| is its wParam).
     bool queryEndSession(bool critical);
@@ -838,7 +847,9 @@ private:
     // Decoupled client mode: polls the engine's gRPC channel while shutting
     // down; the kill guard stays as the timeout fallback.
     QTimer mEngineExitTimer;
-    int mEngineDownPolls = 0;
+    std::unique_ptr<android::DecoupledExitPolicy> mDecoupledExitPolicy;
+    std::function<void()> mEngineExitCleanup;
+    void onEngineExited();
     bool mHiddenForSafeShutdown = false;
 #ifdef _WIN32
     bool mSessionEndBlocked = false;

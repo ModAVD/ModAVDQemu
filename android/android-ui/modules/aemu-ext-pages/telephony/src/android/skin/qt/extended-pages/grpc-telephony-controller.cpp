@@ -117,6 +117,9 @@ void GrpcTelephonyController::sendSmsAsync(const std::string& sender,
 void GrpcTelephonyController::setCallStateCallback(
         std::function<void(int activeCalls)> callback) {
     mCallback = std::move(callback);
+    if (!mCallback) {
+        return;
+    }
     mModemClient->receivePhoneEvents(
             [this](const PhoneEvent* event) { handlePhoneEvent(event); },
             [](auto _status) {

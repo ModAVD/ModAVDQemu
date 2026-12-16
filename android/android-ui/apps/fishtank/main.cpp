@@ -53,11 +53,13 @@
 #include "android/utils/debug.h"
 #include "android/utils/string.h"  // for str_reset
 #include "android/utils/system.h"
+#include "agents/engine_watcher.h"
 #include "agents/ime_agent.h"
 #include "fishtank_agents.h"
 #include "grpc/FishtankGrpcServer.h"
 
 #include <algorithm>
+#include <string_view>
 #include "absl/log/log.h"
 #include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
@@ -587,6 +589,12 @@ int main(int argc, char* argv[]) {
         LOG(FATAL) << "Bad news bears, unable to init ui";
     }
 
+    // Open a handle to the engine process before confirming the gRPC channel
+    // so PID reuse cannot attach us to an unrelated process.
+    auto engineWatcher = android::fishtank::EngineExitWatcher::open(
+            opts->fishtank ? std::string_view(opts->fishtank)
+                           : std::string_view{});
+
     android::emulation::control::EmulatorGrpcClient::Builder builder;
     if (VERBOSE_CHECK(grpc)) {
         builder.withInterceptor(new StdOutLoggingInterceptorFactory());
@@ -676,10 +684,21 @@ int main(int argc, char* argv[]) {
     LOG(INFO) << "Spawn winsys loop";
     skin_winsys_spawn_thread(false, &messagePump, 0, nullptr);
     skin_winsys_report_entering_main_loop();
+    if (window && engineWatcher) {
+        window->setEngineExitCleanup([watcher = engineWatcher.get()] {
+            watcher->stop();
+        });
+        engineWatcher->start([window] { window->notifyEngineExited(); });
+    }
     skin_winsys_enter_main_loop(false);
+    engineWatcher.reset();
 
     LOG(INFO) << "Completed main loop";
     emulator_finiUserInterface();
     process_late_teardown();
+    gRecordingClient.reset();
+    gSensorClient.reset();
+    gControlClient.reset();
+    android::emulation::control::EmulatorGrpcClient::configureMe(nullptr);
     LOG(INFO) << "Bye bye!";
 }
