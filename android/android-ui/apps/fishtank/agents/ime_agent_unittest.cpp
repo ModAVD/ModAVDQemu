@@ -20,6 +20,27 @@ const QByteArray kFocus =
         QByteArray::fromHex("0a000000 46 01 01000200 06000012");
 const QByteArray kCursor =
         QByteArray::fromHex("11000000 52 ffffffff 02000000 04030201 00000080");
+const QByteArray kValidPeerProbe =
+        "PKG 10235\r\n"
+        "SOCK 01 12698\r\n"
+        "SOCK 03 12699\r\n"
+        "OWNER 12698 1343 10235 10235 10235 10235 org.modavd.ime\r\n"
+        "OWNER 12699 1343 10235 10235 10235 10235 org.modavd.ime\r\n"
+        "END\r\n";
+const QByteArray kHijackedPeerProbe =
+        "PKG 10235\r\n"
+        "SOCK 01 20001\r\n"
+        "SOCK 03 20002\r\n"
+        "OWNER 20001 4040 10299 10299 10299 10299 com.evil.ime\r\n"
+        "OWNER 20002 4040 10299 10299 10299 10299 com.evil.ime\r\n"
+        "END\r\n";
+const QByteArray kMixedToctouPeerProbe =
+        "PKG 10235\r\n"
+        "SOCK 01 12698\r\n"
+        "SOCK 03 20002\r\n"
+        "OWNER 12698 1343 10235 10235 10235 10235 org.modavd.ime\r\n"
+        "OWNER 20002 4040 10299 10299 10299 10299 com.evil.ime\r\n"
+        "END\r\n";
 
 template <class Predicate>
 bool waitFor(Predicate ready, int timeoutMs = 3000) {
@@ -61,10 +82,14 @@ protected:
                 });
     }
 
-    void expectBytes(const QByteArray& bytes) {
+    void expectBytesOn(QTcpSocket* socket, const QByteArray& bytes) {
         ASSERT_TRUE(waitFor(
-                [&] { return peer->bytesAvailable() >= bytes.size(); }));
-        EXPECT_EQ(bytes, peer->read(bytes.size()));
+                [&] { return socket->bytesAvailable() >= bytes.size(); }));
+        EXPECT_EQ(bytes, socket->read(bytes.size()));
+    }
+
+    void expectBytes(const QByteArray& bytes) {
+        expectBytesOn(peer, bytes);
     }
 
     void acceptTransport() {
@@ -81,12 +106,50 @@ protected:
         ASSERT_NO_FATAL_FAILURE(expectBytes("0018localabstract:modavd_ime"));
     }
 
+    QTcpSocket* acceptVerifyShell() {
+        EXPECT_TRUE(waitFor([&] { return server.hasPendingConnections(); }));
+        QTcpSocket* verifyPeer = server.nextPendingConnection();
+        EXPECT_NE(nullptr, verifyPeer);
+        if (!verifyPeer) {
+            return nullptr;
+        }
+        expectBytesOn(verifyPeer, "001chost:transport:emulator-5554");
+        verifyPeer->write("OKAY");
+        verifyPeer->flush();
+        EXPECT_TRUE(waitFor([&] { return verifyPeer->bytesAvailable() >= 4; }));
+        bool ok = false;
+        const int len = verifyPeer->read(4).toInt(&ok, 16);
+        EXPECT_TRUE(ok);
+        EXPECT_GT(len, 6);
+        EXPECT_TRUE(
+                waitFor([&] { return verifyPeer->bytesAvailable() >= len; }));
+        const QByteArray cmd = verifyPeer->read(len);
+        EXPECT_TRUE(cmd.startsWith("shell:"));
+        return verifyPeer;
+    }
+
+    void answerVerify(const QByteArray& probeOutput, bool okService = true) {
+        QTcpSocket* verifyPeer = acceptVerifyShell();
+        ASSERT_NE(nullptr, verifyPeer);
+        if (!okService) {
+            verifyPeer->write("FAIL0004deny");
+            verifyPeer->flush();
+            verifyPeer->disconnectFromHost();
+            return;
+        }
+        verifyPeer->write("OKAY" + probeOutput);
+        verifyPeer->flush();
+        verifyPeer->disconnectFromHost();
+    }
+
     void handshake() {
         ASSERT_NO_FATAL_FAILURE(openService());
         peer->write("OKAY" + kHello.left(2));
         peer->flush();
         EXPECT_FALSE(agent->getState().connected);
         peer->write(kHello.mid(2));
+        peer->flush();
+        ASSERT_NO_FATAL_FAILURE(answerVerify(kValidPeerProbe));
         ASSERT_NO_FATAL_FAILURE(expectBytes(kHello));
         peer->write(kFocus + kCursor);
         ASSERT_TRUE(waitFor([&] { return agent->getState().hasCursor; }));
@@ -268,6 +331,272 @@ TEST_F(ImeAgentTest, BoundedQueueAndUtf8Boundary) {
             expectBytes(QByteArray::fromHex("ffff0000 43") +
                         QByteArray::fromStdString(prefix) +
                         QByteArray::fromHex("05000000 43 f09f9880")));
+}
+
+TEST(ImePeerVerifyTest, ParserAcceptsOnlyLegitimateModavdImeOwners) {
+    // 正常单用户与多用户 UID。
+    EXPECT_TRUE(verifyModavdImePeerOutput(kValidPeerProbe.toStdString()).ok);
+    EXPECT_TRUE(verifyModavdImePeerOutput(
+                        "PKG 10235\n"
+                        "SOCK 01 10\n"
+                        "SOCK 03 11\n"
+                        "OWNER 10 99 110235 110235 110235 110235 org.modavd.ime\n"
+                        "OWNER 11 99 110235 110235 110235 110235 org.modavd.ime\n"
+                        "END\n")
+                        .ok);
+
+    // 另一应用抢先监听与接入。
+    auto hijacked = verifyModavdImePeerOutput(kHijackedPeerProbe.toStdString());
+    EXPECT_FALSE(hijacked.ok);
+    EXPECT_NE(hijacked.reason.find("com.evil.ime"), std::string::npos);
+
+    // TOCTOU：攻击者接住连接后关闭监听，真输入法随后重新监听。
+    EXPECT_FALSE(verifyModavdImePeerOutput(kMixedToctouPeerProbe.toStdString())
+                         .ok);
+
+    // 伪造 cmdline 但 UID 不匹配。
+    EXPECT_FALSE(verifyModavdImePeerOutput(
+                         "PKG 10235\n"
+                         "SOCK 03 11\n"
+                         "OWNER 11 99 10299 10299 10299 10299 org.modavd.ime\n"
+                         "END\n")
+                         .ok);
+
+    // shell (2000) 或 root (0) 监听。
+    EXPECT_FALSE(verifyModavdImePeerOutput(
+                         "PKG 10235\n"
+                         "SOCK 03 11\n"
+                         "OWNER 11 99 2000 2000 2000 2000 sh\n"
+                         "END\n")
+                         .ok);
+
+    // 缺少已连接套接字（03）、存在未认领 inode、缺少 PKG、缺少 END、额外输出。
+    EXPECT_FALSE(verifyModavdImePeerOutput(
+                         "PKG 10235\n"
+                         "SOCK 01 10\n"
+                         "OWNER 10 99 10235 10235 10235 10235 org.modavd.ime\n"
+                         "END\n")
+                         .ok);
+    EXPECT_FALSE(verifyModavdImePeerOutput(
+                         "PKG 10235\n"
+                         "SOCK 01 10\n"
+                         "SOCK 03 11\n"
+                         "OWNER 10 99 10235 10235 10235 10235 org.modavd.ime\n"
+                         "END\n")
+                         .ok);
+    EXPECT_FALSE(verifyModavdImePeerOutput(
+                         "SOCK 03 11\n"
+                         "OWNER 11 99 10235 10235 10235 10235 org.modavd.ime\n"
+                         "END\n")
+                         .ok);
+    EXPECT_FALSE(verifyModavdImePeerOutput(
+                         "PKG 10235\n"
+                         "SOCK 03 11\n"
+                         "OWNER 11 99 10235 10235 10235 10235 org.modavd.ime\n")
+                         .ok);
+    EXPECT_FALSE(verifyModavdImePeerOutput("su: not found\n").ok);
+    EXPECT_FALSE(verifyModavdImePeerOutput("").ok);
+
+    // 恶意 cmdline 中的控制字符会被清洗。
+    auto ctrl = verifyModavdImePeerOutput(
+            "PKG 10235\n"
+            "SOCK 03 11\n"
+            "OWNER 11 99 10299 10299 10299 10299 evil\x1b[31mapp\n"
+            "END\n");
+    EXPECT_FALSE(ctrl.ok);
+    EXPECT_EQ(ctrl.reason.find('\x1b'), std::string::npos);
+}
+
+TEST_F(ImeAgentTest, RejectsHijackedListenerAndLogsWithoutSendingInput) {
+    static std::vector<std::string> warnings;
+    warnings.clear();
+    const auto prevHandler = qInstallMessageHandler(
+            [](QtMsgType type, const QMessageLogContext&, const QString& msg) {
+                if (type == QtWarningMsg) {
+                    warnings.push_back(msg.toStdString());
+                }
+            });
+
+    ASSERT_NO_FATAL_FAILURE(start());
+    ASSERT_NO_FATAL_FAILURE(openService());
+    // 攻击者抢先监听并发来合法的 V 与 F 帧。
+    peer->write("OKAY" + kHello + kFocus);
+    peer->flush();
+    ASSERT_NO_FATAL_FAILURE(answerVerify(kHijackedPeerProbe));
+    ASSERT_TRUE(waitFor([&] {
+        return peer->state() == QAbstractSocket::UnconnectedState;
+    }));
+    // 未向攻击者回复 V 帧或发送任何输入，也不进入已连接状态。
+    EXPECT_EQ(0, peer->bytesAvailable());
+    EXPECT_EQ(0, callbacks);
+    EXPECT_FALSE(agent->getState().connected);
+    EXPECT_FALSE(agent->sendCommit("secret"));
+
+    bool logged = false;
+    for (const auto& w : warnings) {
+        if (w.find("modavd_ime:") != std::string::npos &&
+            w.find("com.evil.ime") != std::string::npos) {
+            logged = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(logged);
+    qInstallMessageHandler(prevHandler);
+
+    // 退避重试后若真正输入法恢复监听，应能正常完成握手并送字。
+    ASSERT_NO_FATAL_FAILURE(handshake());
+    ASSERT_TRUE(agent->sendCommit("ok"));
+    ASSERT_NO_FATAL_FAILURE(
+            expectBytes(QByteArray::fromHex("03000000 43 6f6b")));
+}
+
+TEST_F(ImeAgentTest, RejectsMixedOwnerToctouAndVerifyFailure) {
+    ASSERT_NO_FATAL_FAILURE(start());
+    ASSERT_NO_FATAL_FAILURE(openService());
+    peer->write("OKAY" + kHello);
+    peer->flush();
+    ASSERT_NO_FATAL_FAILURE(answerVerify(kMixedToctouPeerProbe));
+    ASSERT_TRUE(waitFor([&] {
+        return peer->state() == QAbstractSocket::UnconnectedState;
+    }));
+    EXPECT_EQ(0, peer->bytesAvailable());
+    EXPECT_EQ(0, callbacks);
+
+    // 校验通道被拒绝（FAIL）时同样按失败关闭。
+    ASSERT_NO_FATAL_FAILURE(openService());
+    peer->write("OKAY" + kHello);
+    peer->flush();
+    ASSERT_NO_FATAL_FAILURE(answerVerify({}, /*okService=*/false));
+    ASSERT_TRUE(waitFor([&] {
+        return peer->state() == QAbstractSocket::UnconnectedState;
+    }));
+    EXPECT_EQ(0, peer->bytesAvailable());
+    EXPECT_EQ(0, callbacks);
+}
+
+TEST_F(ImeAgentTest, BuffersFocusFramesDuringVerification) {
+    ASSERT_NO_FATAL_FAILURE(start());
+    ASSERT_NO_FATAL_FAILURE(openService());
+    // V、F、R 连续到达时，校验完成前不会先通知 UI 或回发 V。
+    peer->write("OKAY" + kHello + kFocus + kCursor);
+    peer->flush();
+    QTcpSocket* verifyPeer = acceptVerifyShell();
+    ASSERT_NE(nullptr, verifyPeer);
+    EXPECT_FALSE(agent->getState().connected);
+    EXPECT_EQ(0, callbacks);
+    EXPECT_EQ(0, peer->bytesAvailable());
+
+    verifyPeer->write("OKAY" + kValidPeerProbe);
+    verifyPeer->flush();
+    verifyPeer->disconnectFromHost();
+
+    ASSERT_NO_FATAL_FAILURE(expectBytes(kHello));
+    ASSERT_TRUE(waitFor([&] { return agent->getState().hasCursor; }));
+    EXPECT_TRUE(agent->getState().connected);
+    EXPECT_TRUE(agent->getState().textMode);
+}
+
+TEST_F(ImeAgentTest, CloseDuringVerificationDoesNotHang) {
+    ASSERT_NO_FATAL_FAILURE(start());
+    ASSERT_NO_FATAL_FAILURE(openService());
+    peer->write("OKAY" + kHello);
+    peer->flush();
+    QTcpSocket* verifyPeer = acceptVerifyShell();
+    ASSERT_NE(nullptr, verifyPeer);
+    QElapsedTimer timer;
+    timer.start();
+    agent.reset();
+    EXPECT_LT(timer.elapsed(), 1000);
+    EXPECT_TRUE(waitFor([&] {
+        return peer->state() == QAbstractSocket::UnconnectedState &&
+               verifyPeer->state() == QAbstractSocket::UnconnectedState;
+    }));
+}
+
+TEST_F(ImeAgentTest, PeerDisconnectDuringVerificationRetriesCleanly) {
+    ASSERT_NO_FATAL_FAILURE(start());
+    ASSERT_NO_FATAL_FAILURE(openService());
+    peer->write("OKAY" + kHello);
+    peer->flush();
+    QTcpSocket* verifyPeer = acceptVerifyShell();
+    ASSERT_NE(nullptr, verifyPeer);
+    peer->abort();
+    ASSERT_TRUE(waitFor([&] {
+        return verifyPeer->state() == QAbstractSocket::UnconnectedState;
+    }));
+    EXPECT_EQ(0, callbacks);
+    ASSERT_NO_FATAL_FAILURE(handshake());
+}
+
+TEST_F(ImeAgentTest, ReconnectVerifyTimeoutReleasesBothSocketsAndRetries) {
+    // 已有焦点的正常会话断线重连后，若校验迟迟未结束，宿主必须按时释放两条连接
+    // 并重试，且校验未通过期间绝不回发 V 帧或发送输入。
+    ASSERT_NO_FATAL_FAILURE(start());
+    ASSERT_NO_FATAL_FAILURE(handshake());
+    ASSERT_TRUE(agent->getState().textMode);
+
+    peer->abort();
+    ASSERT_TRUE(waitFor([&] { return disconnects == 1; }));
+    const int callbacksBefore = callbacks;
+
+    ASSERT_NO_FATAL_FAILURE(openService());
+    peer->write("OKAY" + kHello);
+    peer->flush();
+    QTcpSocket* verifyPeer = acceptVerifyShell();
+    ASSERT_NE(nullptr, verifyPeer);
+    verifyPeer->write("OKAY");
+    verifyPeer->flush();
+
+    EXPECT_FALSE(agent->getState().connected);
+    EXPECT_FALSE(agent->sendCommit("blocked"));
+
+    ASSERT_TRUE(waitFor(
+            [&] {
+                return peer->state() == QAbstractSocket::UnconnectedState &&
+                       verifyPeer->state() == QAbstractSocket::UnconnectedState;
+            },
+            7000));
+    EXPECT_EQ(0, peer->bytesAvailable());
+    EXPECT_EQ(callbacksBefore, callbacks);
+    EXPECT_FALSE(agent->getState().connected);
+    EXPECT_FALSE(agent->sendCommit("still-blocked"));
+
+    ASSERT_NO_FATAL_FAILURE(handshake());
+    ASSERT_TRUE(agent->sendCommit("ok"));
+    ASSERT_NO_FATAL_FAILURE(
+            expectBytes(QByteArray::fromHex("03000000 43 6f6b")));
+}
+
+TEST_F(ImeAgentTest, ReconnectFocusTimeoutRetriesAfterSuccessfulVerify) {
+    // 已有焦点的正常会话断线重连并校验成功后，若新的首帧焦点迟迟未到，
+    // 宿主必须按时断开并重试，不能沿用上一轮的焦点标志停掉超时。
+    ASSERT_NO_FATAL_FAILURE(start());
+    ASSERT_NO_FATAL_FAILURE(handshake());
+
+    peer->abort();
+    ASSERT_TRUE(waitFor([&] { return disconnects == 1; }));
+
+    ASSERT_NO_FATAL_FAILURE(openService());
+    peer->write("OKAY" + kHello);
+    peer->flush();
+    ASSERT_NO_FATAL_FAILURE(answerVerify(kValidPeerProbe));
+    ASSERT_NO_FATAL_FAILURE(expectBytes(kHello));
+    ASSERT_TRUE(waitFor([&] { return agent->getState().connected; }));
+    EXPECT_FALSE(agent->getState().active);
+    EXPECT_FALSE(agent->sendCommit("no-focus"));
+
+    ASSERT_TRUE(waitFor(
+            [&] {
+                return peer->state() == QAbstractSocket::UnconnectedState &&
+                       disconnects == 2;
+            },
+            7000));
+    EXPECT_FALSE(agent->getState().connected);
+
+    ASSERT_NO_FATAL_FAILURE(handshake());
+    ASSERT_TRUE(agent->sendCommit("ok"));
+    ASSERT_NO_FATAL_FAILURE(
+            expectBytes(QByteArray::fromHex("03000000 43 6f6b")));
 }
 
 }  // namespace
