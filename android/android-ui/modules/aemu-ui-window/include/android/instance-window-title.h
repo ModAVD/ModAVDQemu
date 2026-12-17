@@ -34,6 +34,13 @@ size_t instance_window_title(const char* display_name,
                              char* buff,
                              size_t buff_len);
 
+// The Windows Next title follows the Manager: its unnamed canonical AVDs
+// (mas_N) use the public label emu-N. Real configured names are unchanged.
+size_t instance_window_title_for_next(const char* display_name,
+                                      const char* avd_name,
+                                      char* buff,
+                                      size_t buff_len);
+
 #ifdef __cplusplus
 }
 #endif

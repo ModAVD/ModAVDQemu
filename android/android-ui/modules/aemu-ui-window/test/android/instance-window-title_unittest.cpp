@@ -97,3 +97,32 @@ TEST(InstanceWindowTitle, BufferEdges) {
     EXPECT_EQ(untouched[0], 'x');
     EXPECT_EQ(instance_window_title("Daily", "mas_1", nullptr, 10), 0u);
 }
+
+TEST(InstanceWindowTitle, WindowsNextUsesManagerLabelForUnnamedInstances) {
+    char buff[128];
+    for (const char* title : {static_cast<const char*>(nullptr), "", " \t", "mas_17"}) {
+        EXPECT_EQ(instance_window_title_for_next(title, "mas_17", buff,
+                                                 sizeof(buff)),
+                  6u);
+        EXPECT_STREQ(buff, "emu-17");
+    }
+    instance_window_title_for_next("mas_0", "mas_0", buff, sizeof(buff));
+    EXPECT_STREQ(buff, "emu-0");
+    instance_window_title("mas_17", "mas_17", buff, sizeof(buff));
+    EXPECT_STREQ(buff, "mas_17");
+}
+
+TEST(InstanceWindowTitle, WindowsNextPreservesCustomUtf8AndOtherAvds) {
+    char buff[128];
+    const char* chinese = "\xE6\x96\xB9\xE8\x88\x9F";
+    EXPECT_EQ(instance_window_title_for_next(chinese, "mas_17", buff,
+                                             sizeof(buff)),
+              6u);
+    EXPECT_STREQ(buff, chinese);
+    instance_window_title_for_next("mas_11", "mas_17", buff, sizeof(buff));
+    EXPECT_STREQ(buff, "mas_11");
+    for (const char* name : {"Pixel_7", "mas_backup", "mas_01", "mas_1x"}) {
+        instance_window_title_for_next(nullptr, name, buff, sizeof(buff));
+        EXPECT_STREQ(buff, name);
+    }
+}
