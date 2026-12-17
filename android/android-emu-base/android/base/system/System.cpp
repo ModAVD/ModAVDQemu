@@ -1925,6 +1925,20 @@ public:
             const std::vector<std::string>& commandLine,
             System::Duration timeoutMs = kInfinite,
             System::ProcessExitCode* outExitCode = nullptr) override {
+#ifdef _WIN32
+        // The Windows mkstemp shim interprets UTF-8 as the active ANSI code
+        // page. Use a wide exclusive create and wide cleanup on every exit.
+        auto tmpFile = makeCustomScopedPtr(
+                tempfile_create_win32_path("runCommand_", nullptr),
+                [](char* path) {
+                    android_unlink(path);
+                    free(path);
+                });
+        if (!tmpFile) {
+            return {};
+        }
+        const std::string temp_file_path(tmpFile.get());
+#else
         std::string tmp_dir = getTempDir();
 
         // Get temporary file path
@@ -1945,6 +1959,7 @@ public:
         auto tmpFileDeleter = base::makeCustomScopedPtr(
                /* std::string* */ &temp_file_path,
                /* T? */ [](const std::string* name) { remove(name->c_str()); });
+#endif
 
         if (!runCommand(commandLine,
                         RunOptions::WaitForCompletion |

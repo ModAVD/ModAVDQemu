@@ -68,31 +68,11 @@ tempfile_create_with_ext( const char* ext )
     const char*  tempname = NULL;
 
 #ifdef _WIN32
-    char  temp_namebuff[MAX_PATH];
-    char  temp_dir[MAX_PATH];
-    char  *p = temp_dir, *end = p + sizeof(temp_dir);
-    UINT  retval;
-
-    p = bufprint_temp_dir( p, end );
-    if (p >= end) {
-        D( "TEMP directory path is too long" );
+    char* path = tempfile_create_win32_path("TMP", ext ? ext : ".tmp");
+    if (!path) {
         return NULL;
     }
-
-    retval = GetTempFileName(temp_dir, "TMP", 0, temp_namebuff);
-    if (retval == 0) {
-        D( "can't create temporary file in '%s'", temp_dir );
-        return NULL;
-    }
-    if (ext) {
-        char  temp_oldnamebuff[MAX_PATH];
-
-        strcpy(temp_oldnamebuff, temp_namebuff);
-        strncat(temp_namebuff, ext, strlen(ext));
-        MoveFileEx(temp_oldnamebuff, temp_namebuff, MOVEFILE_REPLACE_EXISTING);
-    }
-
-    tempname = temp_namebuff;
+    tempname = path;
 #else
 #define  TEMPLATE  "/tmp/.android-emulator-XXXXXX"
     int   tempfd = -1;
@@ -125,6 +105,9 @@ tempfile_create_with_ext( const char* ext )
     if (!tempfile) {
         android_unlink(tempname);
     }
+#ifdef _WIN32
+    free(path);
+#endif
     return tempfile;
 }
 
@@ -161,11 +144,7 @@ tempfile_path(TempFile*  temp)
 void
 tempfile_close(TempFile*  tempfile)
 {
-#ifdef _WIN32
-    DeleteFile(tempfile->name);
-#else
     android_unlink(tempfile->name);
-#endif
 }
 
 void tempfile_unref_and_close(const char* filename) {
