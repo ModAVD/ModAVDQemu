@@ -17,11 +17,59 @@
 
 #include <cstring>
 
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+#include <emmintrin.h>
+#endif
+
 namespace android {
 namespace skin {
 
 namespace {
 constexpr int kBytesPerPixel = 4;
+
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+// For an exact 3:2 reduction the two output samples for each three input
+// samples are at 1/4 and 3/4. Match ScalePlane's rounded vertical pass,
+// then its rounded horizontal pass. Averaging packed ARGB with the generic
+// 7-bit ARGB scaler would darken constant colours.
+inline __m128i quarter(__m128i outer, __m128i middle) {
+    // (3 * outer + middle + 2) >> 2, independently in all sixteen bytes.
+    const auto odd = _mm_and_si128(_mm_xor_si128(outer, middle), _mm_set1_epi8(1));
+    const auto half = _mm_sub_epi8(_mm_avg_epu8(outer, middle), odd);
+    return _mm_avg_epu8(outer, half);
+}
+
+inline __m128i horizontal(__m128i left, __m128i right) {
+    // The two loads span pixels [0..3] and [2..5] of the same source row.
+    const auto a = _mm_castsi128_ps(left);
+    const auto b = _mm_castsi128_ps(right);
+    const auto outer = _mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 1, 2, 0));
+    const auto middle = _mm_shuffle_ps(a, b, _MM_SHUFFLE(2, 2, 1, 1));
+    const auto rgb = quarter(_mm_castps_si128(outer), _mm_castps_si128(middle));
+    return _mm_or_si128(rgb, _mm_set1_epi32(-16777216));  // Opaque alpha.
+}
+
+void scaleTwoThirds(const uint8_t* src, int srcStride, uint8_t* dst,
+                    int dstStride, int dstWidth, int dstHeight) {
+    const auto load = [](const uint8_t* p) {
+        return _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+    };
+    for (int y = 0; y < dstHeight; y += 2) {
+        const auto* row = src + static_cast<size_t>(y / 2) * 3 * srcStride;
+        auto* out = dst + static_cast<size_t>(y) * dstStride;
+        for (int x = 0; x < dstWidth; x += 4, row += 24, out += 16) {
+            const auto* mid = row + srcStride;
+            const auto* bottom = mid + srcStride;
+            const auto m0 = load(mid);
+            const auto m1 = load(mid + 8);
+            const auto top = horizontal(quarter(load(row), m0), quarter(load(row + 8), m1));
+            const auto bot = horizontal(quarter(load(bottom), m0), quarter(load(bottom + 8), m1));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(out), top);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(out + dstStride), bot);
+        }
+    }
+}
+#endif
 }  // namespace
 
 // Scales one 8-bit plane. Shrinking: halve each axis that is still at least
@@ -100,6 +148,16 @@ bool FrameScaler::scale(const uint8_t* src,
         }
         return true;
     }
+
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+    // Whole groups of six pixels keep all loads in bounds, even on the last
+    // row. Non-exact window sizes still use the regular plane filters.
+    if (srcWidth % 6 == 0 && srcHeight % 3 == 0 &&
+        srcWidth / 3 * 2 == dstWidth && srcHeight / 3 * 2 == dstHeight) {
+        scaleTwoThirds(src, srcStride, dst, dstStride, dstWidth, dstHeight);
+        return true;
+    }
+#endif
 
     // libyuv's 32-bit scalers blend with 7-bit weights that add up to 127, so
     // they darken every pixel by 1/128 (250 becomes 248). The 8-bit plane
