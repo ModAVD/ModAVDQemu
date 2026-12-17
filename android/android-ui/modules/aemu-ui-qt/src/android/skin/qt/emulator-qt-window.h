@@ -355,6 +355,7 @@ public:
     QString keymapStatus() const;
     bool hasKeymap() const { return mKeymap != nullptr; }
     bool keymapGuestKeyIsBack() const;
+    void setKeymapGuestKeyReplayWindow(int ms);
     void reportKeymapCapabilities();
     bool keymapHintsVisible() const;
     const QJsonObject& keymapDocument() const;

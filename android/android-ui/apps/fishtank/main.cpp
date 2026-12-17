@@ -127,6 +127,10 @@ getGlobalRecordingClient() {
 // has no VM transitions; query the connected engine without blocking Qt.
 static void watchKeymapVmState(EmulatorQtWindow* window) {
     using android::emulation::control::VmRunState;
+    constexpr int kPollMs = 250;
+    static constexpr int kDeadlineMs = 500;
+    constexpr int kReplayMs = 1000;
+    window->setKeymapGuestKeyReplayWindow(kReplayMs);
     auto* timer = new QTimer(window);
     auto poll = [window, timer, client = gControlClient,
                  state = std::make_shared<android::fishtank::KeymapVmState>()] {
@@ -137,13 +141,15 @@ static void watchKeymapVmState(EmulatorQtWindow* window) {
         state->poll([&](auto done) {
             auto ctx = client->client()->newContext();
             ctx->set_deadline(std::chrono::system_clock::now() +
-                              std::chrono::milliseconds(500));
+                              std::chrono::milliseconds(kDeadlineMs));
             auto request = std::make_shared<google::protobuf::Empty>();
             auto reply = std::make_shared<VmRunState>();
             client->service()->async()->getVmState(
                     ctx.get(), request.get(), reply.get(),
                     [client, ctx, request, reply, done](grpc::Status status) {
-                        done(status.ok() && reply->state() == VmRunState::RUNNING);
+                        using Result = android::fishtank::KeymapVmState::Result;
+                        done(!status.ok() ? Result::Failed : reply->state() == VmRunState::RUNNING
+                                     ? Result::Running : Result::Stopped);
                     });
         }, [window](bool running) {
             // Reuse the classic cancel/resume and capability receipt paths.
@@ -151,7 +157,7 @@ static void watchKeymapVmState(EmulatorQtWindow* window) {
         });
     };
     QObject::connect(timer, &QTimer::timeout, window, poll);
-    timer->start(250);
+    timer->start(kPollMs);
     poll();
 }
 #endif

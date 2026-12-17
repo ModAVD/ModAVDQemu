@@ -50,6 +50,7 @@
 #include "android/skin/qt/emulator-container.h"
 #include "android/skin/qt/emulator-qt-window.h"
 #include "android/skin/qt/modavd-keymap-capture.h"
+#include "android/skin/qt/modavd-keymap-guest-label.h"
 #include "android/skin/qt/modavd-keymap-save.h"
 #include "android/skin/qt/modavd-keymap.h"
 
@@ -117,16 +118,16 @@ QString localizedActionLabel(const QJsonObject& action, bool guestKeyIsBack) {
         return ui("LDPlayer joystick", "雷电摇杆");
     }
     if (type == "guestKey" && action.value("key") == "ESCAPE") {
-        if (guestKeyIsBack) {
-            if (action.value("mode") == "hold") return ui("Hold Android Back", "按住 Android 返回");
-            if (action.value("mode") == "pulse") return ui("Press Android Back", "点按 Android 返回");
+        const auto mode = action.value("mode");
+        if (mode == "hold" || mode == "pulse") {
+            const auto label = modavd::keymap::guestKeyLabel(guestKeyIsBack, mode == "hold");
+            return ui(label.en, label.zh);
         }
-        if (action.value("mode") == "hold") return ui("Hold Android Escape", "按住 Android Esc");
-        if (action.value("mode") == "pulse") return ui("Press Android Escape", "点按 Android Esc");
     }
     if (type == "systemKey") {
+        const auto label = modavd::keymap::systemBackLabel(guestKeyIsBack);
         return action.value("key") == "HOME" ? ui("Android Home", "Android 主页")
-                                             : ui("Android Back", "Android 返回");
+                                             : ui(label.en, label.zh);
     }
     return ui("Unsupported action", "不支持的动作");
 }

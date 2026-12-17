@@ -48,6 +48,7 @@ public:
     void cancelNativeTouches(std::optional<quintptr> device = {});
     void inputLost();
     void guestState(bool running, bool reset);
+    void setGuestKeyReplayWindow(int ms) { mGuestKeyReplayMs = ms; }
     void cancel();
     bool editing() const { return mEditing; }
     bool compatible() const;
@@ -151,6 +152,8 @@ private:
     QSet<int> mRequiredGuestKeys, mAvailableGuestKeys;
     QHash<int, QSet<int>> mGuestKeyHolds;  // guest key -> active rules
     QVector<int> mPendingGuestKeyUps;
+    QHash<int, qint64> mRecentGuestKeyUps;
+    int mGuestKeyReplayMs = 0;
     QSize mSize;
     int mRotation = 0;
     int mDeferredModifiers = 0;

@@ -396,6 +396,14 @@ void ModavdKeymap::setTextMode(bool value) {
 void ModavdKeymap::guestState(bool running, bool reset) {
     if (!reset && running == mGuestRunning) return;
     mGuestRunning = running;
+    if (!running && mGuestKeyReplayMs > 0) {
+        const qint64 now = mNow();
+        for (auto it = mRecentGuestKeyUps.cbegin(); it != mRecentGuestKeyUps.cend(); ++it) {
+            if (now - it.value() <= mGuestKeyReplayMs && !mPendingGuestKeyUps.contains(it.key()))
+                mPendingGuestKeyUps.append(it.key());
+        }
+        mRecentGuestKeyUps.clear();
+    }
     inputLost();
     if (running) {
         // QEMU drops keyboard input while the VM is stopped. Release the old
@@ -712,8 +720,12 @@ bool ModavdKeymap::beginContact(int rule, QPointF position, qint64 now) {
 
 void ModavdKeymap::releaseGuestKey(int key) {
     mGuestKeyHolds.remove(key);
-    if (mGuestRunning) mOutput.guestKey(key, false);
-    else mPendingGuestKeyUps.append(key);
+    if (mGuestRunning) {
+        if (mGuestKeyReplayMs > 0) mRecentGuestKeyUps.insert(key, mNow());
+        mOutput.guestKey(key, false);
+    } else if (!mPendingGuestKeyUps.contains(key)) {
+        mPendingGuestKeyUps.append(key);
+    }
 }
 
 void ModavdKeymap::end(int rule) {
