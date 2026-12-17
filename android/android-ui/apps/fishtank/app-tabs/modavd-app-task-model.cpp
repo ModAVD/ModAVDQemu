@@ -87,7 +87,7 @@ bool loadActivityTasks(const QStringList& lines,
     static const QRegularExpression displayHeader(QStringLiteral(
             R"(^Display #([0-9]+) \(activities from top to bottom\):$)"));
     static const QRegularExpression taskRecord(QStringLiteral(
-            R"(^\s+\* Task\{([0-9a-f]{1,8}) #([0-9]+) type=([A-Za-z]+)(?: .+)? U=([0-9]+).* mode=([A-Za-z0-9_-]+)(?: .+)?\}$)"));
+            R"(^\s+\* Task\{([0-9a-f]{1,8}) #([0-9]+)(?: name=[A-Za-z0-9_.:-]+)? type=([A-Za-z]+)(?: .+)? U=([0-9]+).* mode=([A-Za-z0-9_-]+)(?: .+)?\}$)"));
     static const QRegularExpression resumedRecord(QStringLiteral(
             R"(^  ResumedActivity: ActivityRecord\{[0-9a-f]+ u([0-9]+) \S+ t([0-9]+)\}$)"));
 
@@ -291,11 +291,12 @@ QString actionCommand(const ModavdAppTaskSnapshot& snapshot,
             "primary && index($0, leaf) == 1 && index($0, \" userId=\" uid \" visible=\") { ++n } "
             "END { exit(n != 1) }' || exit 41\n"
             "activities=\"$(dumpsys -t 2 activity activities)\"\n"
-            "printf '%s\\n' \"$activities\" | awk -v wanted='* Task{%5 #%3 type=standard ' -v uid='%2' '"
+            "printf '%s\\n' \"$activities\" | awk -v wanted='* Task{%5 #%3 ' -v uid='%2' '"
             "/^ActivityTaskSupervisor state:$/ { exit } "
             "/^Display #/ { primary = ($0 ~ /^Display #0 /) } "
             "{ sub(/^ +/, \"\") } "
-            "primary && index($0, wanted) == 1 && index($0, \" U=\" uid \" \") "
+            "primary && index($0, wanted) == 1 && substr($0, length(wanted) + 1) ~ /^(name=[A-Za-z0-9_.:-]+ )?type=standard / "
+            "&& index($0, \" U=\" uid \" \") "
             "&& index($0, \" mode=fullscreen \") { ++n } "
             "END { exit(n != 1) }' || exit 42\n"
             "[ \"$(am get-current-user)\" = '%2' ] || exit 43\n"
