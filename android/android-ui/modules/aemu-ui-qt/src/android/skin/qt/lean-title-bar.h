@@ -128,6 +128,7 @@ private:
     void updateIcon();
     QPushButton* addAppTabButton(QWidget* parent, bool checkable);
     void updateAppTabAvailability();
+    bool showAppTabStrip() const;
     void updateAppTabRoom();
     void layoutAppTabs();
     void activateAppTab(const QString& id);
@@ -156,10 +157,10 @@ private:
     QList<QString> mOverflowAppTabs;
     QHash<QString, AppTabWidgets> mAppTabWidgets;
     QIcon mAppTabFallback;
+    QIcon mInstanceIcon;
     QString mInstanceTitle;
     QString mActiveAppTabId = QStringLiteral("unavailable");
     bool mAppTabsEnabled = false;
-    bool mDesktopAvailable = false;
     QPushButton* mKeymap = nullptr;
     QPushButton* mVolume = nullptr;
     bool mVolumeAvailable = true;
