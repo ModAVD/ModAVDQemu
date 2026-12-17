@@ -68,8 +68,8 @@ static void grpc_sendKey(unsigned keycode, bool is_down) {
     writer->Write(*inputEvent);
 }
 
-// Keymap protocol 1 advertises only ESCAPE. Send the unmodified evdev code
-// and a distinct down/up edge, not Android Back or a synthesized keypress.
+// Keep the protocol 1 ESCAPE identifier and existing evdev down/up edges.
+// The Next guest Virtio keyboard layout maps this scan code to Android Back.
 static void grpc_sendKeymapGuestKey(unsigned key, bool down) {
     if (key == LINUX_KEY_ESC) {
         grpc_sendKey(key, down);
