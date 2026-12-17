@@ -137,11 +137,11 @@ static void whpx_apic_put(CPUState *cs, run_on_cpu_data data)
     whpx_put_apic_base(CPU(s->cpu), s->apicbase);
     whpx_put_apic_state(s, &kapic);
 
-    hr = whp_dispatch.WHvSetVirtualProcessorInterruptControllerState2(
-        whpx_global.partition,
-        cs->cpu_index,
-        &kapic,
-        sizeof(kapic));
+    hr = E_NOTIMPL;
+    if (whp_dispatch.WHvSetVirtualProcessorInterruptControllerState2) {
+        hr = whp_dispatch.WHvSetVirtualProcessorInterruptControllerState2(
+            whpx_global.partition, cs->cpu_index, &kapic, sizeof(kapic));
+    }
     if (FAILED(hr)) {
         error_report(
             "WHvSetVirtualProcessorInterruptControllerState failed: %08lx",
@@ -155,12 +155,11 @@ void whpx_apic_get(APICCommonState *s)
     CPUState *cpu = CPU(s->cpu);
     struct whpx_lapic_state kapic;
 
-    HRESULT hr = whp_dispatch.WHvGetVirtualProcessorInterruptControllerState2(
-        whpx_global.partition,
-        cpu->cpu_index,
-        &kapic,
-        sizeof(kapic),
-        NULL);
+    HRESULT hr = E_NOTIMPL;
+    if (whp_dispatch.WHvGetVirtualProcessorInterruptControllerState2) {
+        hr = whp_dispatch.WHvGetVirtualProcessorInterruptControllerState2(
+            whpx_global.partition, cpu->cpu_index, &kapic, sizeof(kapic), NULL);
+    }
     if (FAILED(hr)) {
         error_report(
             "WHvGetVirtualProcessorInterruptControllerState failed: %08lx",
@@ -209,8 +208,11 @@ static void whpx_send_msi(MSIMessage *msg)
         .Vector = vector,
         .Destination = dest,
     };
-    HRESULT hr = whp_dispatch.WHvRequestInterrupt(whpx_global.partition,
-                     &interrupt, sizeof(interrupt));
+    HRESULT hr = E_NOTIMPL;
+    if (whp_dispatch.WHvRequestInterrupt) {
+        hr = whp_dispatch.WHvRequestInterrupt(whpx_global.partition,
+                                             &interrupt, sizeof(interrupt));
+    }
     if (FAILED(hr)) {
         fprintf(stderr, "whpx: injection failed, MSI (%llx, %x) delivery: %d, "
                 "dest_mode: %d, trigger mode: %d, vector: %d, lost (%08lx)\n",

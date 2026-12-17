@@ -1747,13 +1747,15 @@ static int whpx_accel_init(AccelState* as, MachineState* ms) {
         goto error;
     }
 
-    /*
-     * Error out if WHP doesn't support apic emulation and user is requiring
-     * it.
-     */
-    if (whpx->kernel_irqchip_required &&
-        (!features.LocalApicEmulation ||
-         !whp_dispatch.WHvSetVirtualProcessorInterruptControllerState2)) {
+    /* Keep using the software APIC if the full kernel APIC requires
+     * supplemental entry points that this version of Windows lacks. */
+    bool kernel_irqchip_available =
+        features.LocalApicEmulation &&
+        whp_dispatch.WHvGetVirtualProcessorInterruptControllerState2 &&
+        whp_dispatch.WHvSetVirtualProcessorInterruptControllerState2 &&
+        whp_dispatch.WHvRequestInterrupt;
+
+    if (whpx->kernel_irqchip_required && !kernel_irqchip_available) {
         error_report(
                 "WHPX: kernel irqchip requested, but unavailable. "
                 "Try without kernel-irqchip or with kernel-irqchip=off");
@@ -1761,8 +1763,7 @@ static int whpx_accel_init(AccelState* as, MachineState* ms) {
         goto error;
     }
 
-    if (whpx->kernel_irqchip_allowed && features.LocalApicEmulation &&
-        whp_dispatch.WHvSetVirtualProcessorInterruptControllerState2) {
+    if (whpx->kernel_irqchip_allowed && kernel_irqchip_available) {
         WHV_X64_LOCAL_APIC_EMULATION_MODE mode = WHvX64LocalApicEmulationModeXApic;
         warn_report("WHPX: setting APIC emulation mode in the hypervisor");
         hr = whp_dispatch.WHvSetPartitionProperty(whpx->partition,
@@ -1902,6 +1903,14 @@ bool init_whp_dispatch() {
         goto error;                                                                            \
     }
 
+#define WHP_LOAD_FIELD_OPTIONAL(return_type, function_name, signature) \
+    whp_dispatch.function_name = \
+        (function_name##_t)GetProcAddress(hLib, #function_name); \
+    if (!whp_dispatch.function_name) { \
+        warn_report("WHPX: Optional API %s is unavailable; skipping", \
+                    #function_name); \
+    }
+
     lib_name = "WinHvPlatform.dll";
     hWinHvPlatform = LoadLibrary(lib_name);
     if (!hWinHvPlatform) {
@@ -1917,7 +1926,7 @@ bool init_whp_dispatch() {
                                                sizeof(features), &written_size);
     if (SUCCEEDED(hr) && features.LocalApicEmulation) {
         warn_report("WHPX: Loading supplemental APIs (APIC emulation supported)");
-        LIST_WINHVPLATFORM_FUNCTIONS_SUPPLEMENTAL(WHP_LOAD_FIELD)
+        LIST_WINHVPLATFORM_FUNCTIONS_SUPPLEMENTAL(WHP_LOAD_FIELD_OPTIONAL)
     } else {
         warn_report("WHPX: Supplemental APIs NOT loaded (APIC emulation NOT supported)");
     }
