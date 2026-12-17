@@ -98,7 +98,7 @@ bool joystickAction(const QJsonObject& action) {
     return type == "joystick" || type == "ldPlayerJoystick";
 }
 
-QString actionLabel(const QJsonObject& action) {
+QString localizedActionLabel(const QJsonObject& action, bool guestKeyIsBack) {
     const QString type = action.value("type").toString();
     if (type == "sequence") return ui("Tap sequence", "连续点按");
     if (type == "tap") {
@@ -117,6 +117,10 @@ QString actionLabel(const QJsonObject& action) {
         return ui("LDPlayer joystick", "雷电摇杆");
     }
     if (type == "guestKey" && action.value("key") == "ESCAPE") {
+        if (guestKeyIsBack) {
+            if (action.value("mode") == "hold") return ui("Hold Android Back", "按住 Android 返回");
+            if (action.value("mode") == "pulse") return ui("Press Android Back", "点按 Android 返回");
+        }
         if (action.value("mode") == "hold") return ui("Hold Android Escape", "按住 Android Esc");
         if (action.value("mode") == "pulse") return ui("Press Android Escape", "点按 Android Esc");
     }
@@ -461,6 +465,9 @@ class KeymapEditor : public QDialog {
 
     QPushButton* button(QHBoxLayout* row, const QString& caption,
                         const std::function<void()>& click);
+    QString actionLabel(const QJsonObject& action) const {
+        return localizedActionLabel(action, mWindow && mWindow->keymapGuestKeyIsBack());
+    }
     void closeToGuest(DialogCode result, bool switchToGameControls = false);
     void reloadDraft();
     void refresh();

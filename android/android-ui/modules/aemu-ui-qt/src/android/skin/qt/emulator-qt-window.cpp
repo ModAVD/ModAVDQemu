@@ -245,6 +245,11 @@ static bool usesFishtankIme() {
            getConsoleAgents()->settings->android_cmdLineOptions()->grpc_ui;
 }
 
+bool EmulatorQtWindow::keymapGuestKeyIsBack() const {
+    const auto* opts = getConsoleAgents()->settings->android_cmdLineOptions();
+    return isDecoupledClient() && opts->grpc_ui;
+}
+
 static std::string resolvedAdbServerPort() {
     const auto* opts = getConsoleAgents()->settings->android_cmdLineOptions();
     const char* optPort = opts ? opts->adb_server_port : nullptr;
