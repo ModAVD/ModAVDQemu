@@ -23,6 +23,7 @@
 #include "android/multitouch-screen.h"
 #include "android/skin/event.h"
 #include "android/skin/generic-event-buffer.h"
+#include "android/skin/linux_keycodes.h"
 #include "android/utils/debug.h"
 #include "emulator_controller.pb.h"
 
@@ -65,6 +66,18 @@ static void grpc_sendKey(unsigned keycode, bool is_down) {
     auto inputEvent = std::make_unique<InputEvent>();
     inputEvent->set_allocated_key_event(keyEvent.release());
     writer->Write(*inputEvent);
+}
+
+// Keymap protocol 1 advertises only ESCAPE. Send the unmodified evdev code
+// and a distinct down/up edge, not Android Back or a synthesized keypress.
+static void grpc_sendKeymapGuestKey(unsigned key, bool down) {
+    if (key == LINUX_KEY_ESC) {
+        grpc_sendKey(key, down);
+    }
+}
+
+static bool grpc_hasKeymapKeyboard() {
+    return getWriter() != nullptr;
 }
 
 static void grpc_sendKeyCodeWithWriter(SimpleClientWriter<InputEvent>* writer,
@@ -282,4 +295,6 @@ const QAndroidUserEventAgent sFishtankQAndroidUserEventAgent = {
                     // writer.
                     return 0;
                 },
+        .sendKeymapGuestKey = grpc_sendKeymapGuestKey,
+        .hasKeymapKeyboard = grpc_hasKeymapKeyboard,
 };

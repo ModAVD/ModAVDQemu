@@ -353,6 +353,7 @@ public:
     QSize keymapGuestSize() const;
     int keymapGuestRotation() const;
     QString keymapStatus() const;
+    bool hasKeymap() const { return mKeymap != nullptr; }
     void reportKeymapCapabilities();
     bool keymapHintsVisible() const;
     const QJsonObject& keymapDocument() const;
