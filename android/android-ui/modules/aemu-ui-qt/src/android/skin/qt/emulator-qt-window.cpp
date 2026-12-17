@@ -2986,6 +2986,8 @@ void EmulatorQtWindow::slot_releaseBitmap(SkinSurface* s,
 }
 
 void EmulatorQtWindow::slot_requestClose(QSemaphore* semaphore) {
+    // Queue releases before quit/shutdown even for a non-focus close path.
+    if (mKeymap && keymapGuestKeyIsBack()) mKeymap->inputLost();
     // When Qt quits while QEMU still runs, as it does when Windows ends the
     // session, slot_clearInstance has already deleted the tool window: there
     // is nothing left to ask, so only stop QEMU.
@@ -4609,6 +4611,10 @@ void EmulatorQtWindow::reportKeymapCapabilities() {
     mKeymap->setCapabilities(capabilities);
     modavd::keymap::reportWindowCapabilities(mContainer.effectiveWinId(), capabilities);
 #endif
+}
+
+void EmulatorQtWindow::setKeymapGuestKeyReplayWindow(int ms) {
+    if (mKeymap) mKeymap->setGuestKeyReplayWindow(ms);
 }
 
 void EmulatorQtWindow::keymapGuestState(bool running, bool reset) {
