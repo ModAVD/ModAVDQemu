@@ -20,7 +20,10 @@
 #include "android/base/system/System.h"
 
 #ifdef _WIN32
+#include "agents/keymap_vm_state.h"
 #include "app-tabs/fishtank-app-tabs.h"
+#include <QTimer>
+#include <chrono>
 #include <windows.h>
 #endif
 
@@ -118,6 +121,40 @@ std::shared_ptr<android::emulation::control::SimpleScreenRecordingClient>
 getGlobalRecordingClient() {
     return gRecordingClient;
 }
+
+#ifdef _WIN32
+// In-process QEMU notifies winsys directly. Fishtank's v1 notification stream
+// has no VM transitions; query the connected engine without blocking Qt.
+static void watchKeymapVmState(EmulatorQtWindow* window) {
+    using android::emulation::control::VmRunState;
+    auto* timer = new QTimer(window);
+    auto poll = [window, timer, client = gControlClient,
+                 state = std::make_shared<android::fishtank::KeymapVmState>()] {
+        if (!window->hasKeymap() || window->engineExited()) {
+            timer->stop();
+            return;
+        }
+        state->poll([&](auto done) {
+            auto ctx = client->client()->newContext();
+            ctx->set_deadline(std::chrono::system_clock::now() +
+                              std::chrono::milliseconds(500));
+            auto request = std::make_shared<google::protobuf::Empty>();
+            auto reply = std::make_shared<VmRunState>();
+            client->service()->async()->getVmState(
+                    ctx.get(), request.get(), reply.get(),
+                    [client, ctx, request, reply, done](grpc::Status status) {
+                        done(status.ok() && reply->state() == VmRunState::RUNNING);
+                    });
+        }, [window](bool running) {
+            // Reuse the classic cancel/resume and capability receipt paths.
+            window->keymapGuestState(running, false);
+        });
+    };
+    QObject::connect(timer, &QTimer::timeout, window, poll);
+    timer->start(250);
+    poll();
+}
+#endif
 
 /**
  * @brief Resolves the emulator discovery file path based on command-line
@@ -647,6 +684,9 @@ int main(int argc, char* argv[]) {
         }
 #ifdef _WIN32
         if (opts->grpc_ui && !opts->qt_hide_window) {
+            if (window->hasKeymap()) {
+                watchKeymapVmState(window);
+            }
             android::fishtank::installAppTabs(*window,
                     resolveAdbPathFromSdkRoot(), requestedSerial, discoveredSerial,
                     opts->adb_server_port);

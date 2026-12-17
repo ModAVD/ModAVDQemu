@@ -1187,8 +1187,13 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
 
 #ifdef _WIN32
     const auto keymapPath = qEnvironmentVariable("MODAVD_KEYMAP_DOCUMENT");
+    const auto* keymapOptions = getConsoleAgents()->settings->android_cmdLineOptions();
+    // Only the visible Fishtank client owns the remote input and VM-state
+    // connections. Leave other gRPC UIs alone and preserve classic snapshots.
     if (QDir::isAbsolutePath(keymapPath) &&
-        !getConsoleAgents()->settings->android_cmdLineOptions()->grpc_ui) {
+        (!keymapOptions->grpc_ui ||
+         (isDecoupledClient() && !keymapOptions->qt_hide_window &&
+          qgetenv("MODAVD_KEYMAP_MANAGER_PROTOCOL") == "1"))) {
         ModavdKeymap::Output output;
         output.touch = [this](ModavdKeymap::Touch phase, int id, QPointF position) {
             const QRect display = keymapContentRect();
