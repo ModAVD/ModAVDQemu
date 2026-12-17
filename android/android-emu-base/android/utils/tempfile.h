@@ -32,6 +32,12 @@ ANDROID_BEGIN_HEADER
 
 typedef struct TempFile   TempFile;
 
+#ifdef _WIN32
+// Reserve a unique file exclusively. The caller owns the returned UTF-8
+// path (free it) and must remove the file; it is not registered for atexit.
+char* tempfile_create_win32_path(const char* prefix, const char* suffix);
+#endif
+
 extern  TempFile*    tempfile_create( );
 extern  TempFile*    tempfile_create_with_ext( const char* ext );
 // Register an owned path for exit cleanup without creating or opening a file.

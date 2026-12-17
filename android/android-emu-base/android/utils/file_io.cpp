@@ -26,6 +26,10 @@
 #endif
 
 #ifdef _WIN32
+#include "aemu/base/Uuid.h"
+#include "aemu/base/files/ScopedFileHandle.h"
+#include "android/base/system/System.h"
+#include "android/utils/tempfile.h"
 #include <direct.h>
 #include <windows.h>
 #include <share.h>
@@ -87,6 +91,37 @@ int android_open_with_mode(const char* path, int flags, mode_t mode) {
 }
 
 #ifdef _WIN32
+char* tempfile_create_win32_path(const char* prefix, const char* suffix) {
+    const auto dir = android::base::System::get()->getTempDir();
+    if (dir.empty() || !prefix || strpbrk(prefix, "/\\:") ||
+        (suffix && strpbrk(suffix, "/\\:"))) {
+        return nullptr;
+    }
+
+    // Keep names short for hosts without long-path support. CREATE_NEW, not
+    // the random component, guarantees we never truncate an existing file.
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        const auto id = android::base::Uuid::generate().toString().substr(0, 8);
+        const auto path = PathUtils::join(dir, prefix + id + (suffix ? suffix : ""));
+        ScopedCPtr<char> result(_strdup(path.c_str()));
+        if (!result) {
+            return nullptr;
+        }
+        Win32UnicodeString wide(path);
+        android::base::ScopedFileHandle file(CreateFileW(
+                wide.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (file.valid()) {
+            // Close before the caller reopens the file for redirection.
+            return result.release();
+        }
+        if (GetLastError() != ERROR_FILE_EXISTS) {
+            break;
+        }
+    }
+    return nullptr;
+}
+
 int android_stat(const char* path, struct _stati64* buf) {
   return _wstati64(Win32UnicodeString(path).c_str(),buf);
 }
