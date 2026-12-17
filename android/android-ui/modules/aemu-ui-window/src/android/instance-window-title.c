@@ -13,6 +13,7 @@
 // limitations under the License.
 #include "android/instance-window-title.h"
 
+#include <stdio.h>
 #include <string.h>
 
 size_t instance_window_title(const char* display_name,
@@ -44,4 +45,24 @@ size_t instance_window_title(const char* display_name,
     memcpy(buff, name, len);
     buff[len] = '\0';
     return len;
+}
+
+size_t instance_window_title_for_next(const char* display_name,
+                                      const char* avd_name,
+                                      char* buff,
+                                      size_t buff_len) {
+    const char* title = display_name
+                                ? display_name + strspn(display_name, " \t")
+                                : "";
+    char fallback[INSTANCE_WINDOW_TITLE_MAX + 1];
+    if (avd_name && (!*title || strcmp(title, avd_name) == 0) &&
+        strncmp(avd_name, "mas_", 4) == 0) {
+        const char* index = avd_name + 4;
+        size_t digits = strspn(index, "0123456789");
+        if (digits && !index[digits] && (*index != '0' || digits == 1)) {
+            snprintf(fallback, sizeof(fallback), "emu-%s", index);
+            title = fallback;
+        }
+    }
+    return instance_window_title(title, avd_name, buff, buff_len);
 }

@@ -86,7 +86,16 @@ static void write_window_name(char* buff,
     char* display_name =
             config ? iniFile_getString(config, "avd.ini.displayname", NULL)
                    : NULL;
-    instance_window_title(display_name, avd_name, buff, buff_len);
+#ifdef _WIN32
+    const AndroidOptions* opts =
+            getConsoleAgents()->settings->android_cmdLineOptions();
+    if (opts && opts->grpc_ui && opts->fishtank && opts->fishtank[0]) {
+        instance_window_title_for_next(display_name, avd_name, buff, buff_len);
+    } else
+#endif
+    {
+        instance_window_title(display_name, avd_name, buff, buff_len);
+    }
     free(display_name);
 }
 
