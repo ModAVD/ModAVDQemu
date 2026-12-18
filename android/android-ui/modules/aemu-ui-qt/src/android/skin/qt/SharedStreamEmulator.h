@@ -94,7 +94,7 @@ public:
             StreamTransport transport = StreamTransport::MMAP,
             std::shared_ptr<android::emulation::control::EmulatorGrpcClient>
                     client = nullptr,
-            uint32_t displayId = 0);
+            uint32_t displayId = 0, bool reportGuestFrames = false);
     ~SharedStreamEmulator();
 
     // RGB888 映射须能容纳同一显示器两个方向的原尺寸画面。
@@ -127,6 +127,7 @@ private:
     int mWidth;
     int mHeight;
     uint32_t mDisplayId;
+    bool mReportGuestFrames;
     std::shared_ptr<android::emulation::control::EmulatorGrpcClient> mClient;
     std::string mHandle;
     StreamTransport mTransport;

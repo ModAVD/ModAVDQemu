@@ -822,7 +822,8 @@ bool EmulatorContainer::nativeEvent(const QByteArray& eventType,
                                     qintptr* result) {
 #ifdef _WIN32
     if (mLeanFrame && eventType == "windows_generic_MSG" &&
-        mLeanFrame->handleMessage(message, result)) {
+        (mEmulatorWindow->handleGameFpsMenu(message, result) ||
+         mLeanFrame->handleMessage(message, result))) {
         return true;
     }
 #endif

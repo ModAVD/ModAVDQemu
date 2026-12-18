@@ -62,6 +62,8 @@
 #include "android/skin/qt/extended-pages/snapshot-page.h"
 #include "android/skin/qt/extended-pages/telephony-controller.h"
 #include "android/skin/qt/extended-pages/telephony-page.h"
+#include "android/skin/qt/fishtank-game-fps.h"
+#include "android/skin/qt/guest-present-fps-wire.h"
 #include "android/skin/qt/host-ime-transport.h"
 #include "android/skin/qt/lean-title-bar.h"
 #include "android/skin/qt/multi-display-widget.h"
@@ -2229,7 +2231,7 @@ void EmulatorQtWindow::maskWindowFrame() {
     }
 }
 
-void EmulatorQtWindow::paintEvent(QPaintEvent*) {
+void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
     QPainter painter(this);
     QRect bg(QPoint(0, 0), this->size());
     painter.fillRect(bg, Qt::black);
@@ -2289,6 +2291,13 @@ void EmulatorQtWindow::paintEvent(QPaintEvent*) {
             painter.drawPixmap(r, mRotatedScreenMaskPixmap);
         }
     }
+    if (mGameFps) {
+        double dpr = 1.0;
+        slot_getDevicePixelRatio(&dpr);
+        const auto r = (mBackingSurface && mDeviceGeometry.isValid())
+                ? mDeviceGeometry : contentsRect();
+        mGameFps->paint(painter, r, dpr > 0.0 ? dpr : 1.0, *event);
+    }
 }
 
 void EmulatorQtWindow::raise() {
@@ -2308,6 +2317,12 @@ void EmulatorQtWindow::setSharedMemoryRenderer(SharedMemoryRenderer* renderer) {
                 this, &EmulatorQtWindow::slot_updateGuestScreen);
     }
 }
+
+#ifdef _WIN32
+bool EmulatorQtWindow::handleGameFpsMenu(void* message, qintptr* result) {
+    return mGameFps && mGameFps->nativeMenu(message, result);
+}
+#endif
 
 void EmulatorQtWindow::initializeStreamer(std::string_view shm_handle,
                                           StreamTransport transport_type) {
@@ -2343,9 +2358,21 @@ void EmulatorQtWindow::initializeStreamer(std::string_view shm_handle,
                 this, &EmulatorQtWindow::slot_updateGuestScreen);
     }
 
+    const auto fps = isDecoupledClient()
+            ? std::make_shared<std::atomic<int>>(guest_present_fps_wire::kUnknownRate)
+            : nullptr;
+    if (fps) mGameFps = std::make_unique<FishtankGameFps>(this, fps);
     mStreamer = std::make_unique<SharedStreamEmulator>(
             shm_handle,
-            [this, transport_type](const Image* image) {
+            [this, transport_type, fps](const Image* image) {
+                if (fps && !image) {
+                    fps->store(guest_present_fps_wire::kUnknownRate, std::memory_order_relaxed);
+                } else if (image && fps) {
+                    if (const auto rate = guest_present_fps_wire::decode(
+                                image->has_format(), image->image())) {
+                        fps->store(*rate, std::memory_order_relaxed);
+                    }
+                }
                 if (!image || !image->has_format()) {
                     return;
                 }
@@ -2391,7 +2418,7 @@ void EmulatorQtWindow::initializeStreamer(std::string_view shm_handle,
                 }
             },
             // 0 × 0 取当前方向的原图，窗口缩放只在客户端做。
-            0, 0, transport_type);
+            0, 0, transport_type, nullptr, 0, bool(fps));
     mStreamer->startStream();
 }
 

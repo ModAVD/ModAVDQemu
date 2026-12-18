@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 #include "android/skin/qt/SharedStreamEmulator.h"
+#include "android/skin/qt/guest-present-fps-wire.h"
 
 #include <algorithm>
 #include <limits>
@@ -33,10 +34,11 @@ SharedStreamEmulator::SharedStreamEmulator(
         int height,
         StreamTransport transport,
         std::shared_ptr<android::emulation::control::EmulatorGrpcClient> client,
-        uint32_t displayId)
+        uint32_t displayId, bool reportGuestFrames)
     : mWidth(width),
       mHeight(height),
       mDisplayId(displayId),
+      mReportGuestFrames(reportGuestFrames),
       mClient(client),
       mHandle(handle),
       mTransport(transport),
@@ -98,6 +100,8 @@ void SharedStreamEmulator::stopStream() {
 }
 
 void SharedStreamEmulator::streamLoop() {
+    // An opted-in consumer must start each connection without a prior sample.
+    if (mReportGuestFrames && mFrameCallback) mFrameCallback(nullptr);
     mContext = mClient->newContext();
     android::emulation::control::ImageFormat request;
     request.set_format(android::emulation::control::ImageFormat::RGB888);
@@ -105,6 +109,10 @@ void SharedStreamEmulator::streamLoop() {
     request.set_width(mWidth);
     request.set_height(mHeight);
     request.set_display(mDisplayId);
+    if (mReportGuestFrames) {
+        mContext->AddMetadata(std::string(guest_present_fps_wire::kMetadata),
+                              std::string(guest_present_fps_wire::kVersion));
+    }
 
     auto* transport = request.mutable_transport();
     if (mTransport == StreamTransport::MMAP) {
@@ -125,6 +133,7 @@ void SharedStreamEmulator::streamLoop() {
         }
     }
 
+    if (mReportGuestFrames && mFrameCallback) mFrameCallback(nullptr);
     auto status = mReader->Finish();
     if (!status.ok() && status.error_code() != grpc::StatusCode::CANCELLED) {
         LOG(ERROR) << "Screenshot stream finished with error: "
