@@ -72,7 +72,10 @@ struct VirtIOBalloon {
 
     uint32_t poison_val;
 #ifdef _WIN32
+    struct Win32BalloonReporter *win32_reporter;
     uint64_t win32_reported_bytes; /* Host diagnostics, not migrated. */
+    uint64_t win32_report_ns, win32_report_max_ns;
+    uint64_t win32_drain_wait_ns, win32_drain_wait_max_ns;
 #endif
 
     /* State of the resettable container */

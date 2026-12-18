@@ -4395,6 +4395,24 @@ int ram_block_coordinated_discard_require(bool state)
     return ret;
 }
 
+#ifdef _WIN32
+bool ram_block_win32_discard_begin(void)
+{
+    ram_block_discard_disable_mutex_lock();
+    if (ram_block_discard_disabled_cnt ||
+        ram_block_uncoordinated_discard_disabled_cnt) {
+        ram_block_discard_disable_mutex_unlock();
+        return false;
+    }
+    return true;
+}
+
+void ram_block_win32_discard_end(void)
+{
+    ram_block_discard_disable_mutex_unlock();
+}
+#endif
+
 bool ram_block_discard_is_disabled(void)
 {
     return qatomic_read(&ram_block_discard_disabled_cnt) ||

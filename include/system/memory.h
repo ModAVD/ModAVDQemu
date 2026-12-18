@@ -3056,6 +3056,12 @@ int ram_block_coordinated_discard_require(bool state);
  */
 bool ram_block_discard_is_disabled(void);
 
+#ifdef _WIN32
+/* Guard an asynchronous uncoordinated Win32 discard against new inhibitors. */
+bool ram_block_win32_discard_begin(void);
+void ram_block_win32_discard_end(void);
+#endif
+
 /*
  * Test if any discarding of memory in ram blocks is required to work reliably.
  */
