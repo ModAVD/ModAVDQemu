@@ -30,6 +30,7 @@ public:
     void setFrame(const QImage& frame);
 
     bool isNull() const { return mSource.isNull(); }
+    QSize frameSize() const { return mSource.size(); }
 
     // The frame for a window that is `pixelSize` device pixels large. The
     // result is cached until the next frame or the next different size, and

@@ -2264,8 +2264,24 @@ void EmulatorQtWindow::paintEvent(QPaintEvent*) {
             dpr = 1.0;
         }
         const QSize pixelSize(qRound(r.width() * dpr), qRound(r.height() * dpr));
-        const QImage& guestScreen = mGuestScreen.scaledTo(pixelSize, dpr);
-        painter.drawImage(r.topLeft(), guestScreen);
+        QSize drawSize = pixelSize;
+        QPointF topLeft = r.topLeft();
+#ifdef _WIN32
+        if (mStreamer && !pixelSize.isEmpty()) {
+            // The guest's rotation notification can resize the window before
+            // the screenshot stream delivers a frame in the new orientation.
+            // Keep the old frame proportional until the stream catches up.
+            const QSize frame = mGuestScreen.frameSize();
+            if ((frame.width() > frame.height() && pixelSize.width() < pixelSize.height()) ||
+                (frame.width() < frame.height() && pixelSize.width() > pixelSize.height())) {
+                drawSize = frame.scaled(pixelSize, Qt::KeepAspectRatio);
+                topLeft += QPointF((pixelSize.width() - drawSize.width()) / (2 * dpr),
+                                   (pixelSize.height() - drawSize.height()) / (2 * dpr));
+            }
+        }
+#endif
+        const QImage& guestScreen = mGuestScreen.scaledTo(drawSize, dpr);
+        painter.drawImage(topLeft, guestScreen);
         if (mScreenMaskChanged) {
             updateScreenMask();
         }
