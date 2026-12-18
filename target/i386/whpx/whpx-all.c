@@ -1232,6 +1232,42 @@ static void do_whpx_cpu_synchronize_state(CPUState* cpu, run_on_cpu_data arg) {
 }
 
 static void do_whpx_cpu_synchronize_post_reset(CPUState* cpu, run_on_cpu_data arg) {
+    WHV_PARTITION_HANDLE partition = whpx_global.partition;
+    WHV_REGISTER_NAME name = WHvX64RegisterTscDeadline;
+    WHV_REGISTER_VALUE value = { 0 };
+    HRESULT hr;
+
+    /* cpu_synchronize_all_post_reset visits CPU 0 first. Older hosts do not
+     * export WHvResetPartition; keep the per-vCPU reset on those hosts. */
+    if (cpu->cpu_index == 0 && whp_dispatch.WHvResetPartition) {
+        hr = whp_dispatch.WHvResetPartition(partition);
+        if (FAILED(hr)) {
+            error_report("WHPX: Failed to reset partition, hr=%08lx", hr);
+        }
+    }
+
+    hr = whp_dispatch.WHvSetVirtualProcessorRegisters(partition, cpu->cpu_index,
+                                                      &name, 1, &value);
+    if (FAILED(hr)) {
+        error_report("WHPX: Failed to reset TSC deadline, hr=%08lx", hr);
+    }
+
+    /* The in-kernel APIC uses wait-for-SIPI, not QEMU's cpu->halted. */
+    if (whpx_irqchip_in_kernel()) {
+        name = WHvRegisterInternalActivityState;
+        hr = whp_dispatch.WHvGetVirtualProcessorRegisters(partition, cpu->cpu_index,
+                                                          &name, 1, &value);
+        if (SUCCEEDED(hr)) {
+            value.InternalActivity.StartupSuspend = !cpu_is_bsp(X86_CPU(cpu));
+            value.InternalActivity.HaltSuspend = 0;
+            hr = whp_dispatch.WHvSetVirtualProcessorRegisters(partition, cpu->cpu_index,
+                                                              &name, 1, &value);
+        }
+        if (FAILED(hr)) {
+            error_report("WHPX: Failed to reset VP activity, hr=%08lx", hr);
+        }
+    }
+
     whpx_set_registers(cpu);
     cpu->vcpu_dirty = false;
 }
