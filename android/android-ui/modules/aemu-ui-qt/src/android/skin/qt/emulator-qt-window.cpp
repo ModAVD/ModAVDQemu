@@ -81,7 +81,7 @@
 #include "android/utils/x86_cpuid.h"
 #include "ver/virtual_environment_renderer.h" // for ver_texture_utils_load_png
 #include "android_modem_v2.h"
-#include "emulator_controller.pb.h"
+#include "emulator_controller.grpc.pb.h"
 #include "host-common/FeatureControl.h"
 #include "host-common/Features.h"
 #include "host-common/MultiDisplay.h"
@@ -2777,9 +2777,24 @@ static QPoint savedWindowPosition() {
     return pos;
 }
 
+static bool fishtankBootInProgress() {
+    using namespace android::emulation::control;
+    auto client = EmulatorGrpcClient::me();
+    if (!isDecoupledClient() || !client) {
+        return false;
+    }
+    auto context = client->newContext();
+    context->set_deadline(std::chrono::system_clock::now() +
+                          std::chrono::milliseconds(250));
+    EmulatorStatus status;
+    return client->stub<EmulatorController>()
+                   ->getStatus(context.get(), google::protobuf::Empty(), &status)
+                   .ok() &&
+           !status.booted();
+}
+
 bool EmulatorQtWindow::startsInPortrait() const {
     return mFirstShowWindowCall && mContainer.letterboxes() &&
-           !getConsoleAgents()->settings->android_cmdLineOptions()->grpc_ui &&
            skin_configured_initial_orientation() &&
            mInitialOrientation == SKIN_ROTATION_90 &&
            mOrientation == SKIN_ROTATION_0;
@@ -3276,7 +3291,11 @@ void EmulatorQtWindow::resizeContainerForGuest(const QSize& guest,
     // The AVD's own magic skin keeps the wide boot animation upright
     // (#225). Give it the same letterboxing as a snapped window, inside
     // the final portrait frame from the very first show (#421).
-    if (startsInPortrait() && guest.width() > guest.height()) {
+    // A Fishtank window may instead be attaching to an already running guest.
+    // Only a guest that is still booting should reserve the saved portrait size.
+    if (guest.width() > guest.height() && startsInPortrait() &&
+        (!getConsoleAgents()->settings->android_cmdLineOptions()->grpc_ui ||
+         fishtankBootInProgress())) {
         // The skin restores x/y after showing the window. Fit to that
         // screen before the first show too, so the frame need not jump.
         const QPoint origin = savedWindowPosition();
