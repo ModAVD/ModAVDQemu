@@ -74,6 +74,7 @@ class HostImeTransport;
 
 class CarClusterWindow;
 class CarClusterConnector;
+class FishtankGameFps;
 class MultiDisplayWidget;
 class SharedMemoryRenderer;
 namespace android {
@@ -551,6 +552,9 @@ public:
         return mMainLoopThread && mMainLoopThread->isRunning();
     }
 
+#ifdef _WIN32
+    bool handleGameFpsMenu(void* message, qintptr* result);
+#endif
     void initializeStreamer(std::string_view shm_handle,
                             StreamTransport transport = StreamTransport::MMAP);
 
@@ -656,6 +660,7 @@ private:
     SkinSurface* mBackingSurface;
 
     GuestScreenImage mGuestScreen;
+    std::unique_ptr<FishtankGameFps> mGameFps;
     QPixmap mScaledBackingImage;
     bool mBackingBitmapChanged = true;
 
