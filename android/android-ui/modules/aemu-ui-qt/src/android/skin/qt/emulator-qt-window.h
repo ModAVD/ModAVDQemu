@@ -363,7 +363,7 @@ public:
     bool keymapEditing() const;
     void setKeymapPaused(bool paused);
     void returnToGameControls();
-    bool reloadKeymap();
+    bool reloadKeymap(const QJsonObject& saved);
     void keymapGuestState(bool running, bool reset);
     bool routeKeymapScan(int scan, bool down, bool repeat, bool target);
     WId hostImeKeyWindow() const { return mContainer.effectiveWinId(); }

@@ -26,8 +26,11 @@ constexpr qint64 kMaxDocumentBytes = 8 * 1024 * 1024;
 bool hasEditorContext();
 bool canEditGuestKey(const QString& key);
 #ifdef _WIN32
+QString beginNextSession();
+void requestSnapshot(QObject* owner, quint32 epoch, std::function<void(QJsonObject)> finished);
 QJsonObject windowCapabilities(bool hasKeyboard);
-void reportWindowCapabilities(quintptr window, QJsonObject capabilities);
+void reportWindowCapabilities(quintptr window, QJsonObject capabilities,
+                              const QJsonObject& runtime = {});
 #endif
 bool isStandaloneSnapshot();
 void saveDraftCopy(QObject* owner, const QString& path, const QJsonObject& document,

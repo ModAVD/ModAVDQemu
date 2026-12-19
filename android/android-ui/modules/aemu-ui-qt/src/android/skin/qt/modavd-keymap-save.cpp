@@ -41,7 +41,29 @@ QString message(const char* english, const char* chinese) {
                                                                               : english);
 }
 
-QString documentPath() { return qEnvironmentVariable("MODAVD_KEYMAP_DOCUMENT"); }
+// Set only for a visible, decoupled Fishtank client. The legacy variables
+// keep their original meaning for Classic, standalone and older windows.
+QJsonObject nextContext;
+QString documentPath() {
+    return nextContext.isEmpty() ? qEnvironmentVariable("MODAVD_KEYMAP_DOCUMENT")
+                                 : nextContext.value("document").toString();
+}
+QString managerRoot() {
+    return nextContext.isEmpty() ? qEnvironmentVariable("MODAVD_KEYMAP_ROOT")
+                                 : nextContext.value("root").toString();
+}
+QString managerCli() {
+    return nextContext.isEmpty() ? qEnvironmentVariable("MODAVD_KEYMAP_CLI")
+                                 : nextContext.value("cli").toString();
+}
+int instanceIndex(bool* valid = nullptr) {
+    if (nextContext.isEmpty()) return qEnvironmentVariableIntValue("MODAVD_KEYMAP_INSTANCE", valid);
+    if (valid) *valid = true;
+    return nextContext.value("instance").toInt();
+}
+bool managedProtocol() {
+    return !nextContext.isEmpty() || qgetenv("MODAVD_KEYMAP_MANAGER_PROTOCOL") == "1";
+}
 
 // Owned by the single EmulatorQtWindow on its UI thread.
 QSet<int> windowEditableGuestKeys;
@@ -283,10 +305,41 @@ class SaveProcess : public QProcess {
 
 bool canEditGuestKey(const QString& key) {
     return windowEditableGuestKeys.contains(modavdKeymapGuestKeyCode(key)) && !isStandaloneSnapshot() &&
-           qgetenv("MODAVD_KEYMAP_MANAGER_PROTOCOL") == "1";
+           managedProtocol();
 }
 
 #ifdef _WIN32
+QString beginNextSession() {
+    const auto context = QJsonDocument::fromJson(
+            qEnvironmentVariable("MODAVD_KEYMAP_NEXT").toUtf8()).object();
+    const int instance = context.value("instance").toInt(-1);
+    const QString root = context.value("root").toString();
+    const QString document = context.value("document").toString();
+    const QString expected = QDir(root).filePath(
+            QStringLiteral("avd/mas_%1.avd/modavd-keymap.json").arg(instance));
+    if (context.value("protocol") != 1 || context.value("session").toString().isEmpty() ||
+        instance < 0 || !QDir::isAbsolutePath(root) ||
+        !QDir::isAbsolutePath(context.value("cli").toString()) ||
+        QDir::cleanPath(document).compare(QDir::cleanPath(expected), Qt::CaseInsensitive) != 0)
+        return {};
+    nextContext = context;
+    return document;
+}
+
+void requestSnapshot(QObject* owner, quint32 epoch, std::function<void(QJsonObject)> finished) {
+    if (nextContext.isEmpty() || !epoch || !QFileInfo(managerCli()).isFile()) {
+        finished({});
+        return;
+    }
+    const QJsonObject request{{"session", nextContext.value("session")}, {"guestEpoch", qint64(epoch)}};
+    auto* process = new SaveProcess(owner, [done = std::move(finished)](QJsonObject doc, QString) {
+        done(std::move(doc));
+    });
+    process->begin(managerCli(), {"--root", managerRoot(), "keymap", "window-load",
+                                  QString::number(instanceIndex())},
+                   QJsonDocument(request).toJson(QJsonDocument::Compact));
+}
+
 // Manager reads this NUL-terminated JSON from the windowed QEMU PE while stopped.
 #pragma section(".mdkey", read)
 __declspec(allocate(".mdkey")) static const char kKeymapCapabilities[] =
@@ -299,40 +352,54 @@ QJsonObject windowCapabilities(bool hasKeyboard) {
         capabilities.insert("execute", QJsonArray{"keymap.v1"});
         capabilities.insert("guestKeys", QJsonArray{});
     }
-    if (!hasKeyboard || qgetenv("MODAVD_KEYMAP_MANAGER_PROTOCOL") != "1")
+    if (!hasKeyboard || !managedProtocol())
         capabilities.insert("edit", QJsonArray{"keymap.v1"});
     return capabilities;
 }
 
-void reportWindowCapabilities(quintptr window, QJsonObject capabilities) {
+void reportWindowCapabilities(quintptr window, QJsonObject capabilities, const QJsonObject& runtime) {
     windowEditableGuestKeys.clear();
     if (!window) return;
     const auto hwnd = reinterpret_cast<HWND>(window);
     constexpr auto property = L"ModAVD.Keymap.Protocol";
     const auto protocol = reinterpret_cast<HANDLE>(1);
-    const auto report = qEnvironmentVariable("MODAVD_KEYMAP_CAPABILITY_REPORT");
+    constexpr auto epochProperty = L"ModAVD.Keymap.GuestEpoch";
+    const auto epoch = reinterpret_cast<HANDLE>(quintptr(runtime.value("guestEpoch").toInteger()));
+    const auto report = nextContext.isEmpty() ? qEnvironmentVariable("MODAVD_KEYMAP_CAPABILITY_REPORT")
+                                               : documentPath() + ".capabilities.json";
     FILETIME created, exited, kernel, user;
     if (capabilities.value("protocol") != 1 || report.isEmpty() || isStandaloneSnapshot() ||
+        (!nextContext.isEmpty() && !epoch) ||
         QDir::cleanPath(report).compare(QDir::cleanPath(documentPath() + ".capabilities.json"),
                                         Qt::CaseInsensitive) != 0 ||
         !GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) {
         RemovePropW(hwnd, property);
+        RemovePropW(hwnd, epochProperty);
         return;
     }
     const quint64 creationTime = (quint64(created.dwHighDateTime) << 32) | created.dwLowDateTime;
     capabilities.insert("pid", qint64(GetCurrentProcessId()));
     capabilities.insert("creationTime", QString::number(creationTime));
-    capabilities.insert("instance", qEnvironmentVariableIntValue("MODAVD_KEYMAP_INSTANCE"));
+    capabilities.insert("instance", instanceIndex());
     capabilities.insert("document", documentPath());
+    if (!nextContext.isEmpty()) {
+        auto next = runtime;
+        next.insert("version", 1);
+        next.insert("session", nextContext.value("session"));
+        capabilities.insert("windowSession", next);
+    }
     const auto bytes = QJsonDocument(capabilities).toJson(QJsonDocument::Compact);
     // Keep the receipt across show/resume only while the actual report still matches.
     QFile current(report);
-    if (GetPropW(hwnd, property) != protocol || !current.open(QIODevice::ReadOnly) ||
+    if (GetPropW(hwnd, property) != protocol || GetPropW(hwnd, epochProperty) != epoch ||
+        !current.open(QIODevice::ReadOnly) ||
         current.read(bytes.size() + 1) != bytes || current.error() != QFileDevice::NoError) {
         current.close();
         RemovePropW(hwnd, property);
+        RemovePropW(hwnd, epochProperty);
         QSaveFile file(report);
         if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit() ||
+            (epoch && !SetPropW(hwnd, epochProperty, epoch)) ||
             !SetPropW(hwnd, property, protocol)) return;
     }
     windowEditableGuestKeys = modavdKeymapGuestKeys(capabilities, "edit");
@@ -348,6 +415,7 @@ bool hasEditorContext() {
 }
 
 bool isStandaloneSnapshot() {
+    if (!nextContext.isEmpty()) return false;
     const QString root = qEnvironmentVariable("MODAVD_KEYMAP_ROOT");
     const QString document = documentPath();
     bool validInstance = false;
@@ -380,7 +448,7 @@ void saveDraftCopy(QObject* owner, const QString& path, const QJsonObject& docum
         finished(message("Add a profile before exporting.", "请先添加方案再导出。"));
         return;
     }
-    QString cli = qEnvironmentVariable("MODAVD_KEYMAP_CLI");
+    QString cli = managerCli();
     if (cli.isEmpty() && standalone) {
         cli = QDir(QCoreApplication::applicationDirPath())
                   .absoluteFilePath("../../../../tools/modavd.exe");
@@ -460,7 +528,7 @@ void saveDraftCopy(QObject* owner, const QString& path, const QJsonObject& docum
     });
     // The GUI launcher forwards keymap callbacks only with the --root prefix.
     // validate never opens an instance or resolves this root.
-    const auto root = qEnvironmentVariable("MODAVD_KEYMAP_ROOT", QFileInfo(cli).absolutePath());
+    const auto root = standalone ? qEnvironmentVariable("MODAVD_KEYMAP_ROOT", QFileInfo(cli).absolutePath()) : managerRoot();
     process->begin(cli, {"--root", root, "keymap", "validate"}, bytes);
 #else
     Q_UNUSED(owner);
@@ -500,11 +568,10 @@ void saveDocument(QObject* owner, const QJsonObject& document,
         finished({}, error);
         return;
     }
-    const QString cli = qEnvironmentVariable("MODAVD_KEYMAP_CLI");
-    const QString root = qEnvironmentVariable("MODAVD_KEYMAP_ROOT");
+    const QString cli = managerCli();
+    const QString root = managerRoot();
     bool validInstance = false;
-    const int instance =
-        qEnvironmentVariableIntValue("MODAVD_KEYMAP_INSTANCE", &validInstance);
+    const int instance = instanceIndex(&validInstance);
     if (!isStandaloneSnapshot() && QDir::isAbsolutePath(cli) && QFileInfo(cli).isFile() &&
         QDir::isAbsolutePath(root) && validInstance && instance >= 0) {
         const QByteArray bytes = QJsonDocument(document).toJson(QJsonDocument::Compact);

@@ -32,11 +32,15 @@ public:
         std::function<void(int, QPointF)> nativeUp;
         std::function<void()> nativePenUp;
         std::function<void(int, bool)> guestKey;
+        // Only paired Next windows load through the validating manager callback.
+        std::function<void(QObject*, quint32, std::function<void(QJsonObject)>)> snapshot;
     };
 
     using Clock = qint64 (*)();  // monotonic milliseconds
     ModavdKeymap(QString path, Output output, Clock clock = nullptr);
     bool reload();
+    bool reloadSaved(const QJsonObject& saved);
+    QJsonObject runtime() const;
     void viewportChanged(QSize size, int rotation);
     void setCapabilities(const QJsonObject& capabilities);
     void setEditing(bool editing);
@@ -109,7 +113,9 @@ private:
         std::optional<WheelMotion> wheel;
     };
 
-    bool readDocument(bool retryOnReadError);
+    void requestSnapshot();
+    bool readDocument(bool retryOnReadError, const QJsonObject* saved = nullptr);
+    bool applyDocument(const QJsonObject& doc);
     bool parseRules(const QJsonObject& profile, QVector<Rule>* rules) const;
     bool ready() const;
     int match(const QString& code, int mods, int* direction) const;
@@ -160,5 +166,8 @@ private:
     quint64 mOrder = 0;
     bool mEditing = false, mPaused = false, mTextMode = false;
     bool mGuestRunning = true;
+    quint32 mGuestEpoch = 1;
+    quint64 mRequested = 0;
+    bool mLoading = false, mInFlight = false, mVerified = false;
     QString mError;
 };

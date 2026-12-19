@@ -1191,14 +1191,16 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
     }
 
 #ifdef _WIN32
-    const auto keymapPath = qEnvironmentVariable("MODAVD_KEYMAP_DOCUMENT");
     const auto* keymapOptions = getConsoleAgents()->settings->android_cmdLineOptions();
+    const bool visibleClient = keymapOptions->grpc_ui && isDecoupledClient() && !keymapOptions->qt_hide_window;
+    const bool paired = visibleClient && qEnvironmentVariableIsSet("MODAVD_KEYMAP_NEXT");
+    const auto keymapPath = paired ? modavd::keymap::beginNextSession()
+                                   : qEnvironmentVariable("MODAVD_KEYMAP_DOCUMENT");
     // Only the visible Fishtank client owns the remote input and VM-state
     // connections. Leave other gRPC UIs alone and preserve classic snapshots.
     if (QDir::isAbsolutePath(keymapPath) &&
         (!keymapOptions->grpc_ui ||
-         (isDecoupledClient() && !keymapOptions->qt_hide_window &&
-          qgetenv("MODAVD_KEYMAP_MANAGER_PROTOCOL") == "1"))) {
+         (visibleClient && (paired || qgetenv("MODAVD_KEYMAP_MANAGER_PROTOCOL") == "1")))) {
         ModavdKeymap::Output output;
         output.touch = [this](ModavdKeymap::Touch phase, int id, QPointF position) {
             const QRect display = keymapContentRect();
@@ -1257,10 +1259,14 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
             mPenTouchState = TouchState::NOT_TOUCHING;
             queueSkinEvent(std::move(event));
         };
-        output.changed = [this] { emit keymapStatusChanged(); };
+        if (paired) output.snapshot = modavd::keymap::requestSnapshot;
+        output.changed = [this, paired] {
+            if (paired) reportKeymapCapabilities();
+            emit keymapStatusChanged();
+        };
         mKeymap = std::make_unique<ModavdKeymap>(keymapPath, std::move(output));
         mKeymap->guestState(false, false);
-        mKeymap->reload();
+        if (!paired) mKeymap->reload();
     }
 #endif
     // 独立窗口由 fishtank 在界面初始化之后安装自己的传输。
@@ -4587,8 +4593,8 @@ QString EmulatorQtWindow::keymapStatus() const {
            zh ? QStringLiteral("未配置按键映射") : QStringLiteral("Key mapping unavailable");
 }
 
-bool EmulatorQtWindow::reloadKeymap() {
-    return mKeymap && mKeymap->reload() && mKeymap->compatible();
+bool EmulatorQtWindow::reloadKeymap(const QJsonObject& saved) {
+    return mKeymap && mKeymap->reloadSaved(saved) && mKeymap->compatible();
 }
 
 void EmulatorQtWindow::setKeymapEditing(bool editing) {
@@ -4609,7 +4615,7 @@ void EmulatorQtWindow::reportKeymapCapabilities() {
                           agent->hasKeymapKeyboard && agent->hasKeymapKeyboard();
     const auto capabilities = modavd::keymap::windowCapabilities(keyboard);
     mKeymap->setCapabilities(capabilities);
-    modavd::keymap::reportWindowCapabilities(mContainer.effectiveWinId(), capabilities);
+    modavd::keymap::reportWindowCapabilities(mContainer.effectiveWinId(), capabilities, mKeymap->runtime());
 #endif
 }
 
