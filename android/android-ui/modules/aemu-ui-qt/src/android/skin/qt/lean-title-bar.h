@@ -85,6 +85,8 @@ signals:
 public:
 
     QPushButton* keymapButton() const { return mKeymap; }
+    QPushButton* keymapStopButton() const { return mKeymapStop; }
+    void setKeymapStopState(bool visible, bool stopped);
     // Null without sound.
     QPushButton* volumeButton() const { return mVolume; }
     // Whether the volume button can be used: without adb it is disabled
@@ -168,6 +170,8 @@ private:
     bool mRotateAvailable = true;
     bool mButtonsEnabled = true;
     bool mBootCovered = false;
+    QPushButton* mKeymapStop = nullptr;
+    bool mKeymapStopped = false;
     QPushButton* mBack = nullptr;
     QPushButton* mHome = nullptr;
     QFrame* mDivider = nullptr;

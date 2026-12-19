@@ -990,6 +990,17 @@ void ToolWindow::createLeanTitleBar() {
     mLeanTitleBar = new LeanTitleBar(mEmulatorWindow->containerWindow(),
                                     volumeShown, modavd::keymap::hasEditorContext());
     attachModavdKeymapEditor(mLeanTitleBar->keymapButton(), mEmulatorWindow);
+    if (auto* stop = mLeanTitleBar->keymapStopButton()) {
+        auto* window = mEmulatorWindow;
+        const auto update = [bar = mLeanTitleBar, window] {
+            bar->setKeymapStopState(window->showKeymapStop(), window->keymapEmergencyStopped());
+        };
+        connect(stop, &QPushButton::pressed, window, [window] {
+            window->setKeymapEmergencyStopped(true);
+        });
+        connect(window, &EmulatorQtWindow::keymapStatusChanged, mLeanTitleBar, update);
+        update();
+    }
     // Room for it from the start, before the guest screen is placed.
     mEmulatorWindow->containerWindow()->setLeanTitleBarHeight(
             LeanTitleBar::kHeight);

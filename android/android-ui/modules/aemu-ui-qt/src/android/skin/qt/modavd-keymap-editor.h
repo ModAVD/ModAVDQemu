@@ -19,4 +19,5 @@ class EmulatorQtWindow;
 class QPushButton;
 
 QString modavdKeymapEditorTitle();
+QString modavdKeymapStopTitle(bool stopped);
 void attachModavdKeymapEditor(QPushButton* button, EmulatorQtWindow* window);

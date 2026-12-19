@@ -497,7 +497,7 @@ bool ModavdKeymap::supportsCurrentMacros() const {
 }
 
 bool ModavdKeymap::ready() const {
-    return !mLoading && mDocument["enabled"].toBool() && mGuestRunning && !mPaused && !mEditing &&
+    return !mLoading && mDocument["enabled"].toBool() && mGuestRunning && !mPaused && !mEmergencyStopped && !mEditing &&
            supportsCurrentMacros() &&
            mAvailableGuestKeys.contains(mRequiredGuestKeys) && compatible();
 }
@@ -507,6 +507,7 @@ QJsonObject ModavdKeymap::runtime() const {
     const char* state = !mGuestRunning ? "guest_stopped" :
             mLoading ? "loading" :
             mDocument.isEmpty() ? "unavailable" :
+            mEmergencyStopped ? "paused" :
             mEditing ? "editing" :
             mPaused ? "paused" :
             !mDocument["enabled"].toBool() ? "disabled" :
@@ -522,6 +523,8 @@ QJsonObject ModavdKeymap::runtime() const {
 }
 
 QString ModavdKeymap::status(bool zh) const {
+    if (mEmergencyStopped)
+        return zh ? QStringLiteral("已急停，请在按键映射中解除") : "Stopped for this session. Resume in Key mapping.";
     if (mLoading && mGuestRunning)
         return zh ? QStringLiteral("正在核验按键方案") : "Checking key mapping";
     if (mError == "file") return zh ? QStringLiteral("已暂停，无法读取或应用方案") : "Paused: invalid or unreadable profile";
@@ -574,6 +577,15 @@ void ModavdKeymap::setPaused(bool value) {
     if (mPaused == value) return;
     cancel();
     mPaused = value;
+    mOutput.changed();
+}
+
+// A successful save can clear a transient pause. A user stop is latched
+// until explicitly cleared from the editor, even across a VM reconnect.
+void ModavdKeymap::setEmergencyStopped(bool stopped) {
+    if (!mOutput.snapshot || mEmergencyStopped == stopped) return;
+    mEmergencyStopped = stopped;
+    cancel();
     mOutput.changed();
 }
 

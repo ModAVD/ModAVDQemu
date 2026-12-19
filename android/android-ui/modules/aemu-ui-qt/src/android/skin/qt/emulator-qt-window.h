@@ -362,6 +362,9 @@ public:
     void setKeymapEditing(bool editing);
     bool keymapEditing() const;
     void setKeymapPaused(bool paused);
+    bool showKeymapStop() const;
+    bool keymapEmergencyStopped() const;
+    void setKeymapEmergencyStopped(bool stopped);
     void returnToGameControls();
     bool reloadKeymap(const QJsonObject& saved);
     void keymapGuestState(bool running, bool reset);
