@@ -83,7 +83,9 @@ QString guestKeyEditError(const QJsonObject& document) {
 }
 
 QJsonObject checkedDocument(const QJsonObject& document) {
-    if (document.value("schemaVersion").toInt() != 1 ||
+    const bool macroDocument = nextContext.value("maxSchemaVersion") == 2 &&
+            document.value("schemaVersion") == 2 && document.value("macros").isArray();
+    if ((!macroDocument && document.value("schemaVersion").toInt() != 1) ||
         document.value("revision").toInteger(-1) < 0 ||
         !document.value("enabled").isBool() ||
         !document.value("activeProfileId").isString() ||
@@ -354,6 +356,14 @@ QJsonObject windowCapabilities(bool hasKeyboard) {
     }
     if (!hasKeyboard || !managedProtocol())
         capabilities.insert("edit", QJsonArray{"keymap.v1"});
+    if (nextContext.value("maxSchemaVersion") == 2) {
+        for (const auto* operation : {"execute", "edit"}) {
+            auto features = capabilities.value(operation).toArray();
+            features.append("keymap.v2");
+            features.append("macro.once.v2");
+            capabilities.insert(operation, features);
+        }
+    }
     return capabilities;
 }
 
@@ -463,6 +473,7 @@ void saveDraftCopy(QObject* owner, const QString& path, const QJsonObject& docum
         draft.insert("enabled", false);
     }
     draft.remove("replacementBackup");
+    draft.remove("v1BackupRevision");
     draft.insert("revision", 0);
     const auto bytes = QJsonDocument(draft).toJson(QJsonDocument::Compact);
     if (bytes.size() > kMaxDocumentBytes) {
@@ -497,8 +508,10 @@ void saveDraftCopy(QObject* owner, const QString& path, const QJsonObject& docum
             copy.insert("profiles", profiles);
         } else {
             // Import assigns new profile and binding IDs at the destination.
-            copy = {{"format", "modavd-keymap"}, {"schemaVersion", 1},
-                    {"profiles", copy.value("profiles")}};
+            QJsonObject exchange{{"format", "modavd-keymap"}, {"schemaVersion", copy.value("schemaVersion")},
+                                 {"profiles", copy.value("profiles")}};
+            if (copy.value("schemaVersion") == 2) exchange.insert("macros", copy.value("macros"));
+            copy = exchange;
         }
         const auto output = QJsonDocument(copy).toJson(QJsonDocument::Compact);
         if (output.size() > kMaxDocumentBytes) {

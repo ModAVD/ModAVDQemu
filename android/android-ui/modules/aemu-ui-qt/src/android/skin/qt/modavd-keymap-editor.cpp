@@ -467,6 +467,13 @@ class KeymapEditor : public QDialog {
     QPushButton* button(QHBoxLayout* row, const QString& caption,
                         const std::function<void()>& click);
     QString actionLabel(const QJsonObject& action) const {
+        if (action.value("type") == "macroRef") {
+            for (const auto value : mDraft.value("macros").toArray()) {
+                const auto macro = value.toObject();
+                if (macro.value("id") == action.value("macroId"))
+                    return ui("Macro · %1", "宏 · %1").arg(macro.value("name").toString());
+            }
+        }
         return localizedActionLabel(action, mWindow && mWindow->keymapGuestKeyIsBack());
     }
     void closeToGuest(DialogCode result, bool switchToGameControls = false);
@@ -627,6 +634,19 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
         addMenu->addAction(actionLabel({{"type", type}}), this,
                            [this, type] { addControl(type); });
     }
+    auto* macroMenu = addMenu->addMenu(ui("Macro", "宏"));
+    connect(addMenu, &QMenu::aboutToShow, macroMenu, [this, macroMenu] {
+        macroMenu->clear();
+        const auto viewport = selectedProfile(mDraft).value("viewport");
+        for (const auto entry : mDraft.value("macros").toArray()) {
+            const auto macro = entry.toObject();
+            if (macro.value("viewport") != viewport) continue;
+            const QJsonObject action{{"type", "macroRef"}, {"macroId", macro.value("id")}};
+            macroMenu->addAction(macro.value("name").toString().replace("&", "&&"),
+                                 this, [this, action] { addBinding(action); });
+        }
+        macroMenu->menuAction()->setVisible(!macroMenu->isEmpty());
+    });
     addMenu->addSeparator();
     for (const char* key : {"BACK", "HOME"}) {
         const QJsonObject action{{"type", "systemKey"}, {"key", key}};
@@ -1022,7 +1042,31 @@ void KeymapEditor::refreshCanvas() {
     const QRect content = mWindow->keymapContentRect();
     // Even a proportional resize changes the coordinate system of the press.
     if (!editing || !show || mBusy || mCanvas->size() != content.size()) mDrag.reset();
-    const auto items = mDrag ? mDrag->preview : profile.value("bindings").toArray();
+    auto items = mDrag ? mDrag->preview : profile.value("bindings").toArray();
+    // Macro hints use the first actual contact. Do not add a draggable
+    // point to the saved reference or change a macro shared by other keys.
+    if (show && document.value("schemaVersion") == 2) {
+        QHash<QString, QJsonValue> anchors;
+        for (const auto value : document.value("macros").toArray()) {
+            const auto macro = value.toObject();
+            for (const auto entry : macro.value("onPress").toArray()) {
+                const auto step = entry.toObject();
+                const auto anchor = step.value(step.value("op") == "swipe" ? "from" : "point");
+                if (anchor.isArray()) {
+                    anchors.insert(macro.value("id").toString(), anchor);
+                    break;
+                }
+            }
+        }
+        for (auto item : items) {
+            auto binding = item.toObject();
+            auto action = binding.value("action").toObject();
+            if (action.value("type") != "macroRef") continue;
+            action.insert("point", anchors.value(action.value("macroId").toString()));
+            binding.insert("action", action);
+            item = binding;
+        }
+    }
     mCanvas->display(content, show ? items : QJsonArray(),
                      editing ? mSelection : QString(), editing,
                      std::clamp(document.value("hintOpacity").toDouble(0.75), 0.0, 1.0), mStep);
@@ -1174,8 +1218,44 @@ void KeymapEditor::adaptProfile() {
         return;
     }
     auto profile = selectedProfile(mDraft);
-    profile.insert("viewport", viewportFor(mWindow));
-    editProfile(profile);
+    auto doc = mDraft;
+    const auto viewport = viewportFor(mWindow);
+    profile.insert("viewport", viewport);
+    auto macros = doc.value("macros").toArray();
+    auto entries = profile.value("bindings").toArray();
+    QHash<QString, QString> adapted;
+    for (auto it : entries) {
+        auto binding = it.toObject();
+        auto action = binding.value("action").toObject();
+        if (action.value("type") != "macroRef") continue;
+        const auto id = action.value("macroId").toString();
+        if (!adapted.contains(id)) {
+            if (macros.size() >= 128) {
+                mNotice->setText(ui("Make room for an adapted macro copy first.", "请先为适配后的宏副本腾出空间。"));
+                return;
+            }
+            auto copy = QJsonObject{};
+            for (const auto value : macros) {
+                if (value.toObject().value("id") == id) { copy = value.toObject(); break; }
+            }
+            if (copy.isEmpty()) return;
+            const QString newId = freshId();
+            adapted.insert(id, newId);
+            copy.insert("id", newId);
+            copy.insert("viewport", viewport);
+            copy.insert("name", ui("Adapted macro %1", "已适配的宏 %1").arg(newId.left(8)));
+            macros.append(copy);
+        }
+        action.insert("macroId", adapted.value(id));
+        binding.insert("action", action);
+        it = binding;
+    }
+    if (!adapted.isEmpty()) {
+        doc.insert("macros", macros);
+        profile.insert("bindings", entries);
+    }
+    replaceProfile(&doc, profile);
+    edit(doc);
     mNotice->setText(
         ui("Check the control positions before saving.", "保存前请检查各控件的位置。"));
 }
@@ -1381,8 +1461,9 @@ void KeymapEditor::recordBinding() {
                                 "请选择单独的字母键、数字键或空格键。"));
             return;
         }
-        if (action.value("type") == "sequence" && trigger.value("type") == "modifier") {
-            mNotice->setText(ui("Choose a button for the tap sequence.", "请为连续点按选择普通按键。"));
+        if ((action.value("type") == "sequence" || action.value("type") == "macroRef") &&
+            trigger.value("type") == "modifier") {
+            mNotice->setText(ui("Choose a regular button for this action.", "请为此动作选择普通按键。"));
             return;
         }
         if (trigger.isEmpty()) {
