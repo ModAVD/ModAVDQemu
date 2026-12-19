@@ -164,13 +164,22 @@ ModavdKeymap::ModavdKeymap(QString path, Output output, Clock clock)
     }
 }
 
-// A v2 macro is an immutable, single-shot plan. All edges in one frame
+// A v2 macro is an immutable, non-reentrant plan. All edges in one frame
 // share a deadline. Logical slots belong to the run, never to the guest.
 bool ModavdKeymap::compileMacro(const QJsonObject& macro, MacroPlan* plan) {
-    const auto steps = macro["onPress"].toArray();
-    if (macro.size() != 6 || macro["mode"] != "once" || macro["reentry"] != "ignore" ||
-        macro["name"].toString().trimmed().isEmpty() || steps.isEmpty() || steps.size() > 256)
+    const bool paired = macro["mode"] == "pressRelease";
+    const auto press = macro["onPress"].toArray();
+    const auto release = macro["onRelease"].toArray();
+    if (macro.size() != (paired ? 7 : 6) || (!paired && macro["mode"] != "once") ||
+        macro["reentry"] != "ignore" || macro["name"].toString().trimmed().isEmpty() ||
+        press.isEmpty() || (paired && release.isEmpty()) || press.size() + release.size() > 256 ||
+        !compilePhase(press, paired, &plan->press))
         return false;
+    return !paired || (compilePhase(release, false, &plan->release) &&
+                       plan->press.last().at + plan->release.last().at <= 60000);
+}
+
+bool ModavdKeymap::compilePhase(const QJsonArray& steps, bool allowHeld, MacroPhase* plan) {
     std::array<int, 8> held;
     held.fill(-1);
     int at = 0;
@@ -242,7 +251,8 @@ bool ModavdKeymap::compileMacro(const QJsonObject& macro, MacroPlan* plan) {
         } else wait(ms);
         if (!up(slot)) return false;
     }
-    return touched && std::all_of(held.begin(), held.end(), [](int start) { return start < 0; });
+    return touched && (allowHeld ||
+            std::all_of(held.begin(), held.end(), [](int start) { return start < 0; }));
 }
 
 bool ModavdKeymap::parseRules(const QJsonObject& p, const QJsonArray& macros, QVector<Rule>* rules) const {
@@ -462,6 +472,9 @@ bool ModavdKeymap::applyDocument(const QJsonObject& doc) {
     mDocument = doc;
     mProfile = active;
     mRules = std::move(rules);
+    mNeedsRelease = std::any_of(mRules.cbegin(), mRules.cend(), [](const Rule& r) {
+        return !r.macro.release.isEmpty();
+    });
     mError.clear();
     mDeferredModifiers = 0;
     mRequiredGuestKeys.clear();
@@ -478,9 +491,14 @@ bool ModavdKeymap::compatible() const {
         modavdKeymapViewportMatches(mProfile["viewport"].toObject(), mSize, mRotation);
 }
 
+bool ModavdKeymap::supportsCurrentMacros() const {
+    return mDocument["schemaVersion"] != 2 ||
+           (mSupportsMacros && (!mNeedsRelease || mSupportsRelease));
+}
+
 bool ModavdKeymap::ready() const {
     return !mLoading && mDocument["enabled"].toBool() && mGuestRunning && !mPaused && !mEditing &&
-           (mDocument["schemaVersion"] != 2 || mSupportsMacros) &&
+           supportsCurrentMacros() &&
            mAvailableGuestKeys.contains(mRequiredGuestKeys) && compatible();
 }
 
@@ -492,8 +510,7 @@ QJsonObject ModavdKeymap::runtime() const {
             mEditing ? "editing" :
             mPaused ? "paused" :
             !mDocument["enabled"].toBool() ? "disabled" :
-            (!mAvailableGuestKeys.contains(mRequiredGuestKeys) ||
-             (mDocument["schemaVersion"] == 2 && !mSupportsMacros)) ? "unsupported" :
+            (!mAvailableGuestKeys.contains(mRequiredGuestKeys) || !supportsCurrentMacros()) ? "unsupported" :
             !compatible() ? "incompatible" :
             mTextMode ? "text" : "active";
     QJsonObject result{{"guestEpoch", qint64(mGuestEpoch)}, {"state", QString::fromLatin1(state)}};
@@ -512,7 +529,7 @@ QString ModavdKeymap::status(bool zh) const {
     if (mPaused || !mDocument["enabled"].toBool())
         return zh ? QStringLiteral("已暂停") : "Paused";
     if (!mGuestRunning) return zh ? QStringLiteral("模拟器已暂停") : "Guest paused";
-    if (mDocument["schemaVersion"] == 2 && !mSupportsMacros)
+    if (!supportsCurrentMacros())
         return zh ? QStringLiteral("已暂停，当前窗口不支持宏") : "Paused: macros unavailable";
     if (!mAvailableGuestKeys.contains(mRequiredGuestKeys))
         return zh ? QStringLiteral("已暂停，当前设备不支持所需的 Android 按键") : "Paused: Android key unavailable";
@@ -537,10 +554,12 @@ void ModavdKeymap::setCapabilities(const QJsonObject& capabilities) {
     const auto execute = capabilities["execute"].toArray();
     const bool macros = mOutput.snapshot && capabilities["protocol"] == 1 &&
                         execute.contains("keymap.v2") && execute.contains("macro.once.v2");
-    if (mAvailableGuestKeys == available && macros == mSupportsMacros) return;
-    if (!available.contains(mRequiredGuestKeys) || (!macros && mDocument["schemaVersion"] == 2)) cancel();
+    const bool release = macros && execute.contains("macro.pressRelease.v2");
+    if (mAvailableGuestKeys == available && macros == mSupportsMacros && release == mSupportsRelease) return;
     mSupportsMacros = macros;
+    mSupportsRelease = release;
     mAvailableGuestKeys = available;
+    if (!available.contains(mRequiredGuestKeys) || !supportsCurrentMacros()) cancel();
     mOutput.changed();
 }
 
@@ -797,7 +816,7 @@ bool ModavdKeymap::input(int id, const QString& code, int mods, bool down,
     }
     p.owner = Owner::Action;
     mPresses[id] = p;
-    start(p.rule);
+    start(p.rule, p.order);
     return true;
 }
 
@@ -822,12 +841,24 @@ bool ModavdKeymap::release(int id, bool complete) {
             mOutput.key(modifierKey(id), false);
         }
         if (!last) return true;
+    } else if (!mRules[p.rule].macro.release.isEmpty()) {
+        // Only the physical press that started the run may trigger its
+        // release phase. Stale, ignored and canceled presses have no tail.
+        const auto it = mMacros.constFind(p.rule);
+        if (it != mMacros.cend() && it->order == p.order && !it->releasing) {
+            stopMacro(p.rule);
+            if (complete && ready() && !mTextMode) {
+                const auto now = mNow();
+                mMacros.insert(p.rule, MacroRun{0, now, now, p.order, true});
+                tick();
+            }
+        }
     } else if (mRules[p.rule].action == Action::Hold || mRules[p.rule].action == Action::GuestKeyHold) end(p.rule);
     else if (p.direction >= 0) updateJoystick(p.rule);
     return true;
 }
 
-void ModavdKeymap::start(int rule) {
+void ModavdKeymap::start(int rule, quint64 order) {
     const auto& r = mRules[rule];
     if (r.guestKey) {
         auto& owners = mGuestKeyHolds[r.guestKey];
@@ -848,7 +879,7 @@ void ModavdKeymap::start(int rule) {
         if (mMacros.contains(rule)) return;
         if (mError == "late" || mError == "slots") setError({});
         const auto now = mNow();
-        mMacros.insert(rule, MacroRun{0, now, now, ++mOrder});
+        mMacros.insert(rule, MacroRun{0, now, now, order});
         tick();
         return;
     }
@@ -1082,6 +1113,10 @@ void ModavdKeymap::advanceMacros(qint64 now, int* next) {
     QVector<int> due;
     for (int rule : mMacros.keys()) {
         const auto& run = mMacros[rule];
+        const auto& phase = run.phase(mRules.at(rule).macro);
+        // A completed press phase waits for a genuine release without
+        // arming a timer, even if its last frame left contacts held.
+        if (run.frame == phase.size()) continue;
         if (run.due > now) {
             *next = std::min(*next, int(run.due - now));
             continue;
@@ -1093,7 +1128,7 @@ void ModavdKeymap::advanceMacros(qint64 now, int* next) {
             setError("late");
             continue;
         }
-        const auto& frame = mRules.at(rule).macro.at(run.frame);
+        const auto& frame = phase.at(run.frame);
         for (const auto& change : frame.moves)
             move(macroOwner(rule, change.first), change.second);
         for (int slot : frame.ups) end(macroOwner(rule, slot));
@@ -1106,7 +1141,8 @@ void ModavdKeymap::advanceMacros(qint64 now, int* next) {
     });
     for (int rule : due) {
         auto& run = mMacros[rule];
-        const auto& plan = mRules[rule].macro;
+        const auto& macro = mRules[rule].macro;
+        const auto& plan = run.phase(macro);
         const auto& downs = plan[run.frame].downs;
         if (!roomFor(int(downs.size()))) {
             stopMacro(rule);
@@ -1123,7 +1159,7 @@ void ModavdKeymap::advanceMacros(qint64 now, int* next) {
         }
         if (!mMacros.contains(rule)) continue;
         if (++run.frame == plan.size()) {
-            mMacros.remove(rule);
+            if (run.releasing || macro.release.isEmpty()) mMacros.remove(rule);
             continue;
         }
         run.due = std::max(now + 1, run.start + plan[run.frame].at);
