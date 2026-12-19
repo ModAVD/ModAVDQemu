@@ -66,7 +66,7 @@ public:
                bool inContent, bool reserved, bool otherHeld = false);
 
 private:
-    enum class Action { Tap, Hold, Sequence, Swipe, Joystick, LdPlayerJoystick, Back, Home, GuestKeyHold, GuestKeyPulse };
+    enum class Action { Tap, Hold, Sequence, Macro, Swipe, Joystick, LdPlayerJoystick, Back, Home, GuestKeyHold, GuestKeyPulse };
     struct Step {
         std::optional<QPointF> point;  // empty for a wait
         int duration;
@@ -74,6 +74,17 @@ private:
     struct SequenceRun {
         int nextStep = 0;
         qint64 due = 0;
+    };
+    struct MacroFrame {
+        int at = 0;
+        QVector<std::pair<int, QPointF>> moves, downs;
+        QVector<int> ups;
+    };
+    using MacroPlan = QVector<MacroFrame>;
+    struct MacroRun {
+        int frame = 0;
+        qint64 start = 0, due = 0;
+        quint64 order = 0;
     };
     struct Rule {
         QString code;
@@ -84,6 +95,7 @@ private:
         bool immediate = false;
         Action action = Action::Tap;
         QVector<Step> steps;
+        MacroPlan macro;
         QPointF from, to;
         double radius = 0;
         int duration = 0;
@@ -116,7 +128,11 @@ private:
     void requestSnapshot();
     bool readDocument(bool retryOnReadError, const QJsonObject* saved = nullptr);
     bool applyDocument(const QJsonObject& doc);
-    bool parseRules(const QJsonObject& profile, QVector<Rule>* rules) const;
+    bool parseRules(const QJsonObject& profile, const QJsonArray& macros, QVector<Rule>* rules) const;
+    static bool compileMacro(const QJsonObject& macro, MacroPlan* plan);
+    bool roomFor(int count) const;
+    void stopMacro(int rule);
+    void advanceMacros(qint64 now, int* next);
     bool ready() const;
     int match(const QString& code, int mods, int* direction) const;
     void start(int rule);
@@ -152,6 +168,8 @@ private:
     bool mPendingPenUp = false;
     QHash<int, Contact> mContacts;
     QMap<int, SequenceRun> mSequences;  // binding order breaks ties for touch slots
+    QMap<int, MacroRun> mMacros;
+    bool mSupportsMacros = false;
     QHash<int, qint64> mEarliestWheelDown;
     QVector<Contact> mPendingTouchUps;
     QVector<int> mPendingKeyUps;
