@@ -389,14 +389,25 @@ bool ModavdKeymap::reload() {
     return false;
 }
 
-void ModavdKeymap::requestSnapshot() {
+void ModavdKeymap::requestSnapshot(bool retryHandshake) {
     // One callback at a time. A new file event or VM transition invalidates
     // the result even when the selected profile and revision are unchanged.
     mInFlight = true;
-    mOutput.snapshot(&mWatcher, mGuestEpoch, [this, serial = mRequested](QJsonObject doc) {
+    mOutput.snapshot(&mWatcher, mGuestEpoch, [this, serial = mRequested, retryHandshake](QJsonObject doc) {
         mInFlight = false;
         if (serial != mRequested) {
             if (mGuestRunning && mLoading) requestSnapshot();
+            return;
+        }
+        // A cold launch may briefly fail to publish the receipt or start
+        // the helper. Retry only this read, once, with no routing in between.
+        if (retryHandshake && !mVerified && doc.isEmpty() && mGuestRunning) {
+            QTimer::singleShot(250, &mWatcher, [this, serial] {
+                if (serial != mRequested || !mGuestRunning || !mLoading || mInFlight) return;
+                mOutput.changed();
+                if (serial == mRequested && mGuestRunning && mLoading && !mInFlight)
+                    requestSnapshot(false);
+            });
             return;
         }
         mLoading = false;

@@ -137,7 +137,7 @@ private:
         std::optional<WheelMotion> wheel;
     };
 
-    void requestSnapshot();
+    void requestSnapshot(bool retryHandshake = true);
     bool readDocument(bool retryOnReadError, const QJsonObject* saved = nullptr);
     bool applyDocument(const QJsonObject& doc);
     bool parseRules(const QJsonObject& profile, const QJsonArray& macros, QVector<Rule>* rules) const;
