@@ -272,10 +272,41 @@ void ModavdKeymap::setError(const QString& error) {
 }
 
 bool ModavdKeymap::reload() {
-    return readDocument(true);
+    if (!mOutput.snapshot) return readDocument(true);
+    if (!mWatcher.files().contains(mPath) && QFileInfo::exists(mPath)) mWatcher.addPath(mPath);
+    ++mRequested;
+    mLoading = true;
+    cancel();
+    mOutput.changed();
+    if (mGuestRunning && !mInFlight) requestSnapshot();
+    return false;
 }
 
-bool ModavdKeymap::readDocument(bool retryOnReadError) {
+void ModavdKeymap::requestSnapshot() {
+    // One callback at a time. A new file event or VM transition invalidates
+    // the result even when the selected profile and revision are unchanged.
+    mInFlight = true;
+    mOutput.snapshot(&mWatcher, mGuestEpoch, [this, serial = mRequested](QJsonObject doc) {
+        mInFlight = false;
+        if (serial != mRequested) {
+            if (mGuestRunning && mLoading) requestSnapshot();
+            return;
+        }
+        mLoading = false;
+        mVerified = !doc.isEmpty();
+        applyDocument(doc);
+    });
+}
+
+bool ModavdKeymap::reloadSaved(const QJsonObject& saved) {
+    if (!mOutput.snapshot) return reload();
+    // A successful editor save already supplied a validated document. It
+    // cannot stand in for a handshake or overwrite a later external change.
+    if (!mVerified || !mGuestRunning) return false;
+    return readDocument(false, &saved);
+}
+
+bool ModavdKeymap::readDocument(bool retryOnReadError, const QJsonObject* saved) {
     QFile file(mPath);
     QJsonObject doc;
     if (mPath.isEmpty() || !file.exists()) {
@@ -293,7 +324,19 @@ bool ModavdKeymap::readDocument(bool retryOnReadError) {
         }
     }
     mReadRetry.stop();
-    if (!doc.isEmpty() && mDocument == doc) return true;
+    if (saved) {
+        if (doc.isEmpty() || *saved != doc) return reload();
+        ++mRequested;
+        mLoading = false;
+    }
+    return applyDocument(doc);
+}
+
+bool ModavdKeymap::applyDocument(const QJsonObject& doc) {
+    if (!doc.isEmpty() && mDocument == doc) {
+        if (mOutput.snapshot) mOutput.changed();
+        return true;
+    }
     cancel();
     QJsonObject active;
     const auto activeId = doc["activeProfileId"].toString();
@@ -337,11 +380,32 @@ bool ModavdKeymap::compatible() const {
 }
 
 bool ModavdKeymap::ready() const {
-    return mDocument["enabled"].toBool() && mGuestRunning && !mPaused && !mEditing &&
+    return !mLoading && mDocument["enabled"].toBool() && mGuestRunning && !mPaused && !mEditing &&
            mAvailableGuestKeys.contains(mRequiredGuestKeys) && compatible();
 }
 
+QJsonObject ModavdKeymap::runtime() const {
+    if (!mOutput.snapshot) return {};
+    const char* state = !mGuestRunning ? "guest_stopped" :
+            mLoading ? "loading" :
+            mDocument.isEmpty() ? "unavailable" :
+            mEditing ? "editing" :
+            mPaused ? "paused" :
+            !mDocument["enabled"].toBool() ? "disabled" :
+            !mAvailableGuestKeys.contains(mRequiredGuestKeys) ? "unsupported" :
+            !compatible() ? "incompatible" :
+            mTextMode ? "text" : "active";
+    QJsonObject result{{"guestEpoch", qint64(mGuestEpoch)}, {"state", QString::fromLatin1(state)}};
+    if (ready() && !mTextMode) {
+        result.insert("appliedRevision", mDocument["revision"]);
+        result.insert("activeProfileId", mDocument["activeProfileId"]);
+    }
+    return result;
+}
+
 QString ModavdKeymap::status(bool zh) const {
+    if (mLoading && mGuestRunning)
+        return zh ? QStringLiteral("正在核验按键方案") : "Checking key mapping";
     if (mError == "file") return zh ? QStringLiteral("已暂停，无法读取或应用方案") : "Paused: invalid or unreadable profile";
     if (mEditing) return zh ? QStringLiteral("编辑中") : "Editing";
     if (mPaused || !mDocument["enabled"].toBool())
@@ -395,6 +459,11 @@ void ModavdKeymap::setTextMode(bool value) {
 
 void ModavdKeymap::guestState(bool running, bool reset) {
     if (!reset && running == mGuestRunning) return;
+    if (mOutput.snapshot) {
+        ++mGuestEpoch;
+        mVerified = false;
+        mLoading = true;
+    }
     mGuestRunning = running;
     if (!running && mGuestKeyReplayMs > 0) {
         const qint64 now = mNow();
@@ -423,7 +492,8 @@ void ModavdKeymap::guestState(bool running, bool reset) {
         for (int key : std::as_const(mPendingGuestKeyUps)) mOutput.guestKey(key, false);
         mPendingGuestKeyUps.clear();
     }
-    mOutput.changed();
+    if (mOutput.snapshot) reload();
+    else mOutput.changed();
 }
 
 void ModavdKeymap::inputLost() {

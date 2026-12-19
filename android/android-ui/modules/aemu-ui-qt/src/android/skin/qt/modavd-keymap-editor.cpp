@@ -1604,7 +1604,7 @@ void KeymapEditor::save(bool enable, const std::function<void(bool)>& next) {
                 return;
             }
             const bool reloaded =
-                mWindow->reloadKeymap() &&
+                mWindow->reloadKeymap(saved) &&
                 mWindow->keymapDocument().value("revision") == saved.value("revision");
             if (enablesMapping && reloaded) {
                 mWindow->setKeymapPaused(false);
@@ -1697,7 +1697,7 @@ void KeymapEditor::pause() {
             return;
         }
         mSaved = std::move(saved);
-        if (mWindow->reloadKeymap() &&
+        if (mWindow->reloadKeymap(mSaved) &&
             mWindow->keymapDocument().value("revision") == mSaved.value("revision")) {
             mWindow->setKeymapPaused(false);
         }
