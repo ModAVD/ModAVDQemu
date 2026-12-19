@@ -361,6 +361,8 @@ QJsonObject windowCapabilities(bool hasKeyboard) {
             auto features = capabilities.value(operation).toArray();
             features.append("keymap.v2");
             features.append("macro.once.v2");
+            if (nextContext.value("features").toArray().contains("macro.pressRelease.v2"))
+                features.append("macro.pressRelease.v2");
             capabilities.insert(operation, features);
         }
     }

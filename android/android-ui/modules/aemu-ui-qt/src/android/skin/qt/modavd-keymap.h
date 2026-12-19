@@ -80,11 +80,18 @@ private:
         QVector<std::pair<int, QPointF>> moves, downs;
         QVector<int> ups;
     };
-    using MacroPlan = QVector<MacroFrame>;
+    using MacroPhase = QVector<MacroFrame>;
+    struct MacroPlan {
+        MacroPhase press, release;
+    };
     struct MacroRun {
         int frame = 0;
         qint64 start = 0, due = 0;
         quint64 order = 0;
+        bool releasing = false;
+        const MacroPhase& phase(const MacroPlan& plan) const {
+            return releasing ? plan.release : plan.press;
+        }
     };
     struct Rule {
         QString code;
@@ -130,12 +137,14 @@ private:
     bool applyDocument(const QJsonObject& doc);
     bool parseRules(const QJsonObject& profile, const QJsonArray& macros, QVector<Rule>* rules) const;
     static bool compileMacro(const QJsonObject& macro, MacroPlan* plan);
+    static bool compilePhase(const QJsonArray& steps, bool allowHeld, MacroPhase* plan);
+    bool supportsCurrentMacros() const;
     bool roomFor(int count) const;
     void stopMacro(int rule);
     void advanceMacros(qint64 now, int* next);
     bool ready() const;
     int match(const QString& code, int mods, int* direction) const;
-    void start(int rule);
+    void start(int rule, quint64 order = 0);
     bool beginContact(int rule, QPointF position, qint64 now);
     void advanceSequence(int rule, qint64 now);
     void end(int rule);
@@ -170,6 +179,8 @@ private:
     QMap<int, SequenceRun> mSequences;  // binding order breaks ties for touch slots
     QMap<int, MacroRun> mMacros;
     bool mSupportsMacros = false;
+    bool mSupportsRelease = false;
+    bool mNeedsRelease = false;
     QHash<int, qint64> mEarliestWheelDown;
     QVector<Contact> mPendingTouchUps;
     QVector<int> mPendingKeyUps;
