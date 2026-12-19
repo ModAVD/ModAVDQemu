@@ -788,7 +788,7 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
             const bool matches = viewportMatches(mWindow, profile);
             mAdapt->setVisible(!profile.isEmpty() && !matches);
             mAdapt->setEnabled(!mWindow->keymapGuestSize().isEmpty());
-            mEnable->setEnabled(!mBusy && matches);
+            mEnable->setEnabled(!mBusy && matches && !mWindow->keymapEmergencyStopped());
         }
     });
     updateRuntimeStatus();
@@ -892,6 +892,10 @@ bool KeymapEditor::eventFilter(QObject* source, QEvent* event) {
 }
 
 void KeymapEditor::updateRuntimeStatus() {
+    if (!modavd::keymap::isStandaloneSnapshot()) {
+        mPause->setText(mWindow->keymapEmergencyStopped()
+                ? ui("Resume mapping", "解除急停") : ui("Pause", "暂停"));
+    }
     const QString status = mWindow->keymapStatus();
     if (mRuntime->text() != status) {
         mRuntime->setText(status);
@@ -945,7 +949,7 @@ void KeymapEditor::refresh() {
     mOpacity->setValue(qRound(mDraft.value("hintOpacity").toDouble(0.75) * 100));
     mOpacity->setEnabled(mHints->isChecked());
     mSave->setEnabled(!mBusy && valid && mDraft != mSaved);
-    mEnable->setEnabled(!mBusy && hasProfile && compatible);
+    mEnable->setEnabled(!mBusy && hasProfile && compatible && !mWindow->keymapEmergencyStopped());
     mCopy->setEnabled(!mBusy && valid);
     mPause->setEnabled(!mBusy && valid);
     mCancel->setEnabled(!mBusy);
@@ -1743,6 +1747,12 @@ void KeymapEditor::pause() {
     if (mBusy || mSaved.isEmpty()) {
         return;
     }
+    if (mWindow->keymapEmergencyStopped()) {
+        mWindow->setKeymapEmergencyStopped(false);
+        mNotice->setText(ui("Emergency stop cleared. Close the editor to resume.",
+                            "已解除急停，关闭编辑器后可使用按键映射。"));
+        return;
+    }
     if (modavd::keymap::isStandaloneSnapshot()) {
         mSnapshotPaused = !mSnapshotPaused;
         mWindow->setKeymapPaused(mSnapshotPaused);
@@ -1791,6 +1801,11 @@ void KeymapEditor::pause() {
 
 QString modavdKeymapEditorTitle() { return ui("Key mapping", "按键映射"); }
 
+QString modavdKeymapStopTitle(bool stopped) {
+    return stopped ? ui("Stopped. Resume in Key mapping.", "已急停，请在按键映射中解除")
+                   : ui("Stop all mapped input for this session", "急停本次会话的全部按键映射");
+}
+
 void attachModavdKeymapEditor(QPushButton* button, EmulatorQtWindow* window) {
     if (!button || !modavd::keymap::hasEditorContext()) {
         return;
@@ -1799,6 +1814,7 @@ void attachModavdKeymapEditor(QPushButton* button, EmulatorQtWindow* window) {
     QObject::connect(button, &QPushButton::clicked, editor, &KeymapEditor::openEditor);
     const auto updateDescription = [button, window] {
         button->setAccessibleDescription(window->keymapStatus());
+        button->setToolTip(window->keymapEmergencyStopped() ? window->keymapStatus() : QString());
     };
     QObject::connect(window, &EmulatorQtWindow::keymapStatusChanged, button,
                      updateDescription);

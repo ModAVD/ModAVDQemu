@@ -45,6 +45,11 @@ public:
     void setCapabilities(const QJsonObject& capabilities);
     void setEditing(bool editing);
     void setPaused(bool paused);
+    bool showEmergencyStop() const {
+        return mOutput.snapshot && (mEmergencyStopped || mDocument["enabled"].toBool());
+    }
+    bool emergencyStopped() const { return mEmergencyStopped; }
+    void setEmergencyStopped(bool stopped);
     void setTextMode(bool textMode);
     void prepareNativeInput();
     std::optional<int> nativeTouch(quintptr device, int id, Touch phase, QPointF position);
@@ -194,6 +199,7 @@ private:
     int mDeferredModifiers = 0;
     quint64 mOrder = 0;
     bool mEditing = false, mPaused = false, mTextMode = false;
+    bool mEmergencyStopped = false;
     bool mGuestRunning = true;
     quint32 mGuestEpoch = 1;
     quint64 mRequested = 0;

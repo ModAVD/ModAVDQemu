@@ -4607,6 +4607,18 @@ void EmulatorQtWindow::setKeymapPaused(bool paused) {
     if (mKeymap) mKeymap->setPaused(paused);
 }
 
+bool EmulatorQtWindow::showKeymapStop() const {
+    return mKeymap && mKeymap->showEmergencyStop();
+}
+
+bool EmulatorQtWindow::keymapEmergencyStopped() const {
+    return mKeymap && mKeymap->emergencyStopped();
+}
+
+void EmulatorQtWindow::setKeymapEmergencyStopped(bool stopped) {
+    if (mKeymap) mKeymap->setEmergencyStopped(stopped);
+}
+
 void EmulatorQtWindow::reportKeymapCapabilities() {
 #ifdef _WIN32
     if (!mKeymap) return;

@@ -486,6 +486,10 @@ LeanTitleBar::LeanTitleBar(QWidget* window, bool volumeShown, bool keymapShown)
         mKeymap = addButton("keyboard", modavdKeymapEditorTitle(), kWindowIconSize);
         mKeymap->setObjectName(QStringLiteral("modavdKeymapButton"));
         layout->addWidget(mKeymap);
+        mKeymapStop = addButton("stop", modavdKeymapStopTitle(false), kWindowIconSize);
+        mKeymapStop->setObjectName(QStringLiteral("modavdKeymapStopButton"));
+        mKeymapStop->hide();
+        layout->addWidget(mKeymapStop);
     }
 
     // The volume icon is drawn at the window buttons' size, as on the side
@@ -600,7 +604,7 @@ void LeanTitleBar::enableAppTabs() {
     connect(mAppTabShortcut, &QShortcut::activated, this,
             &LeanTitleBar::focusAppTabs);
 
-    for (auto* button : {mKeymap, mVolume, mRotate, mBack, mHome}) {
+    for (auto* button : {mKeymap, mKeymapStop, mVolume, mRotate, mBack, mHome}) {
         if (button) {
             button->installEventFilter(this);
         }
@@ -645,7 +649,7 @@ void LeanTitleBar::applyTheme() {
             updateButtonIcon(item.close);
         }
     }
-    for (QPushButton* button : {mKeymap, mVolume, mRotate, mBack, mHome,
+    for (QPushButton* button : {mKeymap, mKeymapStop, mVolume, mRotate, mBack, mHome,
                                 mMinimize, mMaximize, mClose}) {
         if (button) {
             updateButtonIcon(button);
@@ -805,7 +809,7 @@ void LeanTitleBar::updateAppTabRoom() {
     // Reserve room for the tabs on portrait windows, but never increase the
     // emulator's minimum size or consume any of those buttons' minimum widths.
     int rightMinimum = 0;
-    for (const auto* button : {mKeymap, mVolume, mRotate, mBack, mHome,
+    for (const auto* button : {mKeymap, mKeymapStop, mVolume, mRotate, mBack, mHome,
                                mMinimize, mMaximize, mClose}) {
         if (button && !button->isHidden()) {
             rightMinimum += button->minimumWidth();
@@ -1072,6 +1076,7 @@ void LeanTitleBar::focusAppTabs() {
 int LeanTitleBar::buttonsLeft() const {
     // The first button shown; back or home may be hidden for some AVDs.
     for (QWidget* widget : {static_cast<QWidget*>(mKeymap),
+                            static_cast<QWidget*>(mKeymapStop),
                             static_cast<QWidget*>(mVolume),
                             static_cast<QWidget*>(mRotate),
                             static_cast<QWidget*>(mBack),
@@ -1109,6 +1114,7 @@ void LeanTitleBar::setBootCovered(bool covered) {
 void LeanTitleBar::updateGuestButtons() {
     const bool enabled = mButtonsEnabled && !mBootCovered;
     if (mKeymap) mKeymap->setEnabled(enabled);
+    if (mKeymapStop) mKeymapStop->setEnabled(enabled && !mKeymapStopped);
     for (QPushButton* button : {mBack, mHome}) {
         button->setEnabled(enabled);
     }
@@ -1117,6 +1123,16 @@ void LeanTitleBar::updateGuestButtons() {
     }
     mRotate->setEnabled(enabled && mRotateAvailable);
     updateAppTabAvailability();
+}
+
+void LeanTitleBar::setKeymapStopState(bool visible, bool stopped) {
+    if (!mKeymapStop) return;
+    mKeymapStopped = stopped;
+    const auto title = modavdKeymapStopTitle(stopped);
+    mKeymapStop->setAccessibleName(title);
+    mKeymapStop->setToolTip(title);
+    mKeymapStop->setEnabled(mButtonsEnabled && !mBootCovered && !stopped);
+    mKeymapStop->setVisible(visible);
 }
 
 void LeanTitleBar::setVolumeAvailable(bool available, const QString& reason) {
@@ -1186,7 +1202,7 @@ bool LeanTitleBar::eventFilter(QObject* watched, QEvent* event) {
     if (watched == mTitleArea && event->type() == QEvent::Resize && mClose) {
         layoutAppTabs();
     }
-    if ((watched == mKeymap || watched == mVolume || watched == mRotate ||
+    if ((watched == mKeymap || watched == mKeymapStop || watched == mVolume || watched == mRotate ||
          watched == mBack || watched == mHome) &&
         (event->type() == QEvent::Hide || event->type() == QEvent::Show)) {
         updateAppTabRoom();
