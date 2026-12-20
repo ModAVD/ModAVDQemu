@@ -892,9 +892,10 @@ bool KeymapEditor::eventFilter(QObject* source, QEvent* event) {
 }
 
 void KeymapEditor::updateRuntimeStatus() {
+    const bool stopped = mWindow->keymapEmergencyStopped();
+    mPause->setEnabled(stopped || (!mBusy && !mDraft.isEmpty() && !mSaved.isEmpty()));
     if (!modavd::keymap::isStandaloneSnapshot()) {
-        mPause->setText(mWindow->keymapEmergencyStopped()
-                ? ui("Resume mapping", "解除急停") : ui("Pause", "暂停"));
+        mPause->setText(stopped ? ui("Resume mapping", "解除急停") : ui("Pause", "暂停"));
     }
     const QString status = mWindow->keymapStatus();
     if (mRuntime->text() != status) {
@@ -951,7 +952,7 @@ void KeymapEditor::refresh() {
     mSave->setEnabled(!mBusy && valid && mDraft != mSaved);
     mEnable->setEnabled(!mBusy && hasProfile && compatible && !mWindow->keymapEmergencyStopped());
     mCopy->setEnabled(!mBusy && valid);
-    mPause->setEnabled(!mBusy && valid);
+    updateRuntimeStatus();
     mCancel->setEnabled(!mBusy);
     if (!valid) {
         mNotice->setText(mLoadError);
@@ -1744,13 +1745,14 @@ void KeymapEditor::saveCopy(const std::function<void()>& next) {
 }
 
 void KeymapEditor::pause() {
-    if (mBusy || mSaved.isEmpty()) {
-        return;
-    }
     if (mWindow->keymapEmergencyStopped()) {
         mWindow->setKeymapEmergencyStopped(false);
-        mNotice->setText(ui("Emergency stop cleared. Close the editor to resume.",
-                            "已解除急停，关闭编辑器后可使用按键映射。"));
+        if (!mBusy && !mDraft.isEmpty())
+            mNotice->setText(ui("Emergency stop cleared. Close the editor to resume.",
+                                "已解除急停，关闭编辑器后可使用按键映射。"));
+        return;
+    }
+    if (mBusy || mSaved.isEmpty() || mDraft.isEmpty()) {
         return;
     }
     if (modavd::keymap::isStandaloneSnapshot()) {
