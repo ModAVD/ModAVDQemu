@@ -510,9 +510,10 @@ void saveDraftCopy(QObject* owner, const QString& path, const QJsonObject& docum
             copy.insert("profiles", profiles);
         } else {
             // Import assigns new profile and binding IDs at the destination.
-            QJsonObject exchange{{"format", "modavd-keymap"}, {"schemaVersion", copy.value("schemaVersion")},
+            const auto macros = copy.value("macros").toArray();
+            QJsonObject exchange{{"format", "modavd-keymap"}, {"schemaVersion", macros.isEmpty() ? 1 : 2},
                                  {"profiles", copy.value("profiles")}};
-            if (copy.value("schemaVersion") == 2) exchange.insert("macros", copy.value("macros"));
+            if (!macros.isEmpty()) exchange.insert("macros", macros);
             copy = exchange;
         }
         const auto output = QJsonDocument(copy).toJson(QJsonDocument::Compact);
