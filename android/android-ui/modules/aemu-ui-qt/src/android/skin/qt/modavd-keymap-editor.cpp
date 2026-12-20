@@ -477,6 +477,7 @@ class KeymapEditor : public QDialog {
         return localizedActionLabel(action, mWindow && mWindow->keymapGuestKeyIsBack());
     }
     void closeToGuest(DialogCode result, bool switchToGameControls = false);
+    void positionBesideWindow();
     void reloadDraft();
     void refresh();
     void refreshBinding();
@@ -808,21 +809,25 @@ void KeymapEditor::openEditor() {
     if (!isVisible()) {
         reloadDraft();
         adjustSize();
-        const QWidget* anchor = mWindow->containerWindow();
-        const QRect available = anchor->screen()->availableGeometry();
-        const QRect frame = anchor->frameGeometry();
-        const int right = frame.right() + 8;
-        const int left = frame.left() - width() - 8;
-        const int x = right + width() <= available.right() ? right
-                      : left >= available.left()
-                          ? left
-                          : std::max(available.left(), frame.right() - width() - 8);
-        move(x, std::clamp(frame.top(), available.top(),
-                           std::max(available.top(), available.bottom() - height())));
+        positionBesideWindow();
         show();
     }
     raise();
     activateWindow();
+}
+
+void KeymapEditor::positionBesideWindow() {
+    const QWidget* anchor = mWindow->containerWindow();
+    if (anchor->isMinimized() || !anchor->screen()) return;
+    const QRect area = anchor->screen()->availableGeometry();
+    const QRect frame = anchor->frameGeometry();
+    const QSize panel = frameSize();
+    const int right = frame.right() + 8;
+    const int left = frame.left() - panel.width() - 8;
+    const int x = right + panel.width() <= area.right() + 1 ? right
+                  : left >= area.left() ? left : frame.right() - panel.width() - 8;
+    move(std::clamp(x, area.left(), std::max(area.left(), area.right() + 1 - panel.width())),
+         std::clamp(frame.top(), area.top(), std::max(area.top(), area.bottom() + 1 - panel.height())));
 }
 
 void KeymapEditor::reloadDraft() {
@@ -886,6 +891,8 @@ bool KeymapEditor::eventFilter(QObject* source, QEvent* event) {
         (event->type() == QEvent::Resize || event->type() == QEvent::Show ||
          event->type() == QEvent::Hide || event->type() == QEvent::WindowStateChange ||
          event->type() == QEvent::Move)) {
+        if (source == mWindow->containerWindow() && isVisible() && event->type() != QEvent::Hide)
+            positionBesideWindow();
         refreshCanvas();
     }
     return QDialog::eventFilter(source, event);
