@@ -901,6 +901,7 @@ void ModavdKeymap::start(int rule, quint64 order) {
     if (r.action == Action::Macro) {
         if (mMacros.contains(rule)) return;
         if (mError == "late" || mError == "slots") setError({});
+        if (!ready()) return;  // Reporting the change can revoke capabilities.
         const auto now = mNow();
         mMacros.insert(rule, MacroRun{0, now, now, order});
         tick();
@@ -1133,9 +1134,13 @@ void ModavdKeymap::stopMacro(int rule) {
 }
 
 void ModavdKeymap::advanceMacros(qint64 now, int* next) {
-    QVector<int> due;
+    // Emitting a status change can synchronously cancel every run. Keep
+    // ordering data in the batch and never insert a missing run on lookup.
+    QVector<std::pair<quint64, int>> due;
     for (int rule : mMacros.keys()) {
-        const auto& run = mMacros[rule];
+        const auto it = mMacros.constFind(rule);
+        if (it == mMacros.cend()) continue;
+        const auto run = it.value();
         const auto& phase = run.phase(mRules.at(rule).macro);
         // A completed press phase waits for a genuine release without
         // arming a timer, even if its last frame left contacts held.
@@ -1155,18 +1160,17 @@ void ModavdKeymap::advanceMacros(qint64 now, int* next) {
         for (const auto& change : frame.moves)
             move(macroOwner(rule, change.first), change.second);
         for (int slot : frame.ups) end(macroOwner(rule, slot));
-        due.append(rule);
+        due.emplaceBack(run.order, rule);
     }
     // Release every expired contact first. Admit an entire simultaneous
     // group or reject that run, leaving other bindings alone.
-    std::sort(due.begin(), due.end(), [&](int a, int b) {
-        return mMacros[a].order < mMacros[b].order;
-    });
-    for (int rule : due) {
-        auto& run = mMacros[rule];
+    std::sort(due.begin(), due.end());
+    for (const auto& [order, rule] : due) {
+        auto run = mMacros.find(rule);
+        if (run == mMacros.end() || run->order != order) continue;
         const auto& macro = mRules[rule].macro;
-        const auto& plan = run.phase(macro);
-        const auto& downs = plan[run.frame].downs;
+        const auto& plan = run->phase(macro);
+        const auto& downs = plan[run->frame].downs;
         if (!roomFor(int(downs.size()))) {
             stopMacro(rule);
             setError("slots");
@@ -1179,14 +1183,16 @@ void ModavdKeymap::advanceMacros(qint64 now, int* next) {
                 break;
             }
             mOutput.touch(Touch::Down, mContacts[owner].id, change.second);
+            if (!mMacros.contains(rule)) break;
         }
-        if (!mMacros.contains(rule)) continue;
-        if (++run.frame == plan.size()) {
-            if (run.releasing || macro.release.isEmpty()) mMacros.remove(rule);
+        run = mMacros.find(rule);
+        if (run == mMacros.end() || run->order != order) continue;
+        if (++run->frame == plan.size()) {
+            if (run->releasing || macro.release.isEmpty()) mMacros.erase(run);
             continue;
         }
-        run.due = std::max(now + 1, run.start + plan[run.frame].at);
-        *next = std::min(*next, int(run.due - now));
+        run->due = std::max(now + 1, run->start + plan[run->frame].at);
+        *next = std::min(*next, int(run->due - now));
     }
 }
 
