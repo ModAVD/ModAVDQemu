@@ -916,6 +916,15 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
     }
     mPreviouslyFramed = mFrameAlways;
 
+#ifdef _WIN32
+    // The title bar checks the editor context during construction. A v2
+    // profile or a selected guest key has no legacy document variable.
+    const auto* keymapOptions = getConsoleAgents()->settings->android_cmdLineOptions();
+    const bool visibleClient = keymapOptions->grpc_ui && isDecoupledClient() && !keymapOptions->qt_hide_window;
+    const bool paired = visibleClient && qEnvironmentVariableIsSet("MODAVD_KEYMAP_NEXT");
+    const auto keymapPath = paired ? modavd::keymap::beginNextSession()
+                                   : qEnvironmentVariable("MODAVD_KEYMAP_DOCUMENT");
+#endif
     mToolWindow = new ToolWindow(this, &mContainer, mEventLogger,
                                  mUserActionsCounter);
 
@@ -1193,11 +1202,6 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
     }
 
 #ifdef _WIN32
-    const auto* keymapOptions = getConsoleAgents()->settings->android_cmdLineOptions();
-    const bool visibleClient = keymapOptions->grpc_ui && isDecoupledClient() && !keymapOptions->qt_hide_window;
-    const bool paired = visibleClient && qEnvironmentVariableIsSet("MODAVD_KEYMAP_NEXT");
-    const auto keymapPath = paired ? modavd::keymap::beginNextSession()
-                                   : qEnvironmentVariable("MODAVD_KEYMAP_DOCUMENT");
     // Only the visible Fishtank client owns the remote input and VM-state
     // connections. Leave other gRPC UIs alone and preserve classic snapshots.
     if (QDir::isAbsolutePath(keymapPath) &&
