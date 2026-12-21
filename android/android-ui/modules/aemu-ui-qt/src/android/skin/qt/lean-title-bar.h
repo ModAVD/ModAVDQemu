@@ -93,6 +93,7 @@ public:
     // and its tool tip says |reason| (the only title bar button with one).
     void setVolumeAvailable(bool available, const QString& reason);
     bool volumeAvailable() const { return mVolumeAvailable; }
+    void setMediaMuted(bool muted);
     QPushButton* rotateButton() const { return mRotate; }
     // Whether the rotate button can be used, as setVolumeAvailable(): it
     // turns the guest's picture over adb.

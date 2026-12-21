@@ -1135,6 +1135,16 @@ void LeanTitleBar::setKeymapStopState(bool visible, bool stopped) {
     mKeymapStop->setVisible(visible);
 }
 
+void LeanTitleBar::setMediaMuted(bool muted) {
+    const auto icon = muted ? QStringLiteral("key_volume_mute")
+                            : QStringLiteral("volume_up");
+    if (mVolume && mVolume->property(kIconProperty).toString() != icon) {
+        mVolume->setProperty(kIconProperty, icon);
+        updateButtonIcon(mVolume);
+        mVolume->setAccessibleDescription(muted ? tr("媒体已静音") : QString());
+    }
+}
+
 void LeanTitleBar::setVolumeAvailable(bool available, const QString& reason) {
     mVolumeAvailable = available;
     if (!mVolume) {

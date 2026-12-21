@@ -16,6 +16,7 @@
 #include <QObject>
 
 #include <functional>
+#include <optional>
 #include <string>
 
 class LeanTitleBar;
@@ -26,13 +27,8 @@ class AdbInterface;
 }  // namespace emulation
 }  // namespace android
 
-// The volume button's control (ModAVD#226): a click brings up Android's own
-// volume panel for the media stream, as a volume key does, over adb (`cmd
-// media_session volume --show --adj same`). adb runs on the AdbInterface's own
-// thread, so the window does not wait for it. It talks only to the adb server
-// that -adb-server-port or ANDROID_ADB_SERVER_PORT names (the manager's own),
-// never to 5037: without one, or without adb, the button is disabled and says
-// why.
+// Windows Fishtank controls this instance's media stream in a popup.
+// Other windows open the Android panel. Both require a private adb server.
 class LeanVolumeControl : public QObject {
     Q_OBJECT
 
@@ -46,7 +42,7 @@ public:
     // Disables the button when there is no adb or no adb server of the
     // manager's to talk to. Asks the AdbInterface, so it is called once the
     // window is up rather than while it is made.
-    void checkAvailable();
+    void checkAvailable(std::optional<int> nextSerialPort);
 
 private:
     void showPanel();

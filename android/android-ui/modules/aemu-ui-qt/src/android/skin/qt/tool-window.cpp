@@ -21,6 +21,7 @@
 #include <istream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -981,12 +982,21 @@ void ToolWindow::createLeanTitleBar() {
     if (mLeanTitleBar) {
         return;
     }
-    // The volume button only while the emulator plays sound (ModAVD#226):
-    // the manager passes -audio none when the instance's sound is off.
-    const AndroidOptions* options =
-            getConsoleAgents()->settings->android_cmdLineOptions();
+    // Only show the volume button on boots with audio output (ModAVD#226).
+    const auto* settings = getConsoleAgents()->settings;
+    const auto* options = settings->android_cmdLineOptions();
+    bool noAudio = options->no_audio || options->noaudio;
+    std::optional<int> nextSerialPort;
+#ifdef _WIN32
+    if (options->grpc_ui) {
+        // The standalone window does not receive the engine's -audio flag.
+        // The manager also records this boot's choice in the AVD config.
+        noAudio = noAudio || !settings->hw()->hw_audioOutput;
+        nextSerialPort = settings->android_serial_number_port();
+    }
+#endif
     const bool volumeShown = android::lean_title_bar::volumeButtonShown(
-            options->audio, options->no_audio || options->noaudio);
+            options->audio, noAudio);
     mLeanTitleBar = new LeanTitleBar(mEmulatorWindow->containerWindow(),
                                     volumeShown, modavd::keymap::hasEditorContext());
     attachModavdKeymapEditor(mLeanTitleBar->keymapButton(), mEmulatorWindow);
@@ -1012,7 +1022,9 @@ void ToolWindow::createLeanTitleBar() {
                 window->adbServerPort());
         // The AdbInterface finds adb when it is first asked for; ask once
         // the window is up.
-        QTimer::singleShot(0, volume, [volume] { volume->checkAvailable(); });
+        QTimer::singleShot(0, volume, [volume, nextSerialPort] {
+            volume->checkAvailable(nextSerialPort);
+        });
     }
 
     // Landscape / portrait (ModAVD#225): the window turns as with the full
