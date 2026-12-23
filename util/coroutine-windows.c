@@ -23,8 +23,10 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/error-report.h"
 #include "qemu/coroutine_int.h"
 #include "qemu/coroutine-tls.h"
+#include "qemu/units.h"
 
 typedef struct
 {
@@ -69,13 +71,32 @@ static void CALLBACK coroutine_trampoline(void *co_)
     }
 }
 
+/*
+ * The size that CreateFiber() takes is what the stack is committed with, so
+ * CreateFiber(COROUTINE_STACK_SIZE) commits the whole stack up front, without a
+ * guard page, for every coroutine in the pool.  Reserve the address space and
+ * commit only the top of it instead.  The stack then grows through its guard
+ * page like a thread stack.
+ *
+ * The guard page and the pages that Windows holds back for stack overflow
+ * handling come out of the extra 64 KiB of the reservation, so a coroutine can
+ * still use COROUTINE_STACK_SIZE bytes.
+ */
+#define COROUTINE_STACK_COMMIT  (64 * KiB)
+#define COROUTINE_STACK_RESERVE (COROUTINE_STACK_SIZE + 64 * KiB)
+
 Coroutine *qemu_coroutine_new(void)
 {
-    const size_t stack_size = COROUTINE_STACK_SIZE;
     CoroutineWin32 *co;
 
     co = g_malloc0(sizeof(*co));
-    co->fiber = CreateFiber(stack_size, coroutine_trampoline, &co->base);
+    co->fiber = CreateFiberEx(COROUTINE_STACK_COMMIT, COROUTINE_STACK_RESERVE,
+                              0, coroutine_trampoline, &co->base);
+    if (!co->fiber) {
+        error_report("failed to create a coroutine fiber: %lu",
+                     GetLastError());
+        abort();
+    }
     return &co->base;
 }
 
