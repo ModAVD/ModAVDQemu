@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "aemu/base/logging/LogSeverity.h"
+#include "agents/user_event_signal.h"
 #include "fishtank_agents.h"
 
 #include "android/emulation/control/user_event_agent.h"
@@ -288,7 +289,9 @@ const QAndroidUserEventAgent sFishtankQAndroidUserEventAgent = {
                         grpc_sendGenericEvent(codes[i]);
                     }
                 },
-        .onNewUserEvent = []() { /* No-op for gRPC */ },
+        // The window calls this with its event queue locked: only signal here.
+        .onNewUserEvent =
+                []() { android::fishtank::gUserEventSignal.notify(); },
         .eventsDropped =
                 []() {
                     // We don't have a good way to check this with the async

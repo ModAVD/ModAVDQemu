@@ -59,6 +59,7 @@
 #include "android/utils/system.h"
 #include "agents/engine_watcher.h"
 #include "agents/ime_agent.h"
+#include "agents/user_event_signal.h"
 #include "fishtank_agents.h"
 #include "grpc/FishtankGrpcServer.h"
 
@@ -93,11 +94,16 @@ using android::control::interceptor::StdOutLoggingInterceptorFactory;
 AndroidOptions sOpts[1];
 
 void messagePump(int, char**) {
+    // Every queued event, the quit event too, wakes the pump. The time-out is
+    // for what nobody signals: each key release turns mouse tracking off in
+    // EmulatorQtWindow::keyReleaseEvent(), and only the next round of
+    // skin_ui_process_events() turns it on again.
+    constexpr auto kIdleRound = std::chrono::milliseconds(10);
     auto window = emulator_window_get();
+    emulator_window_refresh(window);
     while (!window->done) {
-        // Pump events..
+        android::fishtank::gUserEventSignal.waitFor(kIdleRound);
         emulator_window_refresh(window);
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 }
 
