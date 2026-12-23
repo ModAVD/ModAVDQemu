@@ -25,6 +25,7 @@
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "qemu/cutils.h"
+#include "qemu/units.h"
 #include "block/block-io.h"
 #include "block/block_int.h"
 #include "qemu/module.h"
@@ -33,6 +34,7 @@
 #include "trace.h"
 #include "block/thread-pool.h"
 #include "qemu/iov.h"
+#include "qemu/memalign.h"
 #include "qobject/qdict.h"
 #include "qobject/qstring.h"
 #include <windows.h>
@@ -64,43 +66,113 @@ typedef struct BDRVRawReopenState {
 } BDRVRawReopenState;
 
 /*
- * Read/writes the data to/from a given linear buffer.
+ * Guest requests usually arrive with one iovec per guest page.  Iovecs that are
+ * adjacent in memory take one call on the original buffer, whatever their
+ * size.  A request that stays fragmented goes through one bounce buffer if it
+ * is not larger than this, e.g. a 16 KiB write then costs one call, not four.
+ * Larger ones take one call per run, which bounds the memory and the copying.
+ */
+#define RAW_WIN32_BOUNCE_MAX (64 * KiB)
+
+/*
+ * Finds the iovecs from @i on that are adjacent in memory.  Returns the index
+ * of the first one that is not, and their total length in @len.
+ */
+static int raw_iov_run(const struct iovec *iov, int niov, int i, DWORD *len)
+{
+    *len = iov[i].iov_len;
+    for (i++; i < niov; i++) {
+        const struct iovec *prev = &iov[i - 1];
+
+        if ((char *)prev->iov_base + prev->iov_len != iov[i].iov_base ||
+            iov[i].iov_len > MAXDWORD - *len) {
+            break;
+        }
+        *len += iov[i].iov_len;
+    }
+    return i;
+}
+
+/*
+ * Reads/writes the data to/from a given linear buffer.
  *
  * Returns the number of bytes handled or -errno in case of an error. Short
  * reads are only returned if the end of the file is reached.
  */
+static ssize_t handle_aiocb_rw_linear(RawWin32AIOData *aiocb, void *buf,
+                                      DWORD len, uint64_t offset)
+{
+    OVERLAPPED ov;
+    DWORD ret, ret_count;
+
+    memset(&ov, 0, sizeof(ov));
+    ov.Offset = offset;
+    ov.OffsetHigh = offset >> 32;
+    if (aiocb->aio_type & QEMU_AIO_WRITE) {
+        ret = WriteFile(aiocb->hfile, buf, len, &ret_count, &ov);
+    } else {
+        ret = ReadFile(aiocb->hfile, buf, len, &ret_count, &ov);
+        if (!ret && GetLastError() == ERROR_HANDLE_EOF) {
+            return 0;
+        }
+    }
+    if (!ret) {
+        return -EIO;
+    }
+    return ret_count;
+}
+
+/*
+ * Reads/writes the data to/from the iovecs of the request.
+ *
+ * Returns the same as handle_aiocb_rw_linear().
+ */
 static ssize_t handle_aiocb_rw(RawWin32AIOData *aiocb)
 {
+    const struct iovec *iov = aiocb->aio_iov;
+    int niov = aiocb->aio_niov;
+    bool misaligned = aiocb->aio_type & QEMU_AIO_MISALIGNED;
     size_t offset = 0;
+    ssize_t count;
+    DWORD len;
     int i;
 
-    for (i = 0; i < aiocb->aio_niov; i++) {
-        OVERLAPPED ov;
-        DWORD ret, ret_count, len;
+    if (misaligned ||
+        (niov > 1 && aiocb->aio_nbytes <= RAW_WIN32_BOUNCE_MAX &&
+         raw_iov_run(iov, niov, 0, &len) < niov)) {
+        /* Aligned, so that it is fine for direct I/O, too */
+        void *buf = qemu_try_blockalign(aiocb->bs, aiocb->aio_nbytes);
 
-        memset(&ov, 0, sizeof(ov));
-        ov.Offset = (aiocb->aio_offset + offset);
-        ov.OffsetHigh = (aiocb->aio_offset + offset) >> 32;
-        len = aiocb->aio_iov[i].iov_len;
-        if (aiocb->aio_type & QEMU_AIO_WRITE) {
-            ret = WriteFile(aiocb->hfile, aiocb->aio_iov[i].iov_base,
-                            len, &ret_count, &ov);
-        } else {
-            ret = ReadFile(aiocb->hfile, aiocb->aio_iov[i].iov_base,
-                           len, &ret_count, &ov);
-        }
-        if (!ret) {
-            if (!(aiocb->aio_type & QEMU_AIO_WRITE) &&
-                GetLastError() == ERROR_HANDLE_EOF) {
-                break;
+        if (buf) {
+            if (aiocb->aio_type & QEMU_AIO_WRITE) {
+                iov_to_buf(iov, niov, 0, buf, aiocb->aio_nbytes);
             }
-            return -EIO;
+            count = handle_aiocb_rw_linear(aiocb, buf, aiocb->aio_nbytes,
+                                           aiocb->aio_offset);
+            if (count > 0 && !(aiocb->aio_type & QEMU_AIO_WRITE)) {
+                iov_from_buf(iov, niov, 0, buf, count);
+            }
+            qemu_vfree(buf);
+            return count;
         }
-        if (ret_count != len) {
-            offset += ret_count;
+        if (misaligned) {
+            return -ENOMEM;
+        }
+    }
+
+    for (i = 0; i < niov; ) {
+        void *buf = iov[i].iov_base;
+
+        i = raw_iov_run(iov, niov, i, &len);
+        count = handle_aiocb_rw_linear(aiocb, buf, len,
+                                       aiocb->aio_offset + offset);
+        if (count < 0) {
+            return count;
+        }
+        offset += count;
+        if (count != len) {
             break;
         }
-        offset += len;
     }
 
     return offset;
@@ -147,6 +219,21 @@ static int aio_worker(void *arg)
     return ret;
 }
 
+/* Can the buffers of the request be used for direct I/O as they are? */
+static bool raw_qiov_is_aligned(BlockDriverState *bs, QEMUIOVector *qiov)
+{
+    size_t alignment = MAX(bs->bl.min_mem_alignment, bs->bl.request_alignment);
+    int i;
+
+    for (i = 0; i < qiov->niov; i++) {
+        if ((uintptr_t)qiov->iov[i].iov_base % alignment ||
+            qiov->iov[i].iov_len % bs->bl.request_alignment) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static BlockAIOCB *paio_submit(BlockDriverState *bs, HANDLE hfile,
         int64_t offset, QEMUIOVector *qiov, int count,
         BlockCompletionFunc *cb, void *opaque, int type)
@@ -161,6 +248,11 @@ static BlockAIOCB *paio_submit(BlockDriverState *bs, HANDLE hfile,
         acb->aio_iov = qiov->iov;
         acb->aio_niov = qiov->niov;
         assert(qiov->size == count);
+        /* Windows fails unaligned direct I/O with ERROR_INVALID_PARAMETER */
+        if ((bs->open_flags & BDRV_O_NOCACHE) &&
+            !raw_qiov_is_aligned(bs, qiov)) {
+            acb->aio_type |= QEMU_AIO_MISALIGNED;
+        }
     }
     acb->aio_nbytes = count;
     acb->aio_offset = offset;
