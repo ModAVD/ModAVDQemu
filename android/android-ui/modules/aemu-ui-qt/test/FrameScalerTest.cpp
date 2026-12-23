@@ -14,15 +14,20 @@
 #include "android/skin/qt/frame-scaler.h"
 
 #include <gtest/gtest.h>
+#include <libyuv.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <random>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 using android::skin::FrameScaler;
@@ -175,6 +180,56 @@ Image scaled(FrameScaler& scaler, const Image& src, int dw, int dh, int extraStr
     return out;
 }
 
+// The same filters for whole planes, one after the other on one thread. The
+// scaler, which works in bands on several threads, must give these bytes.
+void scaleWholePlane(std::vector<uint8_t> cur,
+                     int w,
+                     int h,
+                     std::vector<uint8_t>& out,
+                     int dw,
+                     int dh) {
+    const auto step = [&cur](int stride, int sw, int sh, int nw, int nh,
+                             libyuv::FilterMode filter) {
+        std::vector<uint8_t> next(static_cast<size_t>(nw) * nh);
+        libyuv::ScalePlane(cur.data(), stride, sw, sh, next.data(), nw, nw, nh, filter);
+        cur = std::move(next);
+    };
+    while (dw <= w && dh <= h && (w / 2 >= dw || h / 2 >= dh)) {
+        const bool halveW = w / 2 >= dw, halveH = h / 2 >= dh;
+        const int nw = halveW ? w / 2 : w, nh = halveH ? h / 2 : h;
+        step(w, halveW ? nw * 2 : w, halveH ? nh * 2 : h, nw, nh, libyuv::kFilterBox);
+        w = nw;
+        h = nh;
+    }
+    if (w != dw || h != dh)
+        step(w, w, h, dw, dh, libyuv::kFilterBilinear);
+    out = std::move(cur);
+}
+
+Image scaledWhole(const Image& src, int dw, int dh, int extraStride) {
+    Image out(dw, dh, extraStride);
+    std::vector<uint8_t> plane(static_cast<size_t>(src.width) * src.height), small;
+    for (int c = 0; c < 3; ++c) {
+        for (int y = 0; y < src.height; ++y)
+            for (int x = 0; x < src.width; ++x)
+                plane[static_cast<size_t>(y) * src.width + x] = src.px(x, y)[c];
+        scaleWholePlane(plane, src.width, src.height, small, dw, dh);
+        for (int y = 0; y < dh; ++y)
+            for (int x = 0; x < dw; ++x) {
+                out.px(x, y)[c] = small[static_cast<size_t>(y) * dw + x];
+                out.px(x, y)[3] = 255;
+            }
+    }
+    return out;
+}
+
+Image makeNoise(int w, int h, int extraStride, std::mt19937& random) {
+    Image img(w, h, extraStride);
+    for (uint8_t& byte : img.data)
+        byte = static_cast<uint8_t>(random() >> 13);
+    return img;
+}
+
 double meanAbsError(const Image& a, const Image& b) {
     EXPECT_EQ(a.width, b.width);
     EXPECT_EQ(a.height, b.height);
@@ -298,6 +353,132 @@ TEST(FrameScalerTest, EnlargingKeepsTheBrightnessAndIsSmooth) {
 struct SizeCase {
     int srcW, srcH, dstW, dstH;
 };
+
+// Every byte counts, those between the rows included: nothing may be written there.
+testing::AssertionResult sameAsWhole(FrameScaler& scaler, const SizeCase& c, std::mt19937& random) {
+    const int srcExtra = random() % 3 ? 0 : random() % 40,
+              dstExtra = random() % 3 ? 0 : random() % 40;
+    const Image src = makeNoise(c.srcW, c.srcH, srcExtra, random);
+    const Image out = scaled(scaler, src, c.dstW, c.dstH, dstExtra);
+    const Image ref = scaledWhole(src, c.dstW, c.dstH, dstExtra);
+    if (out.data == ref.data)
+        return testing::AssertionSuccess();
+    const size_t at = std::mismatch(out.data.begin(), out.data.end(), ref.data.begin()).first -
+                      out.data.begin();
+    return testing::AssertionFailure()
+           << c.srcW << "x" << c.srcH << " -> " << c.dstW << "x" << c.dstH << " differs in row "
+           << at / out.stride << ", byte " << at % out.stride;
+}
+
+class Helpers : public ::testing::TestWithParam<int> {};
+
+TEST_P(Helpers, GiveTheSameBytesAsOneThreadForWindowSizes) {
+    FrameScaler scaler(GetParam());
+    std::mt19937 random(1);
+    for (const SizeCase& c : std::vector<SizeCase>{
+                 {1280, 720, 1600, 900},   {1280, 720, 1920, 1080}, {1280, 720, 2583, 1454},
+                 {1280, 720, 1281, 721},   {1280, 720, 2560, 1440}, {1280, 720, 2559, 1439},
+                 {1280, 720, 2560, 1441},  {1280, 720, 2561, 1440}, {1280, 720, 3840, 2160},
+                 {1280, 720, 1280, 1000},  {1280, 720, 1900, 720},  {1280, 720, 2560, 720},
+                 {1280, 720, 1280, 1440},  {1280, 720, 1900, 500},  {1280, 720, 900, 1300},
+                 {1280, 720, 427, 1300},   {1280, 720, 426, 1300},  {1280, 720, 2560, 240},
+                 {1920, 1080, 2560, 1440}, {1920, 1080, 1600, 900}, {1920, 1080, 1440, 810},
+                 {1920, 1080, 1280, 720},  {1920, 1080, 960, 540},  {1920, 1080, 850, 478},
+                 {1920, 1080, 480, 270},   {1920, 1080, 101, 57},   {1920, 1080, 1920, 540},
+                 {1920, 1080, 960, 1080},  {1920, 1080, 1280, 480}, {720, 1280, 607, 1079},
+                 {1295, 1013, 1700, 1331}, {1294, 1013, 647, 506},  {1293, 1013, 1001, 700}}) {
+        EXPECT_TRUE(sameAsWhole(scaler, c, random));
+    }
+}
+
+TEST_P(Helpers, GiveTheSameBytesAsOneThreadForAnySize) {
+    FrameScaler scaler(GetParam());
+    std::mt19937 random(2);
+    const auto upTo = [&random](int most) { return 1 + static_cast<int>(random() % most); };
+    for (int i = 0; i < 1500; ++i) {
+        const int most = i % 10 ? 80 : 1300;
+        SizeCase c{upTo(most), upTo(most), upTo(most), upTo(most)};
+        const int off = static_cast<int>(random() % 3) - 1;
+        switch (i % 7) {
+            case 0:
+                c.dstW = 2 * c.srcW + off;
+                c.dstH = 2 * c.srcH + static_cast<int>(random() % 3) - 1;
+                break;
+            case 1:
+                c.srcW = 4 * upTo(most / 4);
+                c.srcH = 4 * upTo(most / 4);
+                c.dstW = c.srcW / 4 * 3;
+                c.dstH = c.srcH / 4 * 3;
+                break;
+            case 2:
+                c.srcW = 6 * upTo(most / 6);
+                c.srcH = 3 * upTo(most / 3);
+                c.dstW = c.srcW / 3 * 2;
+                c.dstH = c.srcH / 3 * 2;
+                break;
+            case 3:
+                c.dstW = c.srcW / (1 << random() % 5) + off;
+                c.dstH = c.srcH / (1 << random() % 5);
+                break;
+            case 4:
+                (random() % 2 ? c.dstW = c.srcW : c.dstH = c.srcH);
+                break;
+            case 5:
+                c.dstW = 2 * c.srcW;
+                c.dstH = random() % 2 ? c.srcH / 3 : c.srcH * 3;
+                break;
+            default:
+                break;
+        }
+        c.dstW = std::max(1, c.dstW);
+        c.dstH = std::max(1, c.dstH);
+        if (c.dstW == c.srcW && c.dstH == c.srcH)
+            ++c.dstH;
+        ASSERT_TRUE(sameAsWhole(scaler, c, random));
+    }
+}
+
+TEST_P(Helpers, EndWithTheScaler) {
+    std::mt19937 random(3);
+    const Image src = makeNoise(1280, 720, 0, random);
+    const Image ref = scaledWhole(src, 1600, 900, 0);
+    for (int i = 0; i < 60; ++i) {
+        FrameScaler unused(GetParam());
+        FrameScaler once(GetParam());
+        ASSERT_EQ(ref.data, scaled(once, src, 1600, 900).data);
+    }
+}
+
+// Helpers get their turn late here, or in the middle of a band lose it.
+TEST_P(Helpers, AreRightOnABusyComputer) {
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> load;
+    for (unsigned i = 0; i < std::min(8u, std::thread::hardware_concurrency() / 2); ++i) {
+        load.emplace_back([&stop] {
+            while (!stop) {
+            }
+        });
+    }
+    FrameScaler scaler(GetParam());
+    std::mt19937 random(4);
+    const Image src = makeNoise(1280, 720, 0, random);
+    const Image large = scaledWhole(src, 1601, 901, 0), small = scaledWhole(src, 1000, 562, 0);
+    Image out(1601, 901), outSmall(1000, 562);
+    for (int i = 0; i < 200; ++i) {
+        std::fill(out.data.begin(), out.data.end(), 0);
+        scaler.scale(src.data.data(), src.stride, 1280, 720, out.data.data(), out.stride, 1601,
+                     901);
+        EXPECT_TRUE(large.data == out.data) << i;
+        scaler.scale(src.data.data(), src.stride, 1280, 720, outSmall.data.data(), outSmall.stride,
+                     1000, 562);
+        EXPECT_TRUE(small.data == outSmall.data) << i;
+    }
+    stop = true;
+    for (std::thread& thread : load)
+        thread.join();
+}
+
+INSTANTIATE_TEST_SUITE_P(Counts, Helpers, ::testing::Values(-1, 0, 1, 3, 7));
 
 class ShrinkQuality : public ::testing::TestWithParam<SizeCase> {};
 

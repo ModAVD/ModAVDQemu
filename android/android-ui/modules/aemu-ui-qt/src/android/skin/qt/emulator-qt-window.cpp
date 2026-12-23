@@ -2243,41 +2243,23 @@ void EmulatorQtWindow::maskWindowFrame() {
 
 void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
     QPainter painter(this);
-    QRect bg(QPoint(0, 0), this->size());
-    painter.fillRect(bg, Qt::black);
-
-    if (mBackingSurface) {
-        double dpr = 1.0;
-        slot_getDevicePixelRatio(&dpr);
-        QRect r(0, 0, mBackingSurface->w, mBackingSurface->h);
-        if (mBackingBitmapChanged) {
-            mScaledBackingImage =
-                    QPixmap::fromImage(mBackingSurface->bitmap->get().scaled(
-                            r.size() * dpr, Qt::KeepAspectRatio,
-                            Qt::SmoothTransformation));
-            mBackingBitmapChanged = false;
-        }
-        if (!mScaledBackingImage.isNull()) {
-            if (mScaledBackingImage.devicePixelRatio() != dpr) {
-                mScaledBackingImage.setDevicePixelRatio(dpr);
-            }
-            painter.drawPixmap(r, mScaledBackingImage);
-        }
-    }
+    const auto r = (mBackingSurface && mDeviceGeometry.isValid()) ? mDeviceGeometry : contentsRect();
+    // The guest screen is placed in pixels of the device that is painted. With 125 % scaling the
+    // painter's own units are 1.25 pixels, and Qt then draws an image pixel by pixel, which takes
+    // much longer than copying its rows, even if nothing is left to scale.
+    const QTransform toPixels = painter.deviceTransform();
+    const QTransform inPixels = toPixels.inverted();
+    const QImage* guestScreen = nullptr;
+    QRect guestPixels;
     if (!mGuestScreen.isNull()) {
         // Draw the guest screen to fill the frame's contents rect or device geometry if available.
         // The frame is scaled to the window's size in device pixels here, with a filter that
         // keeps thin lines and small text readable when the window is smaller than the guest
         // screen, then drawn one to one. Letting QPainter scale it would use nearest neighbour.
-        auto r = (mBackingSurface && mDeviceGeometry.isValid()) ? mDeviceGeometry : contentsRect();
-        double dpr = 1.0;
-        slot_getDevicePixelRatio(&dpr);
-        if (dpr <= 0.0) {
-            dpr = 1.0;
-        }
-        const QSize pixelSize(qRound(r.width() * dpr), qRound(r.height() * dpr));
+        const QRectF target = toPixels.mapRect(QRectF(r));
+        const QSize pixelSize(qRound(target.width()), qRound(target.height()));
         QSize drawSize = pixelSize;
-        QPointF topLeft = r.topLeft();
+        QPointF topLeft = target.topLeft();
 #ifdef _WIN32
         if (mStreamer && !pixelSize.isEmpty()) {
             // The guest's rotation notification can resize the window before
@@ -2287,13 +2269,50 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
             if ((frame.width() > frame.height() && pixelSize.width() < pixelSize.height()) ||
                 (frame.width() < frame.height() && pixelSize.width() > pixelSize.height())) {
                 drawSize = frame.scaled(pixelSize, Qt::KeepAspectRatio);
-                topLeft += QPointF((pixelSize.width() - drawSize.width()) / (2 * dpr),
-                                   (pixelSize.height() - drawSize.height()) / (2 * dpr));
+                topLeft += QPointF((pixelSize.width() - drawSize.width()) / 2.0,
+                                   (pixelSize.height() - drawSize.height()) / 2.0);
             }
         }
 #endif
-        const QImage& guestScreen = mGuestScreen.scaledTo(drawSize, dpr);
-        painter.drawImage(topLeft, guestScreen);
+        guestScreen = &mGuestScreen.scaledTo(drawSize, 1.0);
+        guestPixels = QRect(QPoint(qRound(topLeft.x()), qRound(topLeft.y())), guestScreen->size());
+    }
+
+    // Nothing shows through the guest screen, so the rest is only painted around it. That is
+    // worked out in pixels too, or a row or column at an edge could be left out.
+    const QRect allPixels = toPixels.mapRect(QRectF(rect())).toAlignedRect();
+    const QRegion around = QRegion(allPixels) - guestPixels;
+    if (!around.isEmpty()) {
+        painter.save();
+        painter.setWorldTransform(inPixels);
+        painter.setClipRegion(around);
+        painter.fillRect(allPixels, Qt::black);
+        painter.resetTransform();
+        if (mBackingSurface) {
+            double dpr = 1.0;
+            slot_getDevicePixelRatio(&dpr);
+            const QRect backing(0, 0, mBackingSurface->w, mBackingSurface->h);
+            if (mBackingBitmapChanged) {
+                mScaledBackingImage =
+                        QPixmap::fromImage(mBackingSurface->bitmap->get().scaled(
+                                backing.size() * dpr, Qt::KeepAspectRatio,
+                                Qt::SmoothTransformation));
+                mBackingBitmapChanged = false;
+            }
+            if (!mScaledBackingImage.isNull()) {
+                if (mScaledBackingImage.devicePixelRatio() != dpr) {
+                    mScaledBackingImage.setDevicePixelRatio(dpr);
+                }
+                painter.drawPixmap(backing, mScaledBackingImage);
+            }
+        }
+        painter.restore();
+    }
+    if (guestScreen) {
+        painter.save();
+        painter.setWorldTransform(inPixels);
+        painter.drawImage(guestPixels.topLeft(), *guestScreen);
+        painter.restore();
         if (mScreenMaskChanged) {
             updateScreenMask();
         }
@@ -2304,8 +2323,6 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
     if (mGameFps) {
         double dpr = 1.0;
         slot_getDevicePixelRatio(&dpr);
-        const auto r = (mBackingSurface && mDeviceGeometry.isValid())
-                ? mDeviceGeometry : contentsRect();
         mGameFps->paint(painter, r, dpr > 0.0 ? dpr : 1.0, *event);
     }
 }

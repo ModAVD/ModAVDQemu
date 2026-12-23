@@ -15,7 +15,7 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <vector>
+#include <memory>
 
 namespace android {
 namespace skin {
@@ -44,8 +44,17 @@ namespace skin {
 //
 // The object keeps its scratch buffers between calls so that a window that
 // repaints every frame does not allocate every frame. Not thread safe.
+//
+// Large pictures are scaled in bands, on the calling thread and a few threads
+// that belong to the object. The bands do not show: the result is the same byte
+// for byte, whatever the number of threads.
 class FrameScaler {
 public:
+    // `helpers` is the number of threads that may help the calling one, by
+    // default as many as suit this computer. They end with the object.
+    explicit FrameScaler(int helpers = -1);
+    ~FrameScaler();
+
     // Returns false when a size is not positive or a stride is too small.
     bool scale(const uint8_t* src,
                int srcStride,
@@ -66,12 +75,8 @@ public:
                              int height);
 
 private:
-    bool scalePlane(const uint8_t* src, int srcStride, int srcWidth, int srcHeight,
-                    uint8_t* dst, int dstStride, int dstWidth, int dstHeight);
-
-    std::vector<uint8_t> mScratch[2];
-    std::vector<uint8_t> mSrcPlanes[3];
-    std::vector<uint8_t> mDstPlanes[3];
+    class Workers;
+    std::unique_ptr<Workers> mWorkers;
 };
 
 }  // namespace skin
