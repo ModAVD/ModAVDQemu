@@ -30,6 +30,8 @@
 #include "qemu/error-report.h"
 #include "qemu/main-loop.h"
 #include "qemu/queue.h"
+#include "qemu/timer.h"
+#include "system/cpu-timers.h"
 #include "system/cpus.h"
 #include "system/runstate.h"
 #include "system/whpx.h"
@@ -322,6 +324,11 @@ void whpx_vcpu_kick_out_of_hlt(CPUState *cpu) {
     }
 }
 
+/* The TSC and the virtual clock across a VM stop, see whpx_vm_state_change(). */
+static int64_t whpx_vclock_offset;  /* cpu_get_clock() - get_clock() while running */
+static int64_t whpx_vclock_stopped; /* cpu_get_clock() while stopped */
+static int64_t whpx_tsc_lead;       /* ns the TSC ran on alone at the stop */
+
 static int whpx_get_tsc(CPUState* cpu) {
     CPUX86State* env = cpu_env(cpu);
     WHV_REGISTER_NAME tsc_reg = WHvX64RegisterTsc;
@@ -357,6 +364,9 @@ static void whpx_set_tsc(CPUState* cpu) {
             warn_report("WHPX: Failed to suspend partition time, hr=%08lx", hr);
         }
     }
+
+    /* From here on the TSC has nothing to do with the clock of the last stop. */
+    whpx_tsc_lead = 0;
 
     tsc_val.Reg64 = env->tsc;
     hr = whp_dispatch.WHvSetVirtualProcessorRegisters(whpx_global.partition, cpu->cpu_index,
@@ -1415,6 +1425,58 @@ static void whpx_cpu_update_state(void* opaque, bool running, RunState state) {
     }
 }
 
+/*
+ * The partition's time, which is the guest's TSC, runs on while the VM is
+ * stopped. QEMU_CLOCK_VIRTUAL, and with it the HPET, does not. After a pause
+ * (console "avd pause" and "avd stop", gRPC setVmState) or a savevm the guest
+ * would see the TSC ahead of the HPET by the length of the stop, its
+ * clocksource watchdog would drop the TSC, and every clock read would exit to
+ * QEMU until the guest is rebooted. So stop and start the two together.
+ *
+ * do_vm_stop() stops the virtual clock first and then waits for every vCPU to
+ * leave the hypervisor before it gets here; for that long the TSC runs on
+ * alone. It cannot be set back, as the guest has read it. vm_prepare_start()
+ * starts the virtual clock first as well, so leave the TSC stopped until the
+ * virtual clock has made up for that.
+ */
+static void whpx_vm_state_change(void* opaque, bool running, RunState state) {
+    int64_t now, until, left;
+    HRESULT hr;
+
+    if (!running) {
+        now = get_clock();
+        hr = whp_dispatch.WHvSuspendPartitionTime(whpx_global.partition);
+        if (FAILED(hr)) {
+            warn_report("WHPX: Failed to suspend partition time, hr=%08lx", hr);
+            return;
+        }
+        whpx_vclock_stopped = cpu_get_clock();
+        /* host time now, minus host time when the virtual clock stopped */
+        now -= whpx_vclock_stopped - whpx_vclock_offset;
+        whpx_tsc_lead = MIN(MAX(now, 0), NANOSECONDS_PER_SECOND);
+        return;
+    }
+
+    if (whpx_tsc_lead > 0) {
+        until = get_clock() + whpx_tsc_lead - (cpu_get_clock() - whpx_vclock_stopped);
+        while ((left = until - get_clock()) > 0) {
+            /* A sleep may take a timer tick (15.6 ms) longer, so spin at the end. */
+            if (left > 20 * SCALE_MS) {
+                g_usleep((left - 16 * SCALE_MS) / SCALE_US);
+            }
+        }
+        whpx_tsc_lead = 0;
+    }
+    /* Without this function the first vCPU that runs starts the time again. */
+    if (whp_dispatch.WHvResumePartitionTime) {
+        hr = whp_dispatch.WHvResumePartitionTime(whpx_global.partition);
+        if (FAILED(hr)) {
+            warn_report("WHPX: Failed to resume partition time, hr=%08lx", hr);
+        }
+    }
+    whpx_vclock_offset = cpu_get_clock() - get_clock();
+}
+
 int whpx_init_vcpu(CPUState* cpu) {
     HRESULT hr;
     struct whpx_state* whpx = &whpx_global;
@@ -2064,6 +2126,11 @@ static int whpx_accel_init(AccelState* as, MachineState* ms) {
     }
 
     whpx_memory_init();
+
+    if (whp_dispatch.WHvSuspendPartitionTime) {
+        /* A prepare callback runs ahead of all devices; stopping the GPU takes time. */
+        qemu_add_vm_change_state_handler_prio_full(NULL, whpx_vm_state_change, NULL, NULL, 0);
+    }
 
     /* cpu_interrupt_handler = whpx_handle_interrupt; */
 

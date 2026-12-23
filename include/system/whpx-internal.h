@@ -87,6 +87,7 @@ void whpx_apic_get(APICCommonState *s);
  */
 #define LIST_WINHVPLATFORM_FUNCTIONS_SUPPLEMENTAL(X) \
   X(HRESULT, WHvSuspendPartitionTime, (WHV_PARTITION_HANDLE Partition)) \
+  X(HRESULT, WHvResumePartitionTime, (WHV_PARTITION_HANDLE Partition)) \
   X(HRESULT, WHvRequestInterrupt, (WHV_PARTITION_HANDLE Partition, \
         WHV_INTERRUPT_CONTROL* Interrupt, UINT32 InterruptControlSize)) \
   X(HRESULT, WHvGetVirtualProcessorInterruptControllerState2, \
