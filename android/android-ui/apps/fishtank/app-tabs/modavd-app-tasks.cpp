@@ -22,8 +22,16 @@ constexpr int kWatchMaxRetryMs = 8000;
 constexpr qsizetype kMaxWatchLine = 8192;
 constexpr int kDebounceMs = 150;
 constexpr int kRequestTimeoutMs = 6000;
-constexpr int kVerifyMs = 180;
-constexpr int kVerifyAttempts = 3;
+// While Android has not followed a click: how soon to look again, twice as long
+// each time, and when to stop waiting.
+constexpr int kVerifyMs = 120;
+constexpr int kVerifyMaxMs = 960;
+constexpr int kClickLimitMs = 4000;
+// Failed queries in a row, and a break of the event stream, that the tabs
+// survive.
+constexpr int kMaxFailures = 3;
+constexpr int kFailureRetryMs = 500;
+constexpr int kGraceMs = 5000;
 constexpr qsizetype kMaxOutputBytes = 2 * 1024 * 1024;
 constexpr char kWatchHeader[] = "MODAVD_TASK_EVENTS_1";
 constexpr qsizetype kMetadataBatch = 16;
@@ -64,6 +72,12 @@ const QString kWatch = QStringLiteral(
         "wm_task_created:I wm_task_removed:I wm_task_to_front:I wm_task_moved:I "
         "wm_resume_activity:I wm_set_resumed_activity:I wm_pause_activity:I '*:S'\n");
 
+const ModavdAppTask* taskOf(const ModavdAppTaskSnapshot& snapshot, const QString& token) {
+    const auto it = std::find_if(snapshot.tasks.cbegin(), snapshot.tasks.cend(),
+                                 [&token](const auto& task) { return task.token == token; });
+    return it == snapshot.tasks.cend() ? nullptr : &*it;
+}
+
 }  // namespace
 
 ModavdAppTasks::ModavdAppTasks(QObject* parent) : QObject(parent) {
@@ -74,11 +88,25 @@ ModavdAppTasks::ModavdAppTasks(QObject* parent) : QObject(parent) {
     mWatchRetry.setSingleShot(true);
     connect(&mWatchRetry, &QTimer::timeout, this, &ModavdAppTasks::startWatcher);
     connect(&mKick, &QTimer::timeout, this, &ModavdAppTasks::advance);
+    mLimit.setSingleShot(true);
+    connect(&mLimit, &QTimer::timeout, this, [this] {
+        if (mRequest || !mUnsent.empty() || !mWatchReady) {
+            // Only an answer that is newer than the click can tell.
+            mOverdue = true;
+            return;
+        }
+        fail(modavd_app_tasks::Clicks(mClicks));
+        requestRefresh();
+    });
+    mGrace.setSingleShot(true);
+    connect(&mGrace, &QTimer::timeout, this, &ModavdAppTasks::lose);
 }
 
 ModavdAppTasks::~ModavdAppTasks() {
     onSnapshot = nullptr;
-    onActionNotConfirmed = nullptr;
+    onFailed = nullptr;
+    onHomeFailed = nullptr;
+    onHomeAgain = nullptr;
     stop();
 }
 
@@ -109,15 +137,11 @@ void ModavdAppTasks::stop() {
     mRefresh = false;
     mWatchReady = false;
     mWatchBuffer.clear();
-    mAction.reset();
-    mNext = Stage::Poll;
-    for (QProcess* process : {std::exchange(mRequest, nullptr),
-                              std::exchange(mWatcher, nullptr)}) {
-        if (process) {
-            process->disconnect(this);
-            process->kill();
-            process->deleteLater();
-        }
+    dropRequest();
+    if (auto* watcher = std::exchange(mWatcher, nullptr)) {
+        watcher->disconnect(this);
+        watcher->kill();
+        watcher->deleteLater();
     }
     invalidate();
 }
@@ -127,37 +151,184 @@ void ModavdAppTasks::requestRefresh() {
     schedule(kDebounceMs);
 }
 
-void ModavdAppTasks::focus(const QString& token) {
-    beginAction(token, false);
+ModavdAppTaskSnapshot ModavdAppTasks::shown() const {
+    return modavd_app_tasks::expected(mSnapshot, mClicks);
 }
 
-void ModavdAppTasks::close(const QString& token) {
-    beginAction(token, true);
-}
-
-void ModavdAppTasks::beginAction(const QString& token, bool remove) {
-    if (!mSnapshot.ready || !mWatchReady || mAction || token.isEmpty()) {
-        return;
+void ModavdAppTasks::publish() {
+    if (onSnapshot) {
+        onSnapshot(shown(), mClicks.front || mClicks.home);
     }
-    const auto it = std::find_if(mSnapshot.tasks.cbegin(), mSnapshot.tasks.cend(),
-                                 [&token](const auto& task) { return task.token == token; });
-    if (it == mSnapshot.tasks.cend()) {
+}
+
+void ModavdAppTasks::focus(const QString& token) {
+    const auto view = shown();
+    const auto* task = taskOf(view, token);
+    if (!task) {
         requestRefresh();
         return;
     }
-    mAction = Action{*it, mSnapshot.boot, remove};
-    mNext = Stage::Preflight;
-    mKick.stop();
-    advance();
+    if (task->id == view.focusedId &&
+        (task->id == mSnapshot.focusedId || mUnsent.front ||
+         (mRequest && mStage == Stage::Act))) {
+        return;  // It is there, or on its way. Otherwise ask again.
+    }
+    // Only the last of several quick switches counts.
+    mClicks.front = mUnsent.front = *task;
+    mClicks.home = false;
+    clicked();
 }
 
-void ModavdAppTasks::finishAction(bool confirmed) {
-    const bool hadAction = mAction.has_value();
-    mAction.reset();
-    mNext = Stage::Poll;
-    if (hadAction && !confirmed && onActionNotConfirmed) {
-        onActionNotConfirmed();
+void ModavdAppTasks::close(const QString& token) {
+    const auto view = shown();
+    const auto* task = taskOf(view, token);
+    if (!task) {
+        requestRefresh();
+        return;
     }
+    if (task->id == view.focusedId) {
+        // The next app takes its place before it goes. Without one Android
+        // shows the home screen by itself.
+        mClicks.front = mUnsent.front = modavd_app_tasks::neighbour(view, *task);
+        mClicks.home = !mClicks.front;
+    }
+    mClicks.closed.append(*task);
+    mUnsent.closed.append(*task);
+    clicked();
+}
+
+void ModavdAppTasks::homePressed() {
+    if (!mSnapshot.ready || shown().homeFocused) {
+        return;
+    }
+    mClicks.front.reset();
+    mUnsent.front.reset();
+    mClicks.home = true;
+    mHomeAgain = mRequest && mStage == Stage::Act && mSending.front;
+    clicked();
+}
+
+void ModavdAppTasks::clicked() {
+    if (!mLimit.isActive()) {
+        mOnTheWay = {kNothing, inFront(mSnapshot)};
+    }
+    if (mClicks.front || mClicks.home) {
+        mOnTheWay.insert(mClicks.front ? mClicks.front->id : kHome);
+    }
+    mLimit.start(kClickLimitMs);
+    mOverdue = false;
+    mVerifyMs = kVerifyMs;
+    publish();
+    // A query from before the click has nothing to say about it.
+    if (mRequest && mStage == Stage::Poll) {
+        dropRequest();
+    }
+    if (!mUnsent.empty()) {
+        // Its answer ends with a new query.
+        mKick.stop();
+        advance();
+    } else {
+        mRefresh = true;
+        schedule(mVerifyMs);
+    }
+}
+
+int ModavdAppTasks::inFront(const ModavdAppTaskSnapshot& snapshot) {
+    return snapshot.homeFocused ? kHome
+                                : snapshot.focusedId > 0 ? snapshot.focusedId : kNothing;
+}
+
+void ModavdAppTasks::settle() {
+    mClicks.closed.removeIf([this](const ModavdAppTask& task) {
+        const auto attached = mSnapshot.attached.constFind(task.id);
+        return attached == mSnapshot.attached.cend() || *attached != task.object;
+    });
+    // Either the home screen is there, or an app has been started from it since.
+    if (mClicks.home && (mSnapshot.homeFocused ||
+                         (!mHomeAgain && !mOnTheWay.contains(inFront(mSnapshot))))) {
+        mClicks.home = false;
+    }
+    if (mClicks.front) {
+        const bool there = std::any_of(mSnapshot.tasks.cbegin(), mSnapshot.tasks.cend(),
+                [this](const auto& task) {
+                    return modavd_app_tasks::sameTask(task, *mClicks.front);
+                });
+        // It may also have closed by itself, or something else has come up, a
+        // sign-in for example. In front but not sent yet, it is about to make
+        // way for an earlier click, so it is still to be sent.
+        const int front = inFront(mSnapshot);
+        if (!there || (!mUnsent.front &&
+                       (front == mClicks.front->id || !mOnTheWay.contains(front)))) {
+            mClicks.front.reset();
+            mUnsent.front.reset();
+        }
+    }
+    if (mClicks.empty()) {
+        mLimit.stop();
+    }
+}
+
+// Android did not do this: go back to what it really shows.
+void ModavdAppTasks::fail(const modavd_app_tasks::Clicks& failed) {
+    using modavd_app_tasks::sameTask;
+    QList<ModavdAppTask> stillThere;
+    mClicks.closed.removeIf([&](const ModavdAppTask& task) {
+        const bool is = std::any_of(failed.closed.cbegin(), failed.closed.cend(),
+                                    [&task](const auto& f) { return sameTask(f, task); });
+        if (is) {
+            stillThere.append(task);
+        }
+        return is;
+    });
+    const bool notInFront = failed.front && mClicks.front &&
+                            sameTask(*failed.front, *mClicks.front);
+    if (notInFront) {
+        mClicks.front.reset();
+    }
+    const bool notHome = failed.home && mClicks.home;
+    if (notHome) {
+        mClicks.home = false;
+    }
+    if (mClicks.empty()) {
+        mLimit.stop();
+    }
+    publish();
+    for (const auto& task : std::as_const(stillThere)) {
+        if (onFailed) {
+            onFailed(task, true);
+        }
+    }
+    if (!stillThere.isEmpty() || inFront(mSnapshot) == kNothing) {
+        // One message is enough, and what is just coming up has not failed.
+        return;
+    }
+    if (notInFront && onFailed) {
+        onFailed(*failed.front, false);
+    } else if (notHome && onHomeFailed) {
+        onHomeFailed();
+    }
+}
+
+void ModavdAppTasks::lose() {
+    if (!mSnapshot.ready) {
+        return;
+    }
+    mUnsent = {};
+    // A Home key does not go through adb and has most likely arrived.
+    mClicks.home = false;
+    fail(modavd_app_tasks::Clicks(mClicks));
+    invalidate();
+}
+
+void ModavdAppTasks::dropRequest() {
+    if (auto* request = std::exchange(mRequest, nullptr)) {
+        request->disconnect(this);
+        request->kill();
+        request->deleteLater();
+    }
+    mOutput.clear();
+    mSending = {};
+    mHomeAgain = false;
 }
 
 QProcess* ModavdAppTasks::createProcess(const QString& script, bool input) {
@@ -222,6 +393,13 @@ void ModavdAppTasks::readWatcher(QProcess* process) {
                 return;
             }
             mWatchReady = true;
+            mGrace.stop();
+            // Names and icons the break has cost are looked up again at once.
+            for (auto& entry : mMetadata) {
+                if (entry.label.isEmpty() || entry.icon.isEmpty()) {
+                    entry.refreshAt = 0;
+                }
+            }
             refresh = true;  // initial snapshot, also after a reconnect
         } else if (taskEvent.match(QString::fromLatin1(line)).hasMatch()) {
             refresh = true;
@@ -246,13 +424,18 @@ void ModavdAppTasks::endWatcher(QProcess* process) {
     process->disconnect(this);
     process->kill();
     process->deleteLater();
-    if (auto* request = std::exchange(mRequest, nullptr)) {
-        request->disconnect(this);
-        request->kill();
-        request->deleteLater();
+    dropRequest();
+    if (auto* pending = std::exchange(mMetadataRequest, nullptr)) {
+        pending->disconnect(this);
+        pending->kill();
+        pending->deleteLater();
+        mLauncherPrimed = mLauncherPrimed && !mPendingPackages.isEmpty();
+        mPendingPackages.clear();
+        mMetadataResult.clear();
     }
-    invalidate();
-    finishAction(false);
+    if (mSnapshot.ready && !mGrace.isActive()) {
+        mGrace.start(kGraceMs);
+    }
     // Reconnect only when the stream fails. Do not run a task query until
     // a new stream is ready; keep the slow sweep independent of reconnects.
     if (!mAdb.isEmpty()) {
@@ -271,9 +454,16 @@ void ModavdAppTasks::advance() {
     if (!mWatchReady || mAdb.isEmpty() || mRequest) {
         return;
     }
-    if (mAction && (mNext == Stage::Preflight || mNext == Stage::Verify)) {
+    if (mSnapshot.ready && !mUnsent.empty()) {
+        mSending = std::exchange(mUnsent, {});
+        const auto command = modavd_app_tasks::actionCommand(
+                mSnapshot, mSending.front, mSending.closed);
+        if (command.isEmpty()) {
+            fail(std::exchange(mSending, {}));
+            return;
+        }
         mRefresh = false;
-        run(mNext, modavd_app_tasks::snapshotCommand());
+        run(Stage::Act, command);
     } else if (mRefresh) {
         mRefresh = false;
         run(Stage::Poll, modavd_app_tasks::snapshotCommand());
@@ -282,6 +472,7 @@ void ModavdAppTasks::advance() {
 
 void ModavdAppTasks::run(Stage stage, const QString& script) {
     mOutput.clear();
+    mStage = stage;
     auto* process = mRequest = createProcess(script);
     connect(process, &QProcess::readyReadStandardOutput, this, [this, process, stage] {
         if (mRequest == process) {
@@ -324,61 +515,51 @@ void ModavdAppTasks::complete(QProcess* process, Stage stage, bool succeeded) {
     process->deleteLater();
     const auto out = std::exchange(mOutput, QByteArray());
 
-    if (!mWatchReady) {
-        invalidate();
-        finishAction(false);
-        return;
+    QList<int> sent;
+    const auto state = modavd_app_tasks::parseSnapshot(
+            modavd_app_tasks::actionAnswer(out, &sent));
+    const auto sending = std::exchange(mSending, {});
+    if (stage == Stage::Act) {
+        if (!mClicks.empty()) {
+            mLimit.start(kClickLimitMs);
+            mOverdue = false;
+        }
+        if (std::exchange(mHomeAgain, false) && mClicks.home && onHomeAgain) {
+            onHomeAgain();
+        }
     }
-    if (stage == Stage::Dispatch) {
-        // ADB may report failure after the request reached the guest. Always
-        // verify state, but never send another mutating command for this click.
-        if (mAction) {
-            mNext = Stage::Verify;
-            schedule(kVerifyMs);
+    if (succeeded && state) {
+        mFailures = 0;
+        accept(*state);
+        // The guest does not act on a task that has changed: no use waiting.
+        auto refused = sending;
+        refused.closed.removeIf([&sent](const auto& task) { return sent.contains(task.id); });
+        if (refused.front && sent.contains(refused.front->id)) {
+            refused.front.reset();
         }
-        return;
-    }
-    auto state = succeeded ? modavd_app_tasks::parseSnapshot(out) : std::nullopt;
-    if (!state) {
-        invalidate();
-        finishAction(false);
-        if (mRefresh) {
-            schedule(kDebounceMs);
+        if (!refused.empty()) {
+            fail(refused);
         }
-        return;
-    }
-    if (stage == Stage::Preflight && mAction) {
-        const auto task = std::find_if(state->tasks.cbegin(), state->tasks.cend(),
-                [this](const auto& t) { return modavd_app_tasks::sameTask(t, mAction->task); });
-        const auto command = state->boot == mAction->boot && task != state->tasks.cend()
-                ? modavd_app_tasks::actionCommand(*state, *task, mAction->remove)
-                : QString();
-        if (!command.isEmpty()) {
-            mNext = Stage::Dispatch;
-            run(Stage::Dispatch, command);
-            return;
+        if (mOverdue && mUnsent.empty()) {
+            mOverdue = false;
+            fail(modavd_app_tasks::Clicks(mClicks));
         }
-        accept(std::move(*state));
-        finishAction(false);
-    } else if (stage == Stage::Verify && mAction) {
-        const auto& action = *mAction;
-        const bool sameGuest = state->boot == action.boot && state->user == action.task.user;
-        const auto attached = state->attached.constFind(action.task.id);
-        const bool sameObject = attached != state->attached.cend() && *attached == action.task.object;
-        const bool confirmed = sameGuest && (action.remove ? !sameObject :
-                (sameObject && state->focusedId == action.task.id));
-        const bool retry = sameGuest && !confirmed && ++mAction->attempts < kVerifyAttempts;
-        accept(std::move(*state));
-        if (retry) {
-            schedule(kVerifyMs);
-            return;
-        }
-        finishAction(confirmed);
+        // ADB may report a failure after the request reached the guest: never
+        // send it again for the same click, only look what became of it.
+    } else if (++mFailures >= kMaxFailures) {
+        lose();
     } else {
-        accept(std::move(*state));
+        // One failed query says nothing about the apps.
+        mRefresh = true;
     }
-    if (mRefresh || mAction) {
-        schedule(kDebounceMs);
+    if (!mUnsent.empty()) {
+        advance();
+    } else if (!mClicks.empty()) {
+        mRefresh = true;
+        schedule(mVerifyMs);
+        mVerifyMs = std::min(2 * mVerifyMs, kVerifyMaxMs);
+    } else if (mRefresh) {
+        schedule(mFailures ? kFailureRetryMs : kDebounceMs);
     }
 }
 
@@ -412,11 +593,10 @@ void ModavdAppTasks::accept(ModavdAppTaskSnapshot snapshot) {
         resetMetadata();
     }
     mSnapshot = std::move(snapshot);
+    settle();
     requestMetadata();
     applyMetadata();
-    if (onSnapshot) {
-        onSnapshot(mSnapshot);
-    }
+    publish();
 }
 
 void ModavdAppTasks::applyMetadata() {
@@ -554,9 +734,7 @@ void ModavdAppTasks::completeMetadata(QProcess* process, bool succeeded) {
     }
     requestMetadata();  // pick up any launches that raced the previous query
     applyMetadata();
-    if (onSnapshot) {
-        onSnapshot(mSnapshot);
-    }
+    publish();
 }
 
 void ModavdAppTasks::readMetadata(QByteArray data, const QStringList& requested,
@@ -611,9 +789,14 @@ void ModavdAppTasks::readMetadata(QByteArray data, const QStringList& requested,
 void ModavdAppTasks::invalidate() {
     resetMetadata();
     ++mEpoch;
+    mGrace.stop();
+    mLimit.stop();
+    mClicks = {};
+    mUnsent = {};
+    mHomeAgain = false;
     const bool wasReady = mSnapshot.ready;
     mSnapshot = {};
-    if (wasReady && onSnapshot) {
-        onSnapshot(mSnapshot);
+    if (wasReady) {
+        publish();
     }
 }

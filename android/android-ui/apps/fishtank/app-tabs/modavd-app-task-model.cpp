@@ -4,6 +4,8 @@
 
 #include <QRegularExpression>
 
+#include <algorithm>
+
 namespace modavd_app_tasks {
 namespace {
 
@@ -13,11 +15,11 @@ constexpr auto kStacks = "MODAVD_STACKS";
 constexpr auto kActivities = "MODAVD_ACTIVITIES";
 constexpr auto kEnd = "MODAVD_SNAPSHOT_END";
 
-const QRegularExpression kBoot(QStringLiteral("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"));
+const QRegularExpression kBoot(QStringLiteral("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z"));
 const QRegularExpression kNumber(QStringLiteral("^(0|[1-9][0-9]{0,9})$"));
-const QRegularExpression kObject(QStringLiteral("^[0-9a-f]{1,8}$"));
+const QRegularExpression kObject(QStringLiteral("^[0-9a-f]{1,8}\\z"));
 const QRegularExpression kComponent(QStringLiteral(
-        "^[A-Za-z_][A-Za-z0-9_.]*/[A-Za-z_.$][A-Za-z0-9_.$]*$"));
+        "^[A-Za-z_][A-Za-z0-9_.]*/[A-Za-z_.$][A-Za-z0-9_.$]*\\z"));
 
 struct Leaf {
     int user;
@@ -269,42 +271,102 @@ bool sameTask(const ModavdAppTask& a, const ModavdAppTask& b) {
            a.component == b.component;
 }
 
+ModavdAppTaskSnapshot expected(ModavdAppTaskSnapshot snapshot, const Clicks& clicks) {
+    snapshot.tasks.removeIf([&clicks](const ModavdAppTask& task) {
+        return std::any_of(clicks.closed.cbegin(), clicks.closed.cend(),
+                           [&task](const auto& closed) { return sameTask(task, closed); });
+    });
+    if (clicks.home) {
+        snapshot.homeFocused = true;
+        snapshot.focusedId = -1;
+    } else if (clicks.front) {
+        snapshot.homeFocused = false;
+        snapshot.focusedId = clicks.front->id;
+    }
+    return snapshot;
+}
+
+std::optional<ModavdAppTask> neighbour(const ModavdAppTaskSnapshot& shown,
+                                       const ModavdAppTask& closing) {
+    for (qsizetype i = 0; i < shown.tasks.size(); ++i) {
+        if (!sameTask(shown.tasks[i], closing)) {
+            continue;
+        }
+        if (i + 1 < shown.tasks.size()) {
+            return shown.tasks[i + 1];
+        }
+        return i > 0 ? std::optional(shown.tasks[i - 1]) : std::nullopt;
+    }
+    return std::nullopt;
+}
+
 QString actionCommand(const ModavdAppTaskSnapshot& snapshot,
-                      const ModavdAppTask& task,
-                      bool remove) {
-    if (!snapshot.ready || snapshot.user != task.user || task.id <= 0 ||
-        task.user < 0 || !kBoot.match(snapshot.boot).hasMatch() ||
-        !kObject.match(task.object).hasMatch() ||
-        !kComponent.match(task.component).hasMatch()) {
+                      const std::optional<ModavdAppTask>& front,
+                      const QList<ModavdAppTask>& closed) {
+    const auto valid = [&snapshot](const ModavdAppTask& task) {
+        return snapshot.user == task.user && task.id > 0 && task.user >= 0 &&
+               kObject.match(task.object).hasMatch() &&
+               kComponent.match(task.component).hasMatch();
+    };
+    if (!snapshot.ready || !kBoot.match(snapshot.boot).hasMatch() ||
+        (front && !valid(*front)) ||
+        !std::all_of(closed.cbegin(), closed.cend(), valid)) {
         return {};
     }
-    // Only digits, hex and a validated Android component can enter this
+    // Only digits, hex and validated Android components can enter this
     // script. Single quotes protect '$' in Android nested class names.
-    return QStringLiteral(
-            "set -e\n"
-            "[ \"$(getprop sys.boot_completed)\" = '1' ] && "
+    QString script = QStringLiteral(
+            "guest() { [ \"$(getprop sys.boot_completed)\" = '1' ] && "
             "[ \"$(cat /proc/sys/kernel/random/boot_id)\" = '%1' ] && "
-            "[ \"$(am get-current-user)\" = '%2' ] || exit 40\n"
+            "[ \"$(am get-current-user)\" = '%2' ]; }\n"
+            "guest || exit 40\n"
             "stacks=\"$(am stack list)\"\n"
-            "printf '%s\\n' \"$stacks\" | awk -v leaf='  taskId=%3: %4 bounds=' -v uid='%2' '"
+            "activities=\"$(dumpsys -t 2 activity activities)\"\n"
+            "same() {\n"
+            "printf '%s\\n' \"$stacks\" | awk -v leaf=\"  taskId=$1: $2 bounds=\" -v uid='%2' '"
             "/^RootTask id=/ { primary = ($0 ~ / displayId=0 /) } "
             "primary && index($0, leaf) == 1 && index($0, \" userId=\" uid \" visible=\") { ++n } "
-            "END { exit(n != 1) }' || exit 41\n"
-            "activities=\"$(dumpsys -t 2 activity activities)\"\n"
-            "printf '%s\\n' \"$activities\" | awk -v wanted='* Task{%5 #%3 ' -v uid='%2' '"
+            "END { exit(n != 1) }' || return 1\n"
+            "printf '%s\\n' \"$activities\" | awk -v wanted=\"* Task{$3 #$1 \" -v uid='%2' '"
             "/^ActivityTaskSupervisor state:$/ { exit } "
             "/^Display #/ { primary = ($0 ~ /^Display #0 /) } "
             "{ sub(/^ +/, \"\") } "
             "primary && index($0, wanted) == 1 && substr($0, length(wanted) + 1) ~ /^(name=[A-Za-z0-9_.:-]+ )?type=standard / "
             "&& index($0, \" U=\" uid \" \") "
             "&& index($0, \" mode=fullscreen \") { ++n } "
-            "END { exit(n != 1) }' || exit 42\n"
-            "[ \"$(am get-current-user)\" = '%2' ] || exit 43\n"
-            "am %6 %3\n"
-            "printf '\\nMODAVD_ACTION_SENT\\n'\n")
-            .arg(snapshot.boot, QString::number(task.user), QString::number(task.id),
-                 task.component, task.object,
-                 remove ? QStringLiteral("stack remove") : QStringLiteral("task focus"));
+            "END { exit(n != 1) }'\n"
+            "}\n")
+            .arg(snapshot.boot, QString::number(snapshot.user));
+    const auto act = [&script](const ModavdAppTask& task, const char* command) {
+        script += QStringLiteral(
+                "same %1 '%2' '%3' && am %4 %1 >/dev/null 2>&1 && echo MODAVD_SENT %1\n")
+                .arg(QString::number(task.id), task.component, task.object,
+                     QLatin1String(command));
+    };
+    // First what comes to the front: closing the app before it would show the
+    // home screen in between.
+    if (front) {
+        act(*front, "task focus");
+    }
+    for (const auto& task : closed) {
+        act(task, "stack remove");
+    }
+    return script + snapshotCommand();
+}
+
+QByteArray actionAnswer(const QByteArray& out, QList<int>* sent) {
+    static constexpr char kSent[] = "MODAVD_SENT ";
+    qsizetype at = 0;
+    while (out.mid(at, sizeof(kSent) - 1) == kSent) {
+        const auto end = out.indexOf('\n', at);
+        if (end < 0) {
+            break;
+        }
+        sent->append(out.mid(at + sizeof(kSent) - 1, end - at - sizeof(kSent) + 1)
+                             .trimmed().toInt());
+        at = end + 1;
+    }
+    return out.mid(at);
 }
 
 }  // namespace modavd_app_tasks

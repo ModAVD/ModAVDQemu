@@ -54,10 +54,35 @@ QString snapshotCommand();
 std::optional<ModavdAppTaskSnapshot> parseSnapshot(const QByteArray& out);
 bool sameTask(const ModavdAppTask& a, const ModavdAppTask& b);
 
-// Used only after an independent host preflight. Recheck identity in the
-// target shell immediately before mutating to narrow the task-id reuse race.
+// What was clicked and Android has not shown yet. A later click replaces
+// |front|; closed apps add up.
+struct Clicks {
+    // The app to bring to the front, or the home screen.
+    std::optional<ModavdAppTask> front;
+    bool home = false;
+    QList<ModavdAppTask> closed;
+
+    bool empty() const { return !front && !home && closed.isEmpty(); }
+};
+
+// |snapshot| as it will be once Android has done what |clicks| ask for.
+ModavdAppTaskSnapshot expected(ModavdAppTaskSnapshot snapshot, const Clicks& clicks);
+
+// The app to show when |closing| goes: the one right of it in |shown|, else
+// the one left of it, else none, which is the home screen.
+std::optional<ModavdAppTask> neighbour(const ModavdAppTaskSnapshot& shown,
+                                       const ModavdAppTask& closing);
+
+// One ADB shell request that brings |front| to the front, removes |closed| and
+// ends with a snapshot. The guest checks the identity of each task right
+// before acting on it, so a reused task id is left alone; the snapshot may be
+// as old as the last answer. Empty when a task is not one of |snapshot|'s kind.
 QString actionCommand(const ModavdAppTaskSnapshot& snapshot,
-                      const ModavdAppTask& task,
-                      bool remove);
+                      const std::optional<ModavdAppTask>& front,
+                      const QList<ModavdAppTask>& closed);
+
+// Splits the answer to actionCommand(): |sent| gets the ids of the tasks the
+// guest acted on, and the snapshot after them is returned.
+QByteArray actionAnswer(const QByteArray& out, QList<int>* sent);
 
 }  // namespace modavd_app_tasks

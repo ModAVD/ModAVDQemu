@@ -44,7 +44,6 @@ void installAppTabs(EmulatorQtWindow& window,
         }
         if (token.isEmpty()) {
             home->click();  // The existing Fishtank Home / All Apps mapping.
-            if (tasks) tasks->requestRefresh();
         } else if (tasks) {
             tasks->focus(token);
         }
@@ -52,6 +51,7 @@ void installAppTabs(EmulatorQtWindow& window,
     if (!tasks) {
         return;
     }
+    QObject::connect(home, &QPushButton::clicked, tasks, &ModavdAppTasks::homePressed);
     QObject::connect(bar, &LeanTitleBar::appTabClosed, tasks,
                      [&window, tasks](const QString& token) {
         if (!window.safeShutdownInProgress()) {
@@ -66,7 +66,7 @@ void installAppTabs(EmulatorQtWindow& window,
         QIcon icon;
     };
     tasks->onSnapshot = [bar, tasks, icons = QHash<QString, TabIcon>()]
-            (const ModavdAppTaskSnapshot& snapshot) mutable {
+            (const ModavdAppTaskSnapshot& snapshot, bool waiting) mutable {
         QList<LeanTitleBar::AppTab> tabs;
         QHash<QString, TabIcon> current;
         auto active = snapshot.homeFocused ? QString() : QStringLiteral("unavailable");
@@ -75,8 +75,7 @@ void installAppTabs(EmulatorQtWindow& window,
             if (tasks->waitingForMetadata(pkg)) {
                 continue;
             }
-            const auto title = task.label.isEmpty()
-                    ? QCoreApplication::translate("LeanTitleBar", "应用") : task.label;
+            const auto title = task.label.isEmpty() ? leanText("App", "应用") : task.label;
             QIcon icon;
             constexpr int side = ModavdAppTask::kIconSize;
             if (task.iconRgba.size() == side * side * 4) {
@@ -96,12 +95,22 @@ void installAppTabs(EmulatorQtWindow& window,
             }
         }
         icons = std::move(current);
-        bar->setAppTabs(tabs, active);
+        bar->setAppTabs(tabs, active, waiting);
         bar->setAppTabsEnabled(snapshot.ready);
     };
-    tasks->onActionNotConfirmed = [] {
+    tasks->onFailed = [&window](const ModavdAppTask& task, bool closing) {
         LOG(WARNING) << "ModAVD: Fishtank app tab action could not be confirmed";
+        const auto name = task.label.isEmpty() ? task.packageName() : task.label;
+        window.showLeanNotice((closing ? leanText("%1 did not close", "%1 没有关掉")
+                                       : leanText("Could not switch to %1", "没有切换到 %1"))
+                                      .arg(name));
     };
+    tasks->onHomeFailed = [&window] {
+        window.showLeanNotice(leanText("Could not go to the home screen", "没有回到桌面"));
+    };
+    tasks->onHomeAgain = [home] { home->click(); };
+    // Tabs are on their way: until then the title bar says that Android starts.
+    bar->setAppTabsEnabled(false);
     tasks->start(QString::fromStdString(adbPath), endpoint->serverPort, endpoint->serial);
 }
 

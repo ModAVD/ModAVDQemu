@@ -6,13 +6,16 @@
 
 #include <QElapsedTimer>
 #include <QObject>
+#include <QSet>
 #include <QTimer>
 
 #include <functional>
 
 class QProcess;
 
-// Owned and called on the Qt UI thread. No ADB wait blocks the window.
+// Owned and called on the Qt UI thread. No ADB wait blocks the window: a click
+// is published at once as if Android had already followed it, and taken back
+// if it does not.
 class ModavdAppTasks final : public QObject {
 public:
     explicit ModavdAppTasks(QObject* parent = nullptr);
@@ -25,21 +28,35 @@ public:
     bool waitingForMetadata(const QString& package) const;
     void focus(const QString& token);
     void close(const QString& token);
+    // The guest got a Home key.
+    void homePressed();
 
-    std::function<void(const ModavdAppTaskSnapshot&)> onSnapshot;
-    std::function<void()> onActionNotConfirmed;
+    // |waiting|: Android has yet to bring the app that is shown as focused, or
+    // the home screen, to the front.
+    std::function<void(const ModavdAppTaskSnapshot&, bool waiting)> onSnapshot;
+    // Android did not switch to |task|, or did not close it.
+    std::function<void(const ModavdAppTask& task, bool closing)> onFailed;
+    // Android did not go to the home screen.
+    std::function<void()> onHomeFailed;
+    // Asks for another Home key: the last one may have been overtaken by a
+    // switch to an app that was already on its way.
+    std::function<void()> onHomeAgain;
 
 private:
-    enum class Stage { Poll, Preflight, Dispatch, Verify };
-    struct Action {
-        ModavdAppTask task;
-        QString boot;
-        bool remove;
-        int attempts = 0;
-    };
+    enum class Stage { Poll, Act };
 
-    void beginAction(const QString& token, bool remove);
-    void finishAction(bool confirmed);
+    ModavdAppTaskSnapshot shown() const;
+    void publish();
+    void clicked();
+    // Drops what the last snapshot confirms from the clicks.
+    void settle();
+    // What |snapshot| has in front: a task id, kHome or kNothing.
+    static int inFront(const ModavdAppTaskSnapshot& snapshot);
+    // Takes |failed| back and says so.
+    void fail(const modavd_app_tasks::Clicks& failed);
+    void dropRequest();
+    // The guest is out of reach: takes the clicks and the tabs back.
+    void lose();
     void startWatcher();
     void readWatcher(QProcess* process);
     void endWatcher(QProcess* process);
@@ -79,9 +96,28 @@ private:
     QTimer mTick;
     QTimer mWatchRetry;
     int mWatchRetryMs = 1000;
+    // Keeps the tabs through a short break of the connection.
+    QTimer mGrace;
+    int mFailures = 0;
     QTimer mKick;
     quint64 mEpoch = 0;
     ModavdAppTaskSnapshot mSnapshot;
-    std::optional<Action> mAction;
-    Stage mNext = Stage::Poll;
+
+    // What was clicked and Android has not shown yet, the part of it that no
+    // request has carried yet, and the part the running one carries.
+    modavd_app_tasks::Clicks mClicks;
+    modavd_app_tasks::Clicks mUnsent;
+    modavd_app_tasks::Clicks mSending;
+    Stage mStage = Stage::Poll;
+    // By when Android has to have followed.
+    QTimer mLimit;
+    // That time is up; the next answer decides.
+    bool mOverdue = false;
+    int mVerifyMs = 0;
+    static constexpr int kHome = 0;
+    static constexpr int kNothing = -1;
+    // What may be in front on the way to the last click: what was there before
+    // the first one, and what the clicks in between asked for.
+    QSet<int> mOnTheWay;
+    bool mHomeAgain = false;
 };
