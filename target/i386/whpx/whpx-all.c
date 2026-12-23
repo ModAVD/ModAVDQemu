@@ -184,6 +184,7 @@ static HMODULE hWinHvPlatform, hWinHvEmulation;
 static uint32_t max_vcpu_index;
 static WHV_PROCESSOR_XSAVE_FEATURES whpx_xsave_cap;
 static bool whpx_invariant_tsc = true;
+static char whpx_invariant_tsc_host[64] = "not asked";
 
 struct whpx_state whpx_global;
 struct WHPDispatch whp_dispatch;
@@ -221,8 +222,8 @@ static uint32_t whpx_cpuid_80000007_edx(uint64_t default_edx) {
     }
     if (!qatomic_xchg(&logged, 1)) {
         /* Goldfish filters INFO by default; the launcher captures stderr. */
-        fprintf(stderr, "WHPX: invariant TSC: hypervisor default %s, guest %s\n",
-                (default_edx & CPUID_APM_INVTSC) ? "on" : "off",
+        fprintf(stderr, "WHPX: invariant TSC: hypervisor %s, partition %s, guest %s\n",
+                whpx_invariant_tsc_host, (default_edx & CPUID_APM_INVTSC) ? "on" : "off",
                 whpx_invariant_tsc ? "on" : "off (ANDROID_EMU_WHPX_INVTSC=0)");
     }
     return edx;
@@ -1736,6 +1737,70 @@ static void whpx_disable_xsave(struct whpx_state* whpx) {
     whpx_xsave_cap.AsUINT64 = 0;
 }
 
+static void whpx_set_invariant_tsc_host(const char* what, HRESULT hr) {
+    if (FAILED(hr)) {
+        snprintf(whpx_invariant_tsc_host, sizeof(whpx_invariant_tsc_host), "%s (hr=%08lx)", what,
+                 hr);
+    } else {
+        snprintf(whpx_invariant_tsc_host, sizeof(whpx_invariant_tsc_host), "%s", what);
+    }
+}
+
+/*
+ * Where the hypervisor offers the invariant TSC (processor feature bank 1) but
+ * leaves it off for this partition, turn it on, so that the hypervisor treats
+ * the guest's TSC accordingly. Everything else in the partition's own feature
+ * banks is written back as it was read. Must run before WHvSetupPartition().
+ *
+ * Not every hypervisor offers this or knows the feature banks at all. That is
+ * no error: whpx_cpuid_80000007_edx() gives the guest the bit in any case.
+ *
+ * Returns true if the property was changed. *defaults then holds the old value.
+ */
+static bool whpx_enable_invariant_tsc(struct whpx_state* whpx,
+                                      WHV_PROCESSOR_FEATURES_BANKS* defaults) {
+    WHV_PROCESSOR_FEATURES_BANKS banks = {.BanksCount = WHV_PROCESSOR_FEATURES_BANKS_COUNT};
+    HRESULT hr;
+
+    if (!whpx_invariant_tsc) {
+        return false;
+    }
+
+    hr = whp_dispatch.WHvGetCapability(WHvCapabilityCodeProcessorFeaturesBanks, &banks,
+                                       sizeof(banks), NULL);
+    if (FAILED(hr)) {
+        whpx_set_invariant_tsc_host("has no feature banks", hr);
+        return false;
+    }
+    if (!banks.Bank1.TscInvariantSupport) {
+        whpx_set_invariant_tsc_host("does not offer it", S_OK);
+        return false;
+    }
+
+    memset(&banks, 0, sizeof(banks));
+    banks.BanksCount = WHV_PROCESSOR_FEATURES_BANKS_COUNT;
+    hr = whp_dispatch.WHvGetPartitionProperty(
+            whpx->partition, WHvPartitionPropertyCodeProcessorFeaturesBanks, &banks,
+            sizeof(banks), NULL);
+    /* Without a complete value there is nothing safe to write back. */
+    if (FAILED(hr) || banks.BanksCount < WHV_PROCESSOR_FEATURES_BANKS_COUNT) {
+        whpx_set_invariant_tsc_host("offers it, partition features unreadable", hr);
+        return false;
+    }
+    if (banks.Bank1.TscInvariantSupport) {
+        whpx_set_invariant_tsc_host("offers it", S_OK);
+        return false;
+    }
+
+    *defaults = banks;
+    banks.Bank1.TscInvariantSupport = 1;
+    hr = whp_dispatch.WHvSetPartitionProperty(whpx->partition,
+                                              WHvPartitionPropertyCodeProcessorFeaturesBanks,
+                                              &banks, sizeof(banks));
+    whpx_set_invariant_tsc_host(FAILED(hr) ? "refused to turn it on" : "turned it on", hr);
+    return SUCCEEDED(hr);
+}
+
 /*
  * Controls whether we should intercept various exceptions on the guest,
  * namely breakpoint/single-step events.
@@ -1809,7 +1874,9 @@ static int whpx_accel_init(AccelState* as, MachineState* ms) {
     UINT32 whpx_cap_size;
     WHV_PARTITION_PROPERTY prop;
     WHV_CAPABILITY_FEATURES features = {0};
+    WHV_PROCESSOR_FEATURES_BANKS default_banks;
     const char* invtsc = getenv("ANDROID_EMU_WHPX_INVTSC");
+    bool invtsc_enabled;
 
     whpx = &whpx_global;
     whpx_invariant_tsc = !invtsc || invtsc[0] != '0';
@@ -1962,7 +2029,18 @@ static int whpx_accel_init(AccelState* as, MachineState* ms) {
         goto error;
     }
 
+    invtsc_enabled = whpx_enable_invariant_tsc(whpx, &default_banks);
     hr = whp_dispatch.WHvSetupPartition(whpx->partition);
+    if (FAILED(hr) && invtsc_enabled) {
+        /* Do not lose the VM over it: go back to the defaults and try again. */
+        whpx_set_invariant_tsc_host("fails setup with it on", hr);
+        hr = whp_dispatch.WHvSetPartitionProperty(whpx->partition,
+                                                  WHvPartitionPropertyCodeProcessorFeaturesBanks,
+                                                  &default_banks, sizeof(default_banks));
+        if (SUCCEEDED(hr)) {
+            hr = whp_dispatch.WHvSetupPartition(whpx->partition);
+        }
+    }
     if (FAILED(hr)) {
         error_report("WHPX: Failed to setup partition, hr=%08lx", hr);
         ret = -EINVAL;
