@@ -413,68 +413,124 @@ void qemu_del_wait_object(HANDLE handle, WaitObjectFunc *func, void *opaque)
     }
 }
 
-static int pollfds_fill(GArray *pollfds, fd_set *rfds, fd_set *wfds,
-                        fd_set *xfds)
+/*
+ * Fill one WSAPOLLFD per GPollFD, so that both arrays share their indices.
+ * Returns the number of entries to poll.
+ */
+static int pollfds_fill(GArray *pollfds, WSAPOLLFD *fds)
 {
-    int nfds = -1;
+    int count = 0;
     int i;
 
     for (i = 0; i < pollfds->len; i++) {
         GPollFD *pfd = &g_array_index(pollfds, GPollFD, i);
-        int fd = pfd->fd;
         int events = pfd->events;
+
+        /* WSAPoll() skips entries with an invalid socket */
+        fds[i].fd = events ? pfd->fd : INVALID_SOCKET;
+        fds[i].events = 0;
+        fds[i].revents = 0;
+        if (events) {
+            count++;
+        }
         if (events & G_IO_IN) {
-            FD_SET(fd, rfds);
-            nfds = MAX(nfds, fd);
+            fds[i].events |= POLLRDNORM;
         }
         if (events & G_IO_OUT) {
-            FD_SET(fd, wfds);
-            nfds = MAX(nfds, fd);
+            fds[i].events |= POLLWRNORM;
         }
         if (events & G_IO_PRI) {
-            FD_SET(fd, xfds);
-            nfds = MAX(nfds, fd);
+            /* Not POLLPRI: WSAPoll() fails with WSAEINVAL if it is set */
+            fds[i].events |= POLLRDBAND;
         }
     }
-    return nfds;
+    return count;
 }
 
-static void pollfds_poll(GArray *pollfds, int nfds, fd_set *rfds,
-                         fd_set *wfds, fd_set *xfds)
+/* Returns the number of entries that have one of the events they asked for. */
+static int pollfds_poll(GArray *pollfds, const WSAPOLLFD *fds)
 {
+    int count = 0;
     int i;
 
     for (i = 0; i < pollfds->len; i++) {
         GPollFD *pfd = &g_array_index(pollfds, GPollFD, i);
-        int fd = pfd->fd;
         int revents = 0;
 
-        if (FD_ISSET(fd, rfds)) {
+        if (fds[i].revents & POLLRDNORM) {
             revents |= G_IO_IN;
         }
-        if (FD_ISSET(fd, wfds)) {
+        if (fds[i].revents & POLLWRNORM) {
             revents |= G_IO_OUT;
         }
-        if (FD_ISSET(fd, xfds)) {
+        /*
+         * Only out-of-band data is G_IO_PRI: slirp answers G_IO_PRI with
+         * sorecvoob(), which marks the data as urgent for the guest.  A closed
+         * or failed socket is readable, as it is for select().
+         */
+        if (fds[i].revents & POLLRDBAND) {
             revents |= G_IO_PRI;
         }
+        if (fds[i].revents & POLLERR) {
+            revents |= G_IO_IN | G_IO_ERR;
+        }
+        if (fds[i].revents & POLLHUP) {
+            revents |= G_IO_IN | G_IO_HUP;
+        }
         pfd->revents = revents & pfd->events;
+        if (pfd->revents) {
+            count++;
+        }
     }
+    return count;
+}
+
+/*
+ * Check all sockets in @pollfds without waiting and return how many of them
+ * are ready.
+ *
+ * This is not select() because an fd_set only holds FD_SETSIZE (64) sockets on
+ * Windows and FD_SET() silently drops the rest.  slirp adds new sockets at the
+ * head of its lists, so it was the oldest connections that were not polled.
+ */
+static int pollfds_check(GArray *pollfds)
+{
+    static WSAPOLLFD *fds;
+    static guint fds_size;
+    int ret;
+
+    if (fds_size < pollfds->len) {
+        fds_size = MAX(pollfds->len, fds_size * 2);
+        fds = g_renew(WSAPOLLFD, fds, fds_size);
+    }
+
+    /* WSAPoll() fails if there is no valid socket */
+    if (!pollfds_fill(pollfds, fds)) {
+        return 0;
+    }
+
+    ret = WSAPoll(fds, pollfds->len, 0);
+    if (ret < 0) {
+        warn_report_once("WSAPoll() failed: %d", WSAGetLastError());
+    }
+
+    /*
+     * Do not use WSAPoll()'s return value: it also counts POLLHUP and POLLERR
+     * of sockets that did not ask for them.  A connection that the peer has
+     * half closed stays in that state, and the main loop would spin on it.
+     */
+    return ret > 0 ? pollfds_poll(pollfds, fds) : 0;
 }
 
 static int os_host_main_loop_wait(int64_t timeout)
 {
     GMainContext *context = g_main_context_default();
     GPollFD poll_fds[1024 * 2]; /* this is probably overkill */
-    int select_ret = 0;
-    int g_poll_ret, ret, i, n_poll_fds;
+    int g_poll_ret, ret, i, n_poll_fds, sockets_ready;
     PollingEntry *pe;
     WaitObjects *w = &wait_objects;
     gint poll_timeout;
     int64_t poll_timeout_ns;
-    static struct timeval tv0;
-    fd_set rfds, wfds, xfds;
-    int nfds;
 
     g_main_context_acquire(context);
 
@@ -486,20 +542,6 @@ static int os_host_main_loop_wait(int64_t timeout)
     if (ret != 0) {
         g_main_context_release(context);
         return ret;
-    }
-
-    FD_ZERO(&rfds);
-    FD_ZERO(&wfds);
-    FD_ZERO(&xfds);
-    nfds = pollfds_fill(gpollfds, &rfds, &wfds, &xfds);
-    if (nfds >= 0) {
-        select_ret = select(nfds + 1, &rfds, &wfds, &xfds, &tv0);
-        if (select_ret != 0) {
-            timeout = 0;
-        }
-        if (select_ret > 0) {
-            pollfds_poll(gpollfds, nfds, &rfds, &wfds, &xfds);
-        }
     }
 
     g_main_context_prepare(context, &max_priority);
@@ -523,6 +565,15 @@ static int os_host_main_loop_wait(int64_t timeout)
     bql_unlock();
 
     replay_mutex_unlock();
+
+    /*
+     * Without the BQL, like the sockets on POSIX hosts: the cost grows with
+     * the number of sockets.
+     */
+    sockets_ready = pollfds_check(gpollfds);
+    if (sockets_ready) {
+        poll_timeout_ns = 0;
+    }
 
     g_poll_ret = qemu_poll_ns(poll_fds, n_poll_fds + w->num, poll_timeout_ns);
 
@@ -548,7 +599,7 @@ static int os_host_main_loop_wait(int64_t timeout)
 
     g_main_context_release(context);
 
-    return select_ret || g_poll_ret;
+    return sockets_ready || g_poll_ret;
 }
 #endif
 

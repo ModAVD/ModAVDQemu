@@ -800,10 +800,25 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "main_loop_win32_test",
+    size = "small",
+    srcs = ["google/tests/main_loop_win32_test.c"],
+    linkstatic = True,
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        ":libprintstub",
+        ":libqemuutil",
+        ":libqom",
+        ":qemu-headers",
+    ],
+)
+
 # Host unit tests that need no qemu-system binary.
 test_suite(
     name = "unit_tests",
     tests = [
+        ":main_loop_win32_test",
         ":qemu_sockets_test",
         ":ram_gap_test",
     ],
