@@ -128,7 +128,11 @@ static const WHV_REGISTER_NAME whpx_register_names[] = {
     WHvX64RegisterXmmControlStatus,
 
     /* X64 MSRs */
-    WHvX64RegisterTsc,
+    /*
+     * WHvX64RegisterTsc is not part of this set: writing back the value of the
+     * last sync would rewind the TSC of one vCPU against the others. See
+     * whpx_get_tsc() and whpx_set_tsc().
+     */
     WHvX64RegisterEfer,
 #ifdef TARGET_X86_64
     WHvX64RegisterKernelGsBase,
@@ -288,7 +292,51 @@ void whpx_vcpu_kick_out_of_hlt(CPUState *cpu) {
     }
 }
 
-static void whpx_set_registers(CPUState* cpu) {
+static int whpx_get_tsc(CPUState* cpu) {
+    CPUX86State* env = cpu_env(cpu);
+    WHV_REGISTER_NAME tsc_reg = WHvX64RegisterTsc;
+    WHV_REGISTER_VALUE tsc_val;
+    HRESULT hr;
+
+    hr = whp_dispatch.WHvGetVirtualProcessorRegisters(whpx_global.partition, cpu->cpu_index,
+                                                      &tsc_reg, 1, &tsc_val);
+    if (FAILED(hr)) {
+        error_report("WHPX: Failed to get TSC, hr=%08lx", hr);
+        return -1;
+    }
+
+    env->tsc = tsc_val.Reg64;
+    return 0;
+}
+
+static void whpx_set_tsc(CPUState* cpu) {
+    CPUX86State* env = cpu_env(cpu);
+    WHV_REGISTER_NAME tsc_reg = WHvX64RegisterTsc;
+    WHV_REGISTER_VALUE tsc_val = {0};
+    HRESULT hr;
+
+    /*
+     * The vCPUs are written one after another. Stop the partition's time
+     * first, so that all of them count from the same moment; it goes on by
+     * itself when the first vCPU runs. Windows builds without this function
+     * leave a small gap between the vCPUs.
+     */
+    if (whp_dispatch.WHvSuspendPartitionTime) {
+        hr = whp_dispatch.WHvSuspendPartitionTime(whpx_global.partition);
+        if (FAILED(hr)) {
+            warn_report("WHPX: Failed to suspend partition time, hr=%08lx", hr);
+        }
+    }
+
+    tsc_val.Reg64 = env->tsc;
+    hr = whp_dispatch.WHvSetVirtualProcessorRegisters(whpx_global.partition, cpu->cpu_index,
+                                                      &tsc_reg, 1, &tsc_val);
+    if (FAILED(hr)) {
+        error_report("WHPX: Failed to set TSC, hr=%08lx", hr);
+    }
+}
+
+static void whpx_set_registers(CPUState* cpu, WHPXStateLevel level) {
     struct whpx_state* whpx = &whpx_global;
     struct AccelCPUState* vcpu = get_whpx_vcpu(cpu);
     CPUX86State* env = cpu_env(cpu);
@@ -301,6 +349,14 @@ static void whpx_set_registers(CPUState* cpu) {
     int v86, r86;
 
     assert(cpu_is_stopped(cpu) || qemu_cpu_is_self(cpu));
+
+    /*
+     * Only reset, init and loadvm define the TSC, and all vCPUs are stopped
+     * then. A runtime sync must leave the running TSC alone.
+     */
+    if (level >= WHPX_LEVEL_RESET_STATE) {
+        whpx_set_tsc(cpu);
+    }
 
     memset(&vcxt, 0, sizeof(struct whpx_register_set));
 
@@ -404,8 +460,6 @@ static void whpx_set_registers(CPUState* cpu) {
     idx += 1;
 
     /* MSRs */
-    assert(whpx_register_names[idx] == WHvX64RegisterTsc);
-    vcxt.values[idx++].Reg64 = env->tsc;
     assert(whpx_register_names[idx] == WHvX64RegisterEfer);
     vcxt.values[idx++].Reg64 = env->efer;
 #ifdef TARGET_X86_64
@@ -500,6 +554,11 @@ static void whpx_get_registers(CPUState* cpu) {
     int i;
 
     assert(cpu_is_stopped(cpu) || qemu_cpu_is_self(cpu));
+
+    /* The value stays good only while the VM is stopped, e.g. for savevm. */
+    if (!env->tsc_valid && !whpx_get_tsc(cpu)) {
+        env->tsc_valid = !runstate_is_running();
+    }
 
     hr = whp_dispatch.WHvGetVirtualProcessorRegisters(
             whpx->partition, cpu->cpu_index, whpx_register_names,
@@ -599,8 +658,6 @@ static void whpx_get_registers(CPUState* cpu) {
     idx += 1;
 
     /* MSRs */
-    assert(whpx_register_names[idx] == WHvX64RegisterTsc);
-    env->tsc = vcxt.values[idx++].Reg64;
     assert(whpx_register_names[idx] == WHvX64RegisterEfer);
     env->efer = vcxt.values[idx++].Reg64;
 #ifdef TARGET_X86_64
@@ -1042,7 +1099,7 @@ static int whpx_vcpu_run(CPUState* cpu) {
 
     do {
         if (cpu->vcpu_dirty) {
-            whpx_set_registers(cpu);
+            whpx_set_registers(cpu, WHPX_LEVEL_RUNTIME_STATE);
             cpu->vcpu_dirty = false;
         }
 
@@ -1268,12 +1325,12 @@ static void do_whpx_cpu_synchronize_post_reset(CPUState* cpu, run_on_cpu_data ar
         }
     }
 
-    whpx_set_registers(cpu);
+    whpx_set_registers(cpu, WHPX_LEVEL_RESET_STATE);
     cpu->vcpu_dirty = false;
 }
 
 static void do_whpx_cpu_synchronize_post_init(CPUState* cpu, run_on_cpu_data arg) {
-    whpx_set_registers(cpu);
+    whpx_set_registers(cpu, WHPX_LEVEL_FULL_STATE);
     if (whpx_in_loadvm) {
         cpu->halted = false;
         whpx_vcpu_kick_out_of_hlt(cpu);
