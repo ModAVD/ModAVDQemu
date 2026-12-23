@@ -48,7 +48,12 @@ public:
 
     void initialize(android::emulation::AdbInterface* adb);
 
+protected:
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
+
 private:
+    void queryIfShown();
     void showPlayServicesPage();
     void playPageDone(android::emulation::GooglePlayServices::Result result,
                       PlayPages page);
@@ -72,7 +77,10 @@ private:
     static const std::pair<PlayApps, const char*> PlayAppToDesc[];
     static const std::pair<PlayPages, const char*> PlayPageToDesc[];
 
+    // Runs while the page is shown.
     QTimer mTimer;
+    bool mBooted = false;
+    bool mQueryRunning = false;
     std::unique_ptr<android::emulation::GooglePlayServices> mGooglePlayServices;
     std::unique_ptr<Ui::GooglePlayPage> mUi;
 };

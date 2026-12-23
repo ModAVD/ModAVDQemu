@@ -62,8 +62,7 @@ GooglePlayPage::GooglePlayPage(QWidget* parent)
     : QWidget(parent), mUi(new Ui::GooglePlayPage) {
     mUi->setupUi(this);
     QObject::connect(&mTimer, &QTimer::timeout, this,
-                     &GooglePlayPage::getBootCompletionProperty);
-    mTimer.setSingleShot(true);
+                     &GooglePlayPage::queryIfShown);
     mTimer.setInterval(5000);  // 5 sec
 }
 
@@ -71,16 +70,40 @@ GooglePlayPage::~GooglePlayPage() {}
 
 void GooglePlayPage::initialize(android::emulation::AdbInterface* adb) {
     mGooglePlayServices.reset(new android::emulation::GooglePlayServices(adb));
+}
+
+void GooglePlayPage::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
     mTimer.start();
+    queryIfShown();
+}
+
+// The page also gets this when its window is closed or minimized.
+void GooglePlayPage::hideEvent(QHideEvent* event) {
+    QWidget::hideEvent(event);
+    mTimer.stop();
+}
+
+// Every query starts adb and has the guest write megabytes, so none is made
+// for a page that nobody sees, and none while another one is under way.
+void GooglePlayPage::queryIfShown() {
+    if (!mTimer.isActive() || mQueryRunning || !mGooglePlayServices) {
+        return;
+    }
+    mQueryRunning = true;
+    if (mBooted) {
+        queryPlayVersions();
+    } else {
+        getBootCompletionProperty();
+    }
 }
 
 void GooglePlayPage::getBootCompletionProperty() {
     // TODO: Really wish we had some kind of guest property to do
     // asynchronous waiting.
     static constexpr std::string_view boot_property = "sys.boot_completed";
-    // Ran in a timer. We have to wait for the package manager
-    // to start in order to query the versionName of the Play
-    // Store and Play Services.
+    // We have to wait for the package manager to start in order to query the
+    // versionName of the Play Store and Play Services.
     mGooglePlayServices->getSystemProperty(
             boot_property, [this](GooglePlayServices::Result result,
                                   std::string_view outString) {
@@ -97,18 +120,14 @@ void GooglePlayPage::bootCompletionPropertyDone(
         std::string_view outString) {
     std::string out(outString);
     runOnEmuUiThread([this, result, out] {
+        mQueryRunning = false;
+        // Otherwise continue to wait until it is finished booting.
         if (result == GooglePlayServices::Result::Success && !out.empty() &&
             out[0] == '1') {
             // TODO: remove this once we have android properties to wait on.
-            mTimer.disconnect();
-            QObject::connect(&mTimer, &QTimer::timeout, this,
-                             &GooglePlayPage::queryPlayVersions);
-            mTimer.setSingleShot(false);
+            mBooted = true;
             mTimer.setInterval(10000); // 10 sec
-            mTimer.start();
-        } else {
-            // Continue to wait until it is finished booting.
-            mTimer.start();
+            queryIfShown();
         }
     });
 }
@@ -175,6 +194,7 @@ void GooglePlayPage::playVersionDone(GooglePlayServices::Result result,
                                      PlayApps app,
                                      std::string outString) {
     runOnEmuUiThread([this, result, app, outString] {
+        mQueryRunning = false;
         QString msg;
         QPlainTextEdit* textEdit = nullptr;
 
@@ -196,7 +216,7 @@ void GooglePlayPage::playVersionDone(GooglePlayServices::Result result,
                 textEdit->setPlainText(tr("Not Installed"));
                 break;
             case GooglePlayServices::Result::OperationInProgress:
-                textEdit->setPlainText(tr("Loading..."));
+                // Keep the version that the previous query has just found.
                 break;
             default:
                 textEdit->setPlainText(tr("Unknown Error"));
