@@ -41,6 +41,7 @@ android_qt_lib(
       android/skin/qt/modavd-keymap-capture.cpp
       android/skin/qt/modavd-keymap-editor.cpp
       android/skin/qt/modavd-keymap-save.cpp
+      android/skin/qt/modavd-keymap-style.cpp
       android/skin/qt/mouse-event-handler.cpp
       android/skin/qt/multi-display-widget.cpp
       android/skin/qt/native-event-filter-factory.cpp

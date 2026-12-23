@@ -131,6 +131,31 @@ void WindowsLeanFrame::apply(WId wid, bool dark) {
 }
 
 // static
+void WindowsLeanFrame::colorCaption(WId wid, bool dark, unsigned background,
+                                    unsigned text) {
+    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    if (!dwm) {
+        return;
+    }
+    using SetAttributeFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+    if (const auto setAttribute = reinterpret_cast<SetAttributeFn>(
+                GetProcAddress(dwm, "DwmSetWindowAttribute"))) {
+        HWND hwnd = reinterpret_cast<HWND>(wid);
+        const auto color = [](unsigned rgb) {
+            return RGB((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff);
+        };
+        const BOOL immersiveDark = dark ? TRUE : FALSE;
+        const COLORREF caption = color(background);
+        const COLORREF ink = color(text);
+        // DWMWA_USE_IMMERSIVE_DARK_MODE, _CAPTION_COLOR and _TEXT_COLOR.
+        setAttribute(hwnd, 20, &immersiveDark, sizeof(immersiveDark));
+        setAttribute(hwnd, 35, &caption, sizeof(caption));
+        setAttribute(hwnd, 36, &ink, sizeof(ink));
+    }
+    FreeLibrary(dwm);
+}
+
+// static
 void WindowsLeanFrame::showSystemMenu(WId wid, int x, int y) {
     HWND hwnd = reinterpret_cast<HWND>(wid);
     if (!hwnd) {

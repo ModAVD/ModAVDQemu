@@ -11,13 +11,13 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+#include "android/skin/qt/lean-title-bar.h"
 #include "android/skin/qt/modavd-keymap-capture.h"
 
 #include <QDialog>
 #include <QJsonArray>
 #include <QKeyEvent>
 #include <QLabel>
-#include <QLocale>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QSet>
@@ -26,12 +26,12 @@
 #include <utility>
 
 #include "android/skin/qt/modavd-keymap.h"
+#include "android/skin/qt/modavd-keymap-style.h"
 
 namespace {
 
 QString ui(const char* english, const char* chinese) {
-    return QString::fromUtf8(QLocale::system().language() == QLocale::Chinese ? chinese
-                                                                              : english);
+    return QString::fromUtf8(leanChinese() ? chinese : english);
 }
 
 QJsonArray modifierNames(Qt::KeyboardModifiers state) {
@@ -70,6 +70,9 @@ class KeyCaptureDialog : public QDialog {
         setFocusPolicy(Qt::StrongFocus);
         setFocus();
         setMinimumWidth(290);
+        layout->setContentsMargins(16, 14, 16, 14);
+        layout->setSpacing(14);
+        modavd::keymap::dress(this);
     }
 
     QJsonObject trigger() const { return mTrigger; }

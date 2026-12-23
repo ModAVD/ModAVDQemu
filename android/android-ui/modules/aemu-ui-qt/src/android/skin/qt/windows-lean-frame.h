@@ -82,6 +82,12 @@ public:
     // and repeated whenever Qt may have reset the window style.
     static void apply(WId wid, bool dark);
 
+    // Draws the caption of another window of the program, which the system
+    // has, in the colours given as 0xRRGGBB (Windows 11; older ones only take
+    // light or |dark|).
+    static void colorCaption(WId wid, bool dark, unsigned background,
+                             unsigned text);
+
     // Shows the window's system menu at the screen point (x, y) and carries
     // out the command picked.
     static void showSystemMenu(WId wid, int x, int y);

@@ -136,6 +136,8 @@
         <file alias="carrotary_up_pressed">images/light/carrotary_up_pressed.svg</file>
         <file alias="camera_iris">images/light/ic_camera_678_48dp.svg</file>
         <file alias="check_yes">images/light/ic_check_box_0BA_24dp.svg</file>
+        <file alias="modavd_arrow_right">images/light/modavd_arrow_right.svg</file>
+        <file alias="modavd_tick">images/light/modavd_tick.svg</file>
         <file alias="check_yes_disabled">images/light/ic_check_box_BEE_24dp.svg</file>
         <file alias="check_no">images/light/ic_check_box_outline_blank_777_24dp.svg</file>
         <file alias="check_no_disabled">images/light/ic_check_box_outline_blank_BBB_24dp.svg</file>
@@ -274,6 +276,7 @@
         <file alias="display_mode_desktop_expand">images/light/desktop_expand.svg</file>
     </qresource>
     <qresource prefix="/dark">
+        <file alias="modavd_arrow_right">images/dark/modavd_arrow_right.svg</file>
         <!-- Main list of tool buttons -->
         <file alias="arrow_drop_down">images/dark/ic_arrow_drop_down_white_18px.svg</file>
         <file alias="arrow_drop_up">images/dark/ic_arrow_drop_up_white_18px.svg</file>

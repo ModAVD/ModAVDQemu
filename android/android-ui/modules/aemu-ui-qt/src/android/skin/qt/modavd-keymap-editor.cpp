@@ -11,6 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+#include "android/skin/qt/lean-title-bar.h"
 #include "android/skin/qt/modavd-keymap-editor.h"
 
 #include <QApplication>
@@ -19,6 +20,7 @@
 #include <QDialog>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QJsonArray>
@@ -26,7 +28,6 @@
 #include <QLabel>
 #include <QLineF>
 #include <QListWidget>
-#include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -53,13 +54,14 @@
 #include "android/skin/qt/modavd-keymap-guest-label.h"
 #include "android/skin/qt/modavd-keymap-macro-edit.h"
 #include "android/skin/qt/modavd-keymap-save.h"
+#include "android/skin/qt/modavd-keymap-style.h"
 #include "android/skin/qt/modavd-keymap.h"
+#include "android/skin/qt/tool-window.h"
 
 namespace {
 
 QString ui(const char* english, const char* chinese) {
-    return QString::fromUtf8(QLocale::system().language() == QLocale::Chinese ? chinese
-                                                                              : english);
+    return QString::fromUtf8(leanChinese() ? chinese : english);
 }
 
 struct Direction {
@@ -443,6 +445,25 @@ class DraftEdit : public QUndoCommand {
     std::function<void(QJsonObject)> mApply;
 };
 
+// Qt has no translations here.
+void nameButtons(QInputDialog& prompt) {
+    prompt.setOkButtonText(ui("OK", "确定"));
+    prompt.setCancelButtonText(ui("Cancel", "取消"));
+}
+
+// Takes no room while there is nothing to say.
+class NoticeLabel final : public QLabel {
+   public:
+    using QLabel::QLabel;
+    QSize sizeHint() const override { return text().isEmpty() ? QSize() : QLabel::sizeHint(); }
+    QSize minimumSizeHint() const override {
+        return text().isEmpty() ? QSize(0, 0) : QLabel::minimumSizeHint();
+    }
+    int heightForWidth(int width) const override {
+        return text().isEmpty() ? 0 : QLabel::heightForWidth(width);
+    }
+};
+
 class KeymapEditor : public QDialog {
    public:
     explicit KeymapEditor(EmulatorQtWindow* window);
@@ -453,6 +474,7 @@ class KeymapEditor : public QDialog {
     void reject() override;
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
     bool eventFilter(QObject* source, QEvent* event) override;
 
    private:
@@ -568,57 +590,91 @@ class KeymapEditor : public QDialog {
 };
 
 KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
-    : QDialog(window->containerWindow(), Qt::Tool),
+    : QDialog(window->containerWindow(), Qt::Dialog | Qt::CustomizeWindowHint |
+                                             Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
       mWindow(window),
       mCanvas(new Canvas(window)) {
     setWindowTitle(modavdKeymapEditorTitle());
+    using modavd::keymap::setRole;
     auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(14, 10, 14, 14);
+    layout->setSpacing(10);
+    const auto heading = [this](const QString& text) {
+        auto* label = new QLabel(text, mBody);
+        setRole(label, "heading");
+        return label;
+    };
+    const auto separator = [this](QVBoxLayout* to) {
+        auto* line = new QFrame(this);
+        line->setObjectName(QStringLiteral("separator"));
+        to->addWidget(line);
+    };
+
+    // The state, and what gets the panel out of the way.
+    auto* quick = new QHBoxLayout;
+    quick->setSpacing(4);
     mRuntime = new QLabel(this);
     mRuntime->setWordWrap(true);
     mRuntime->setTextFormat(Qt::PlainText);
-    layout->addWidget(mRuntime);
-
-    auto* quick = new QHBoxLayout;
+    setRole(mRuntime, "note");
+    quick->addWidget(mRuntime, 1);
     auto* collapse = new QPushButton(ui("Collapse", "收起"), this);
     collapse->setAutoDefault(false);
-    quick->addWidget(collapse);
+    setRole(collapse, "plain");
     connect(collapse, &QPushButton::clicked, this, [this, collapse] {
         mCollapsed = !mCollapsed;
         mBody->setVisible(!mCollapsed);
         collapse->setText(mCollapsed ? ui("Expand", "展开") : ui("Collapse", "收起"));
         adjustSize();
     });
-    button(quick, ui("Return to game controls", "返回游戏控制"), [this] {
+    auto* back = button(quick, ui("Return to game controls", "返回游戏控制"), [this] {
         proceed([this] { closeToGuest(Rejected, true); });
     });
-    quick->addStretch();
+    setRole(back, "plain");
+    quick->addWidget(collapse);
+    setTabOrder(back, collapse);
     layout->addLayout(quick);
 
     mBody = new QWidget(this);
     auto* body = new QVBoxLayout(mBody);
     body->setContentsMargins(0, 0, 0, 0);
+    body->setSpacing(8);
     layout->addWidget(mBody);
 
-    auto* profileForm = new QFormLayout;
-    mProfiles = new QComboBox(mBody);
-    profileForm->addRow(ui("&Profile", "方案(&P)"), mProfiles);
-    connect(mProfiles, &QComboBox::activated, this, &KeymapEditor::chooseProfile);
-    body->addLayout(profileForm);
-
+    // A heading shares its row with what is done to the whole of it.
     auto* profileActions = new QHBoxLayout;
+    profileActions->setSpacing(0);
+    profileActions->addWidget(heading(ui("Profile", "方案")));
+    profileActions->addStretch();
+    body->addLayout(profileActions);
+    mProfiles = new QComboBox(mBody);
+    mProfiles->setAccessibleName(ui("Profile", "方案"));
+    connect(mProfiles, &QComboBox::activated, this, &KeymapEditor::chooseProfile);
+    body->addWidget(mProfiles);
+
     mNew = button(profileActions, ui("New", "新建"), [this] { addProfile(false); });
     mClone =
         button(profileActions, ui("Duplicate", "复制"), [this] { addProfile(true); });
     mRename = button(profileActions, ui("Rename", "重命名"), [this] { renameProfile(); });
     mDeleteProfile =
         button(profileActions, ui("Delete", "删除"), [this] { deleteProfile(); });
-    body->addLayout(profileActions);
+    for (auto* plain : {mNew, mClone, mRename}) {
+        setRole(plain, "plain");
+    }
+    setRole(mDeleteProfile, "danger");
 
     auto* adjust = new QHBoxLayout;
     mAdapt = button(adjust, ui("Adapt to current view", "适配当前画面"),
                     [this] { adaptProfile(); });
+    setRole(mAdapt, "tonal");
     body->addLayout(adjust);
 
+    separator(body);
+    auto* history = new QHBoxLayout;
+    history->setSpacing(0);
+    history->addWidget(heading(ui("Controls", "控件")));
+    history->addStretch();
+    body->addLayout(history);
     mBindings = new QListWidget(mBody);
     mBindings->setAccessibleName(ui("Bindings", "按键绑定"));
     mBindings->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -637,13 +693,18 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
             });
 
     auto* controls = new QHBoxLayout;
+    controls->setSpacing(6);
     mAdd = new QPushButton(ui("Add control", "添加控件"), mBody);
+    mAdd->setProperty("menu", true);
+    setRole(mAdd, "tonal");
     auto* addMenu = new QMenu(mAdd);
+    modavd::keymap::dress(addMenu);
     for (const char* type : {"tap", "hold", "swipe", "joystick", "sequence"}) {
         addMenu->addAction(actionLabel({{"type", type}}), this,
                            [this, type] { addControl(type); });
     }
     auto* macroMenu = addMenu->addMenu(ui("Macro", "宏"));
+    modavd::keymap::dress(macroMenu);
     connect(addMenu, &QMenu::aboutToShow, macroMenu, [this, macroMenu] {
         macroMenu->clear();
         const auto viewport = selectedProfile(mDraft).value("viewport");
@@ -678,6 +739,8 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
         button(controls, ui("Record binding", "录入按键"), [this] { recordBinding(); });
     mDeleteBinding =
         button(controls, ui("Remove control", "移除控件"), [this] { deleteBinding(); });
+    setRole(mDeleteBinding, "danger");
+    controls->addStretch();
     body->addLayout(controls);
 
     auto* stepRow = new QHBoxLayout;
@@ -694,7 +757,9 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
     });
     mStepMenu = new QPushButton(ui("Edit step", "编辑步骤"), mBody);
     mStepMenu->setAutoDefault(false);
+    mStepMenu->setProperty("menu", true);
     auto* stepMenu = new QMenu(mStepMenu);
+    modavd::keymap::dress(stepMenu);
     auto stepAction = [this, stepMenu](QString label, StepChange change) {
         return stepMenu->addAction(label, this, [this, change] { changeStep(change); });
     };
@@ -711,14 +776,24 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
     mSequenceError = new QLabel(ui("Invalid tap sequence. Remove this control or correct the profile.",
                                    "连续点按无效。请移除此控件或修正方案文件。"), mBody);
     mSequenceError->setWordWrap(true);
+    setRole(mSequenceError, "warning");
     body->addWidget(mSequenceError);
 
-    auto* preferences = new QFormLayout;
+    const auto form = [body] {
+        auto* rows = new QFormLayout;
+        rows->setHorizontalSpacing(12);
+        rows->setVerticalSpacing(8);
+        rows->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        body->addLayout(rows);
+        return rows;
+    };
     mParameterLabel = new QLabel(mBody);
     mParameter = new QSpinBox(mBody);
     mParameterLabel->setBuddy(mParameter);
-    preferences->addRow(mParameterLabel, mParameter);
+    form()->addRow(mParameterLabel, mParameter);
     connect(mParameter, &QSpinBox::valueChanged, this, &KeymapEditor::changeParameter);
+    separator(body);
+    auto* preferences = form();
     mHints = new QCheckBox(ui("Show key hints", "显示按键提示"), mBody);
     preferences->addRow(mHints);
     connect(mHints, &QCheckBox::toggled, this, [this](bool enabled) {
@@ -736,15 +811,13 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
     mOpacity = new QSlider(Qt::Horizontal, mBody);
     mOpacity->setRange(0, 100);
     mOpacity->setSingleStep(5);
-    preferences->addRow(ui("Hint &opacity", "提示透明度(&O)"), mOpacity);
+    mOpacity->setFixedHeight(24);
+    preferences->addRow(ui("Hint &opacity", "提示透明度"), mOpacity);
     connect(mOpacity, &QSlider::valueChanged, this, [this](int percent) {
         QJsonObject document = mDraft;
         document.insert("hintOpacity", percent / 100.0);
         edit(document);
     });
-    body->addLayout(preferences);
-
-    auto* history = new QHBoxLayout;
     auto* undo = button(history, ui("Undo", "撤销"), [this] { mUndo.undo(); });
     undo->setShortcut(QKeySequence::Undo);
     undo->setEnabled(false);
@@ -755,15 +828,19 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
     connect(&mUndo, &QUndoStack::canRedoChanged, redo, &QPushButton::setEnabled);
     mReload = button(history, ui("Reload", "重新加载"),
                      [this] { proceed([this] { reloadDraft(); }); });
-    history->addStretch();
-    body->addLayout(history);
+    for (auto* plain : {undo, redo, mReload}) {
+        setRole(plain, "plain");
+    }
 
-    mNotice = new QLabel(this);
+    mNotice = new NoticeLabel(this);
     mNotice->setTextFormat(Qt::PlainText);
     mNotice->setWordWrap(true);
+    setRole(mNotice, "warning");
     layout->addWidget(mNotice);
 
+    separator(layout);
     auto* finishing = new QHBoxLayout;
+    finishing->setSpacing(6);
     mPause = button(finishing, ui("Pause", "暂停"), [this] { pause(); });
     finishing->addStretch();
     mCancel = button(finishing, ui("Cancel", "取消"), [this] { reject(); });
@@ -782,8 +859,11 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
     mSave->setVisible(!standalone);
     mEnable->setVisible(!standalone);
     mCopy->setVisible(standalone);
+    setRole(mPause, "plain");
+    setRole(mCopy, "primary");
+    setRole(mEnable, "primary");
     layout->addLayout(finishing);
-    setMinimumWidth(320);
+    setMinimumWidth(340);
     setTabOrder(mProfiles, mClone);
 
     mCanvas->movePoint = [this](QPointF at, PointEvent event) { movePoint(at, event); };
@@ -815,10 +895,14 @@ QPushButton* KeymapEditor::button(QHBoxLayout* row, const QString& caption,
 
 void KeymapEditor::openEditor() {
     if (!isVisible()) {
+        // As the title bar is now; it follows Windows' theme.
+        modavd::keymap::dress(this);
         reloadDraft();
         adjustSize();
         positionBesideWindow();
         show();
+        // Its frame has a size only now.
+        positionBesideWindow();
     }
     raise();
     activateWindow();
@@ -832,10 +916,14 @@ void KeymapEditor::positionBesideWindow() {
     const QSize panel = frameSize();
     const int right = frame.right() + 8;
     const int left = frame.left() - panel.width() - 8;
-    const int x = right + panel.width() <= area.right() + 1 ? right
-                  : left >= area.left() ? left : frame.right() - panel.width() - 8;
+    const bool fitsRight = right + panel.width() <= area.right() + 1;
+    const bool fitsLeft = left >= area.left();
+    const int x = fitsRight ? right : fitsLeft ? left : frame.right() - panel.width() - 8;
+    // Over the window it goes below the title bar, whose buttons stay free.
+    const int y = fitsRight || fitsLeft
+            ? frame.top() : frame.top() + ToolWindow::windowChrome().height() + 8;
     move(std::clamp(x, area.left(), std::max(area.left(), area.right() + 1 - panel.width())),
-         std::clamp(frame.top(), area.top(), std::max(area.top(), area.bottom() + 1 - panel.height())));
+         std::clamp(y, area.top(), std::max(area.top(), area.bottom() + 1 - panel.height())));
 }
 
 void KeymapEditor::reloadDraft() {
@@ -884,6 +972,19 @@ void KeymapEditor::showEvent(QShowEvent* event) {
     QDialog::showEvent(event);
     mWindow->setKeymapEditing(true);
     refreshCanvas();
+}
+
+void KeymapEditor::resizeEvent(QResizeEvent* event) {
+    QDialog::resizeEvent(event);
+    // A control with more to set makes the panel taller: its last row must not
+    // end up behind the taskbar.
+    if (isVisible() && screen()) {
+        const QRect area = screen()->availableGeometry();
+        const int over = frameGeometry().bottom() - area.bottom();
+        if (over > 0) {
+            move(x(), std::max(area.top(), y() - over));
+        }
+    }
 }
 
 void KeymapEditor::hideEvent(QHideEvent* event) {
@@ -1038,12 +1139,12 @@ void KeymapEditor::refreshBinding() {
     mParameterLabel->setVisible(joystick || timed);
     mParameter->setVisible(joystick || timed);
     if (joystick) {
-        mParameterLabel->setText(ui("Joystick &radius", "摇杆半径(&R)"));
+        mParameterLabel->setText(ui("Joystick &radius", "摇杆半径"));
         mParameter->setRange(1, 50);
         mParameter->setSuffix(QStringLiteral(" %"));
         mParameter->setValue(qRound(action.value("radius").toDouble() * 100));
     } else if (timed) {
-        mParameterLabel->setText(ui("&Duration", "时长(&D)"));
+        mParameterLabel->setText(ui("&Duration", "时长"));
         mParameter->setRange(1, maxDuration);
         mParameter->setSuffix(QStringLiteral(" ms"));
         mParameter->setValue(duration);
@@ -1152,6 +1253,8 @@ QString KeymapEditor::requestProfileName(const QString& initial, const QString& 
     prompt.setWindowTitle(windowTitle());
     prompt.setLabelText(ui("Profile name", "方案名称"));
     prompt.setTextValue(proposed);
+    nameButtons(prompt);
+    modavd::keymap::dress(&prompt);
     while (prompt.exec() == QDialog::Accepted) {
         const QString name = prompt.textValue();
         if (name.isEmpty() || name.toUcs4().size() > 128) {
@@ -1451,13 +1554,17 @@ void KeymapEditor::recordBinding() {
         for (const auto& direction : kDirections) {
             names << ui(direction.name, direction.chinese);
         }
-        bool ok = false;
-        const QString name = QInputDialog::getItem(this, windowTitle(),
-                                                   ui("Joystick direction", "摇杆方向"),
-                                                   names, 0, false, &ok);
-        if (!ok) {
+        QInputDialog prompt(this);
+        prompt.setWindowTitle(windowTitle());
+        prompt.setLabelText(ui("Joystick direction", "摇杆方向"));
+        prompt.setComboBoxItems(names);
+        prompt.setComboBoxEditable(false);
+        nameButtons(prompt);
+        modavd::keymap::dress(&prompt);
+        if (prompt.exec() != QDialog::Accepted) {
             return;
         }
+        const QString name = prompt.textValue();
         const Direction& direction = kDirections[names.indexOf(name)];
         const auto recorded = captureModavdKeymapTrigger(this, name, false);
         if (recorded.isEmpty()) {
@@ -1504,13 +1611,16 @@ void KeymapEditor::recordBinding() {
         updated.append(item);
     }
     if (!duplicateLabels.isEmpty()) {
-        const auto response = QMessageBox::question(
-            this, ui("Binding conflict", "绑定冲突"),
-            ui("Remove these conflicting controls to use the new binding?\n%1",
-               "要移除以下冲突控件并使用新绑定吗？\n%1")
-                .arg(duplicateLabels.join(QLatin1Char('\n'))),
-            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
-        if (response != QMessageBox::Yes) {
+        QMessageBox box(QMessageBox::NoIcon, ui("Binding conflict", "绑定冲突"),
+                        ui("Remove these conflicting controls to use the new binding?\n%1",
+                           "要移除以下冲突控件并使用新绑定吗？\n%1")
+                            .arg(duplicateLabels.join(QLatin1Char('\n'))),
+                        QMessageBox::NoButton, this);
+        auto* replace = box.addButton(ui("Remove them", "移除并使用"), QMessageBox::AcceptRole);
+        box.setDefaultButton(box.addButton(ui("Cancel", "取消"), QMessageBox::RejectRole));
+        modavd::keymap::dress(&box);
+        box.exec();
+        if (box.clickedButton() != replace) {
             return;
         }
     }
@@ -1643,6 +1753,8 @@ void KeymapEditor::proceed(const std::function<void()>& next) {
         box.addButton(ui("Discard changes", "放弃修改"), QMessageBox::DestructiveRole);
     auto* cancel = box.addButton(ui("Keep editing", "继续编辑"), QMessageBox::RejectRole);
     box.setDefaultButton(cancel);
+    box.setIcon(QMessageBox::NoIcon);
+    modavd::keymap::dress(&box);
     box.exec();
     if (box.clickedButton() == saveButton) {
         if (modavd::keymap::isStandaloneSnapshot()) {
