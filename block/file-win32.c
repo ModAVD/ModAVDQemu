@@ -66,10 +66,10 @@ typedef struct BDRVRawReopenState {
 /*
  * Read/writes the data to/from a given linear buffer.
  *
- * Returns the number of bytes handles or -errno in case of an error. Short
+ * Returns the number of bytes handled or -errno in case of an error. Short
  * reads are only returned if the end of the file is reached.
  */
-static size_t handle_aiocb_rw(RawWin32AIOData *aiocb)
+static ssize_t handle_aiocb_rw(RawWin32AIOData *aiocb)
 {
     size_t offset = 0;
     int i;
@@ -90,7 +90,11 @@ static size_t handle_aiocb_rw(RawWin32AIOData *aiocb)
                            len, &ret_count, &ov);
         }
         if (!ret) {
-            ret_count = 0;
+            if (!(aiocb->aio_type & QEMU_AIO_WRITE) &&
+                GetLastError() == ERROR_HANDLE_EOF) {
+                break;
+            }
+            return -EIO;
         }
         if (ret_count != len) {
             offset += ret_count;
@@ -106,36 +110,31 @@ static int aio_worker(void *arg)
 {
     RawWin32AIOData *aiocb = arg;
     ssize_t ret = 0;
-    size_t count;
+    ssize_t count;
 
     switch (aiocb->aio_type & QEMU_AIO_TYPE_MASK) {
     case QEMU_AIO_READ:
         count = handle_aiocb_rw(aiocb);
-        if (count < aiocb->aio_nbytes) {
+        if (count < 0) {
+            ret = count;
+        } else if (count < aiocb->aio_nbytes) {
             /* A short read means that we have reached EOF. Pad the buffer
              * with zeros for bytes after EOF. */
             iov_memset(aiocb->aio_iov, aiocb->aio_niov, count,
                       0, aiocb->aio_nbytes - count);
-
-            count = aiocb->aio_nbytes;
-        }
-        if (count == aiocb->aio_nbytes) {
-            ret = 0;
-        } else {
-            ret = -EINVAL;
         }
         break;
     case QEMU_AIO_WRITE:
         count = handle_aiocb_rw(aiocb);
-        if (count == aiocb->aio_nbytes) {
-            ret = 0;
-        } else {
+        if (count < 0) {
+            ret = count;
+        } else if (count != aiocb->aio_nbytes) {
             ret = -EINVAL;
         }
         break;
     case QEMU_AIO_FLUSH:
         if (!FlushFileBuffers(aiocb->hfile)) {
-            return -EIO;
+            ret = -EIO;
         }
         break;
     default:
