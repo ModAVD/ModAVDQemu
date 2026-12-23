@@ -1703,6 +1703,7 @@ static void whpx_handle_interrupt(CPUState* cpu, int mask) {
  */
 static void whpx_disable_xsave(struct whpx_state* whpx) {
     WHV_PROCESSOR_XSAVE_FEATURES xsave_cap;
+    const char* keep;
     HRESULT hr;
 
     typedef int(CALLBACK * PFN_RTLGETVERSION)(PRTL_OSVERSIONINFOW lpVersionInformation);
@@ -1724,6 +1725,21 @@ static void whpx_disable_xsave(struct whpx_state* whpx) {
     if (!whpx_has_xsave()) {
         return;
     }
+
+    /*
+     * Keep XSAVE, and with it AVX, AVX2 and AVX-512 in the guest, on Windows 10
+     * as well. It was turned off there because snapshots do not carry the XSAVE
+     * state. Windows 11 cannot do without it and has always run like that
+     * through this same code. ANDROID_EMU_WHPX_KEEP_XSAVE=0 turns it off again
+     * on Windows 10; on Windows 11 the partition setup fails without XSAVE.
+     */
+    keep = getenv("ANDROID_EMU_WHPX_KEEP_XSAVE");
+    if (!keep || keep[0] != '0') {
+        /* Goldfish filters INFO by default; the launcher captures stderr. */
+        fprintf(stderr, "WHPX: XSAVE and AVX kept on for the guest\n");
+        return;
+    }
+    fprintf(stderr, "WHPX: XSAVE and AVX off (ANDROID_EMU_WHPX_KEEP_XSAVE=0)\n");
 
     xsave_cap.AsUINT64 = 0;
     hr = whp_dispatch.WHvSetPartitionProperty(whpx->partition,
