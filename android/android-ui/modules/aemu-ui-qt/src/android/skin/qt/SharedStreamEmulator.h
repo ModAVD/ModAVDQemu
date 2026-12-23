@@ -14,9 +14,11 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -33,8 +35,6 @@ class EmulatorController;
 
 namespace grpc {
 class ClientContext;
-template <typename R>
-class ClientReader;
 }  // namespace grpc
 
 /**
@@ -121,8 +121,20 @@ public:
      */
     void stopStream();
 
+    /**
+     * @brief Closes the gRPC stream while nobody looks at the frames, so that
+     * the emulator takes none for it.
+     *
+     * setPaused(false) opens a new stream. The emulator starts that one with
+     * the present frame, also when the guest screen is still. Unlike
+     * stopStream() this never waits for the background thread. Call it on the
+     * thread that starts and stops the stream.
+     */
+    void setPaused(bool paused);
+
 private:
     void streamLoop();
+    void readStream(grpc::ClientContext* context);
 
     int mWidth;
     int mHeight;
@@ -138,9 +150,16 @@ private:
     struct Stub;
     std::unique_ptr<Stub> mStub;
 
-    std::shared_ptr<grpc::ClientContext> mContext;
-    std::unique_ptr<grpc::ClientReader<android::emulation::control::Image>>
-            mReader;
     std::thread mStreamThread;
     std::atomic<bool> mIsStreaming{false};
+    bool mPaused = false;
+
+    std::mutex mMutex;
+    std::condition_variable mWake;
+    // Guarded by mMutex. mIsStreaming is cleared under it too, so that the
+    // background thread cannot miss that.
+    std::shared_ptr<grpc::ClientContext> mContext;
+    // The background thread is to open a stream. Not the same as "not paused":
+    // a stream that the emulator ended is not opened again by itself.
+    bool mOpenStream = false;
 };

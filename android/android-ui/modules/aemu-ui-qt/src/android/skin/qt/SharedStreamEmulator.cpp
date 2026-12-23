@@ -77,32 +77,61 @@ void SharedStreamEmulator::startStream() {
     }
 
     mIsStreaming = true;
+    mOpenStream = !mPaused;
     mStreamThread = std::thread(&SharedStreamEmulator::streamLoop, this);
 }
 
 void SharedStreamEmulator::stopStream() {
-    if (!mIsStreaming) {
-        mReader.reset();
-        mContext.reset();
-        return;
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        mIsStreaming = false;
+        if (mContext) {
+            mContext->TryCancel();
+        }
     }
-
-    mIsStreaming = false;
-    if (mContext) {
-        mContext->TryCancel();
-    }
+    mWake.notify_one();
 
     if (mStreamThread.joinable()) {
         mStreamThread.join();
     }
-    mReader.reset();
-    mContext.reset();
+}
+
+void SharedStreamEmulator::setPaused(bool paused) {
+    if (mPaused == paused) {
+        return;
+    }
+    mPaused = paused;
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        mOpenStream = !paused;
+        if (paused && mContext) {
+            mContext->TryCancel();
+        }
+    }
+    mWake.notify_one();
 }
 
 void SharedStreamEmulator::streamLoop() {
+    std::unique_lock<std::mutex> lock(mMutex);
+    while (true) {
+        mWake.wait(lock, [this] { return !mIsStreaming || mOpenStream; });
+        if (!mIsStreaming) {
+            return;
+        }
+        mOpenStream = false;
+        // In place before the lock is released, so that whoever ends the
+        // stream from now on finds something to cancel.
+        mContext = mClient->newContext();
+        lock.unlock();
+        readStream(mContext.get());
+        lock.lock();
+        mContext.reset();
+    }
+}
+
+void SharedStreamEmulator::readStream(grpc::ClientContext* context) {
     // An opted-in consumer must start each connection without a prior sample.
     if (mReportGuestFrames && mFrameCallback) mFrameCallback(nullptr);
-    mContext = mClient->newContext();
     android::emulation::control::ImageFormat request;
     request.set_format(android::emulation::control::ImageFormat::RGB888);
 
@@ -110,8 +139,8 @@ void SharedStreamEmulator::streamLoop() {
     request.set_height(mHeight);
     request.set_display(mDisplayId);
     if (mReportGuestFrames) {
-        mContext->AddMetadata(std::string(guest_present_fps_wire::kMetadata),
-                              std::string(guest_present_fps_wire::kVersion));
+        context->AddMetadata(std::string(guest_present_fps_wire::kMetadata),
+                             std::string(guest_present_fps_wire::kVersion));
     }
 
     auto* transport = request.mutable_transport();
@@ -124,17 +153,17 @@ void SharedStreamEmulator::streamLoop() {
                                        TRANSPORT_CHANNEL_UNSPECIFIED);
     }
 
-    mReader = mStub->stub->streamScreenshot(mContext.get(), request);
+    auto reader = mStub->stub->streamScreenshot(context, request);
 
     android::emulation::control::Image image;
-    while (mIsStreaming && mReader->Read(&image)) {
+    while (mIsStreaming && reader->Read(&image)) {
         if (mFrameCallback) {
             mFrameCallback(&image);
         }
     }
 
     if (mReportGuestFrames && mFrameCallback) mFrameCallback(nullptr);
-    auto status = mReader->Finish();
+    auto status = reader->Finish();
     if (!status.ok() && status.error_code() != grpc::StatusCode::CANCELLED) {
         LOG(ERROR) << "Screenshot stream finished with error: "
                    << status.error_code()

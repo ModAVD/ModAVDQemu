@@ -387,6 +387,7 @@ void EmulatorContainer::changeEvent(QEvent* event) {
     switch (event->type()) {
         case QEvent::WindowStateChange:
             updateLeanMargins();
+            mEmulatorWindow->updateStreamPaused();
             // Strictly preventing the maximizing (called "zooming" on OS X) of
             // a window is hard - it changes by host, and even by window manager
             // on Linux. Therefore, we counteract it by seeing if the window

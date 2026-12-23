@@ -547,6 +547,8 @@ public slots:
     void setForwardShortcutsToDevice(int index);
     void show();
     void showMinimized();
+    // To be called whenever the window may have become visible or invisible.
+    void updateStreamPaused();
     void wheelScrollTimeout();
     void trackpadAggregateTimeout();
 
@@ -579,6 +581,8 @@ signals:
 private:
     std::unique_ptr<SharedMemoryRenderer> mSharedMemoryRenderer;
     std::unique_ptr<SharedStreamEmulator> mStreamer;
+    // What Qt last told the guest screen: hideEvent() or showEvent().
+    bool mGuestHidden = false;
     std::atomic<uint32_t> mActiveDisplayId{0};
     QPixmap mScreenMaskPixmap;
     QPixmap mRotatedScreenMaskPixmap;
@@ -593,6 +597,7 @@ private:
     // When the main window appears, close the "Starting..."
     // pop-up, if it was displayed.
     void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
 
     // These are all called on first window show and
     // depend on AVD info, GPU info, etc.,

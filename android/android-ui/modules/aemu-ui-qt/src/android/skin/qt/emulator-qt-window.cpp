@@ -3532,6 +3532,8 @@ void EmulatorQtWindow::onScreenConfigChanged() {
 void EmulatorQtWindow::showEvent(QShowEvent* event) {
     mStartupTimer.stop();
     mStartupDone = true;
+    mGuestHidden = false;
+    updateStreamPaused();
 
     if (mClosed) {
         event->ignore();
@@ -3545,6 +3547,25 @@ void EmulatorQtWindow::showEvent(QShowEvent* event) {
                             ->test_quitAfterBootTimeOut);
         }
         mFirstShowEvent = false;
+    }
+}
+
+void EmulatorQtWindow::hideEvent(QHideEvent*) {
+    mGuestHidden = true;
+    updateStreamPaused();
+}
+
+// No frames are taken while nobody can see them. mGuestScreen keeps the last
+// one, which is shown until the present one is here.
+//
+// Qt sends hideEvent() and showEvent() when the window is minimized and
+// restored, but they are not enough: from the second time on, a showEvent()
+// follows the hideEvent() while the window is still minimized, and then none
+// comes when it is restored. So the window's state counts as well, and its
+// changes lead here, too.
+void EmulatorQtWindow::updateStreamPaused() {
+    if (mStreamer) {
+        mStreamer->setPaused(mGuestHidden || window()->isMinimized());
     }
 }
 

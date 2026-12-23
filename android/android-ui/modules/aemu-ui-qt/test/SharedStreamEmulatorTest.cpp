@@ -18,12 +18,14 @@
 #include <grpcpp/grpcpp.h>
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <mutex>
+#include <thread>
 
 #include "absl/random/random.h"
 
@@ -54,9 +56,12 @@ public:
             std::lock_guard<std::mutex> lock(mMutex);
             mRequest = *request;
         }
-        mStreamStartedPromise.set_value();
+        mOpenStreams++;
+        if (++mStreams == 1) {
+            mStreamStartedPromise.set_value();
+        }
 
-        while (!context->IsCancelled()) {
+        while (mBusy || !context->IsCancelled()) {
             std::unique_lock<std::mutex> lock(mMutex);
             mFrameSentCv.wait_for(lock, std::chrono::milliseconds(10),
                                   [&] { return mFramesToSend > 0 || mEndStream; });
@@ -67,9 +72,11 @@ public:
                 mFramesToSend--;
             }
             if (mEndStream) {
+                mEndStream = false;
                 break;
             }
         }
+        mOpenStreams--;
         return grpc::Status::OK;
     }
 
@@ -87,6 +94,10 @@ public:
 
     std::promise<void> mStreamStartedPromise;
     ImageFormat mRequest;
+    std::atomic<int> mStreams{0};
+    std::atomic<int> mOpenStreams{0};
+    // Keeps the streams from noticing that the client is gone.
+    std::atomic<bool> mBusy{false};
 
 private:
     std::mutex mMutex;
@@ -94,6 +105,24 @@ private:
     int mFramesToSend{0};
     bool mEndStream{false};
 };
+
+bool waitUntil(const std::function<bool()>& condition) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!condition()) {
+        if (std::chrono::steady_clock::now() > deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+// Sleeping is too coarse to hit every point between two calls.
+void spinFor(std::chrono::microseconds time) {
+    const auto end = std::chrono::steady_clock::now() + time;
+    while (std::chrono::steady_clock::now() < end) {
+    }
+}
 
 // A test fixture for managing the gRPC server and client instances.
 class SharedStreamEmulatorTest : public ::testing::Test {
@@ -355,6 +384,145 @@ TEST_F(SharedStreamEmulatorTest, StopStreamReleasesClientContext) {
     mClient->cancelAll(std::chrono::seconds(1));
     const auto elapsed = std::chrono::steady_clock::now() - t0;
     EXPECT_LT(elapsed, std::chrono::milliseconds(500));
+}
+
+TEST_F(SharedStreamEmulatorTest, StopRightAfterStart) {
+    // The stream may be anywhere between not opened and running.
+    for (int i = 0; i < 100; ++i) {
+        mStreamer = std::make_unique<SharedStreamEmulator>(
+                "test_handle", nullptr, 1920, 1080,
+                StreamTransport::MMAP, mClient);
+        mStreamer->startStream();
+        spinFor(std::chrono::microseconds(i * 20));
+        mStreamer->stopStream();
+    }
+}
+
+TEST_F(SharedStreamEmulatorTest, PauseClosesTheStreamAndGoingOnOpensANewOne) {
+    std::atomic<int> frames{0};
+    mStreamer = std::make_unique<SharedStreamEmulator>(
+            "test_handle", [&](const Image*) { frames++; }, 1920, 1080,
+            StreamTransport::MMAP, mClient);
+    mStreamer->startStream();
+    mService.sendFrame();
+    ASSERT_TRUE(waitUntil([&] { return frames == 1; }));
+
+    mStreamer->setPaused(true);
+    ASSERT_TRUE(waitUntil([&] { return mService.mOpenStreams == 0; }));
+    mStreamer->setPaused(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_EQ(mService.mStreams, 1);
+    EXPECT_EQ(frames, 1);
+
+    mStreamer->setPaused(false);
+    mService.sendFrame();
+    EXPECT_TRUE(waitUntil([&] { return frames == 2; }));
+    mStreamer->setPaused(false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_EQ(mService.mStreams, 2);
+    EXPECT_EQ(mService.mOpenStreams, 1);
+
+    mStreamer->setPaused(true);
+    mStreamer->stopStream();
+    EXPECT_TRUE(waitUntil([&] { return mService.mOpenStreams == 0; }));
+}
+
+TEST_F(SharedStreamEmulatorTest, QuickPausesEndInTheLastState) {
+    std::atomic<int> frames{0};
+    mStreamer = std::make_unique<SharedStreamEmulator>(
+            "test_handle", [&](const Image*) { frames++; }, 1920, 1080,
+            StreamTransport::MMAP, mClient);
+    mStreamer->startStream();
+    // The shortest pause comes last: the old stream is still open then, and no
+    // later call makes up for one that got lost.
+    for (int i = 0; i < 100; ++i) {
+        mStreamer->setPaused(true);
+        spinFor(std::chrono::microseconds((99 - i) * 20));
+        mStreamer->setPaused(false);
+        spinFor(std::chrono::microseconds((i % 10) * 200));
+    }
+    // One stream is left, and it stays. The emulator notices late that a stream
+    // was cancelled, so the only open one can be an old one until nothing has
+    // changed for a while.
+    ASSERT_TRUE(waitUntil([&] {
+        const int streams = mService.mStreams;
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        return mService.mOpenStreams == 1 && mService.mStreams == streams;
+    }));
+    mService.sendFrame();
+    EXPECT_TRUE(waitUntil([&] { return frames == 1; }));
+
+    mStreamer->setPaused(true);
+    EXPECT_TRUE(waitUntil([&] { return mService.mOpenStreams == 0; }));
+}
+
+TEST_F(SharedStreamEmulatorTest, PauseDoesNotWaitForABusyEmulator) {
+    std::atomic<int> frames{0};
+    mStreamer = std::make_unique<SharedStreamEmulator>(
+            "test_handle", [&](const Image*) { frames++; }, 1920, 1080,
+            StreamTransport::MMAP, mClient);
+    mService.mBusy = true;
+    mStreamer->startStream();
+    ASSERT_TRUE(waitUntil([&] { return mService.mStreams == 1; }));
+
+    const auto t0 = std::chrono::steady_clock::now();
+    mStreamer->setPaused(true);
+    mStreamer->setPaused(false);
+    EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::milliseconds(100));
+    // The new stream does not wait for the emulator to drop the old one.
+    EXPECT_TRUE(waitUntil([&] { return mService.mStreams == 2; }));
+
+    const auto t1 = std::chrono::steady_clock::now();
+    mStreamer->stopStream();
+    EXPECT_LT(std::chrono::steady_clock::now() - t1, std::chrono::milliseconds(500));
+    EXPECT_EQ(mService.mOpenStreams, 2);
+    mService.mBusy = false;
+}
+
+TEST_F(SharedStreamEmulatorTest, GoingOnReopensAStreamThatTheEmulatorEnded) {
+    mStreamer = std::make_unique<SharedStreamEmulator>(
+            "test_handle", nullptr, 1920, 1080,
+            StreamTransport::MMAP, mClient);
+    mStreamer->startStream();
+    ASSERT_TRUE(waitUntil([&] { return mService.mStreams == 1; }));
+    mService.endStream();
+    ASSERT_TRUE(waitUntil([&] { return mService.mOpenStreams == 0; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_EQ(mService.mStreams, 1);
+
+    mStreamer->setPaused(true);
+    mStreamer->setPaused(false);
+    EXPECT_TRUE(waitUntil([&] { return mService.mStreams == 2; }));
+}
+
+TEST_F(SharedStreamEmulatorTest, NoStreamWhenStartedPaused) {
+    mStreamer = std::make_unique<SharedStreamEmulator>(
+            "test_handle", nullptr, 1920, 1080,
+            StreamTransport::MMAP, mClient);
+    mStreamer->setPaused(true);
+    mStreamer->startStream();
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_EQ(mService.mStreams, 0);
+
+    mStreamer->setPaused(false);
+    EXPECT_TRUE(waitUntil([&] { return mService.mStreams == 1; }));
+}
+
+TEST_F(SharedStreamEmulatorTest, GoingOnWithoutAnEmulatorDoesNotHang) {
+    mStreamer = std::make_unique<SharedStreamEmulator>(
+            "test_handle", nullptr, 1920, 1080,
+            StreamTransport::MMAP, mClient);
+    mStreamer->startStream();
+    ASSERT_TRUE(waitUntil([&] { return mService.mStreams == 1; }));
+    mStreamer->setPaused(true);
+    mServer->Shutdown(std::chrono::system_clock::now());
+    mServer.reset();
+
+    const auto t0 = std::chrono::steady_clock::now();
+    mStreamer->setPaused(false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    mStreamer->stopStream();
+    EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::seconds(1));
 }
 
 }  // namespace
