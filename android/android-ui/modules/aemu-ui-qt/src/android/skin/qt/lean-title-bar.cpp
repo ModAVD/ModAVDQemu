@@ -27,6 +27,7 @@
 #include <QImage>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLocale>
 #include <QMenu>
 #include <QPaintDevice>
 #include <QPainter>
@@ -58,9 +59,6 @@
 namespace {
 
 namespace tb = android::lean_title_bar;
-
-// The button's icon name in the icon sets, without the set.
-constexpr char kIconProperty[] = "leanIcon";
 
 // The title bar's style sheet in the light or dark palette (ModAVD#386; the
 // colours are in lean_title_bar::palette(), kept the same as the manager's).
@@ -258,26 +256,6 @@ QString numericTail(const QString& name) {
     return digitsAtEnd.match(name).captured();
 }
 
-QString shownInstanceName(const QFontMetrics& metrics, const QString& name, int width) {
-    if (width >= metrics.horizontalAdvance(name)) {
-        return name;
-    }
-    const auto elided = metrics.elidedText(name, Qt::ElideMiddle, width);
-    const auto tail = numericTail(name);
-    if (tail.isEmpty() || elided.endsWith(tail)) {
-        return elided;
-    }
-    const QString ellipsis = QStringLiteral("…");
-    const int room = width - metrics.horizontalAdvance(tail);
-    if (room < metrics.horizontalAdvance(ellipsis)) {
-        return room >= 0 ? tail : metrics.elidedText(name, Qt::ElideLeft, width);
-    }
-    // Qt balances middle elision by pixel width; reserve the entire tail
-    // before eliding the prefix so similarly named instances remain distinct.
-    const auto prefix = metrics.elidedText(name.chopped(tail.size()), Qt::ElideRight, room);
-    const auto shown = (prefix.isEmpty() ? ellipsis : prefix) + tail;
-    return metrics.horizontalAdvance(shown) <= width ? shown : ellipsis + tail;
-}
 constexpr char kAppTabsShortcut[] = "Ctrl+Alt+T";
 
 // Paint the entire strip in one place so the active tab's curved feet can
@@ -445,7 +423,53 @@ public:
     }
 };
 
+// The tool tip and accessible name of a button that may be unusable.
+void describeAvailability(QPushButton* button, const QString& name,
+                          const QString& reason) {
+    const QString tip = reason.isEmpty()
+                                ? QString()
+                                : name + leanText(": ", "：") + reason;
+    button->setToolTip(tip);
+    button->setAccessibleName(tip.isEmpty() ? name : tip);
+}
+
 }  // namespace
+
+bool leanChinese() {
+    static const bool isChinese = [] {
+        const QString named = qEnvironmentVariable("MODAVD_LANG").trimmed();
+        if (named.isEmpty() || named == QLatin1String("auto")) {
+            return QLocale::system().language() == QLocale::Chinese;
+        }
+        return named.startsWith(QLatin1String("zh"), Qt::CaseInsensitive);
+    }();
+    return isChinese;
+}
+
+QString leanText(const char* english, const char* chinese) {
+    return QString::fromUtf8(leanChinese() ? chinese : english);
+}
+
+QString leanInstanceName(const QFontMetrics& metrics, const QString& name, int width) {
+    if (width >= metrics.horizontalAdvance(name)) {
+        return name;
+    }
+    const auto elided = metrics.elidedText(name, Qt::ElideMiddle, width);
+    const auto tail = numericTail(name);
+    if (tail.isEmpty() || elided.endsWith(tail)) {
+        return elided;
+    }
+    const QString ellipsis = QStringLiteral("…");
+    const int room = width - metrics.horizontalAdvance(tail);
+    if (room < metrics.horizontalAdvance(ellipsis)) {
+        return room >= 0 ? tail : metrics.elidedText(name, Qt::ElideLeft, width);
+    }
+    // Qt balances middle elision by pixel width; reserve the entire tail
+    // before eliding the prefix so similarly named instances remain distinct.
+    const auto prefix = metrics.elidedText(name.chopped(tail.size()), Qt::ElideRight, room);
+    const auto shown = (prefix.isEmpty() ? ellipsis : prefix) + tail;
+    return metrics.horizontalAdvance(shown) <= width ? shown : ellipsis + tail;
+}
 
 // static
 bool LeanTitleBar::darkTheme() {
@@ -457,14 +481,16 @@ bool LeanTitleBar::darkTheme() {
                            theme == tb::Theme::System ? systemAppsLight() : true);
 }
 
-LeanTitleBar::LeanTitleBar(QWidget* window, bool volumeShown, bool keymapShown)
-    : QWidget(window), mWindow(window) {
+LeanTitleBar::LeanTitleBar(QWidget* window, OwnButtons)
+    : QWidget(window), mWindow(window), mDark(darkTheme()) {
     setObjectName(QStringLiteral("leanTitleBar"));
-    setAttribute(Qt::WA_StyledBackground);
-    // Before the buttons, which take their icons from the theme.
-    mDark = darkTheme();
-    setStyleSheet(themeStyleSheet(tb::palette(mDark)));
     setFocusPolicy(Qt::NoFocus);
+}
+
+LeanTitleBar::LeanTitleBar(QWidget* window, bool volumeShown, bool keymapShown)
+    : LeanTitleBar(window, OwnButtons()) {
+    setAttribute(Qt::WA_StyledBackground);
+    setStyleSheet(themeStyleSheet(tb::palette(mDark)));
     setFixedHeight(kHeight);
 
     auto* layout = new QHBoxLayout(this);
@@ -544,6 +570,10 @@ LeanTitleBar::LeanTitleBar(QWidget* window, bool volumeShown, bool keymapShown)
         }
     }
 
+    watchWindow();
+}
+
+void LeanTitleBar::watchWindow() {
     mWindow->installEventFilter(this);
     updateTitle();
     updateIcon();
@@ -703,7 +733,8 @@ QPushButton* LeanTitleBar::addAppTabButton(QWidget* parent, bool checkable) {
 }
 
 void LeanTitleBar::setAppTabs(const QList<AppTab>& tabs,
-                             const QString& activeId) {
+                             const QString& activeId,
+                             bool) {
     if (!mTitleArea) {
         return;
     }
@@ -842,7 +873,7 @@ void LeanTitleBar::layoutAppTabs() {
                                                   devicePixelRatioF(), QIcon::Normal));
         }
         const auto metrics = mTitle->fontMetrics();
-        const QString name = shownInstanceName(metrics, mInstanceTitle, textRoom);
+        const QString name = leanInstanceName(metrics, mInstanceTitle, textRoom);
         mTitle->setAccessibleName(mInstanceTitle);
         mTitle->setText(name);
         mTitle->setGeometry(textLeft, 0,
@@ -933,7 +964,7 @@ void LeanTitleBar::layoutAppTabs() {
     if (mDesktopTab->icon().cacheKey() != icon.cacheKey()) {
         mDesktopTab->setIcon(icon);
     }
-    const auto name = shownInstanceName(mDesktopTab->fontMetrics(), mInstanceTitle,
+    const auto name = leanInstanceName(mDesktopTab->fontMetrics(), mInstanceTitle,
             std::max(0, tabWidth - tabLabelChrome(mDesktopTab)));
     mDesktopTab->setText(literalMenuText(name));
     desktopChip->setVisible(tabWidth > 0);
@@ -1135,34 +1166,38 @@ void LeanTitleBar::setKeymapStopState(bool visible, bool stopped) {
     mKeymapStop->setVisible(visible);
 }
 
+void LeanTitleBar::setNavigationShown(bool back, bool home) {
+    mBack->setVisible(back);
+    mHome->setVisible(home);
+}
+
 void LeanTitleBar::setMediaMuted(bool muted) {
     const auto icon = muted ? QStringLiteral("key_volume_mute")
                             : QStringLiteral("volume_up");
     if (mVolume && mVolume->property(kIconProperty).toString() != icon) {
         mVolume->setProperty(kIconProperty, icon);
         updateButtonIcon(mVolume);
-        mVolume->setAccessibleDescription(muted ? tr("媒体已静音") : QString());
+        mVolume->setAccessibleDescription(muted ? leanText("Media is muted", "媒体已静音") : QString());
     }
 }
 
 void LeanTitleBar::setVolumeAvailable(bool available, const QString& reason) {
     mVolumeAvailable = available;
+    mVolumeReason = available ? QString() : reason;
     if (!mVolume) {
         return;
     }
-    updateGuestButtons();
     // Only a greyed-out button says why on hover.
-    mVolume->setToolTip(available ? QString() : reason);
-    mVolume->setAccessibleName(available ? QString::fromUtf8("音量") : reason);
+    describeAvailability(mVolume, leanText("Volume", "音量"), mVolumeReason);
+    updateGuestButtons();
 }
 
 void LeanTitleBar::setRotateAvailable(bool available, const QString& reason) {
     mRotateAvailable = available;
+    mRotateReason = available ? QString() : reason;
+    describeAvailability(mRotate, leanText("Rotate screen", "旋转屏幕"),
+                         mRotateReason);
     updateGuestButtons();
-    // As the volume button: only a greyed-out button says why on hover.
-    mRotate->setToolTip(available ? QString() : reason);
-    mRotate->setAccessibleName(available ? QString::fromUtf8("旋转屏幕")
-                                         : reason);
 }
 
 void LeanTitleBar::setMaximizedQuery(std::function<bool()> query) {
@@ -1180,8 +1215,8 @@ void LeanTitleBar::updateMaximizeButton() {
         return;
     }
     mShowsRestore = restore;
-    const QString tip = restore ? QString::fromUtf8("还原")
-                                : QString::fromUtf8("最大化");
+    const QString tip = restore ? leanText("Restore", "还原")
+                                : leanText("Maximize", "最大化");
     mMaximize->setProperty(kIconProperty,
                            restore ? QStringLiteral("window_restore")
                                    : QStringLiteral("window_maximize"));

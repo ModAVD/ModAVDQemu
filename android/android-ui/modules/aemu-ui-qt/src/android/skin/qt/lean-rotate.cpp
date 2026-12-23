@@ -21,7 +21,6 @@
 #include <QPushButton>
 #include <QString>
 #include <QTimer>
-#include <QToolTip>
 
 #include <string>
 #include <utility>
@@ -40,6 +39,8 @@ using android::emulation::OptionalAdbCommandResult;
 namespace {
 
 constexpr int kAdbTimeoutMs = 5000;
+// How long the display may take to turn once Android has taken the rotation.
+constexpr int kTurnLimitMs = 3000;
 // adbd comes up some seconds into the boot, the settings service later, and
 // then the rest of the boot.
 constexpr int kBootSyncTimeoutMs = 180000;
@@ -67,7 +68,8 @@ LeanRotateControl::LeanRotateControl(LeanTitleBar* titleBar,
                                      std::string adbServerPort,
                                      TargetGetter target,
                                      WindowRotator rotateWindow,
-                                     InitialRotation initialRotation)
+                                     InitialRotation initialRotation,
+                                     Notice notice)
     : QObject(titleBar),
       mTitleBar(titleBar),
       mAdb(std::move(adb)),
@@ -76,9 +78,18 @@ LeanRotateControl::LeanRotateControl(LeanTitleBar* titleBar,
               nullptr)),
       mTarget(std::move(target)),
       mRotateWindow(std::move(rotateWindow)),
-      mInitialRotation(std::move(initialRotation)) {
+      mInitialRotation(std::move(initialRotation)),
+      mNotice(std::move(notice)) {
     connect(mTitleBar->rotateButton(), &QPushButton::clicked, this,
             &LeanRotateControl::rotate);
+    mTurnLimit.setSingleShot(true);
+    connect(&mTurnLimit, &QTimer::timeout, this, [this] {
+        // Android has the rotation, but the app in front decides whether its
+        // picture follows.
+        rotationOver(leanText("The picture did not turn, the app may have only "
+                              "one orientation",
+                              "画面没有转，当前应用可能只有一个方向"));
+    });
 
     limitToStandardHandles(&mSave);
     connect(&mSave, &QProcess::errorOccurred, this,
@@ -97,11 +108,11 @@ LeanRotateControl::LeanRotateControl(LeanTitleBar* titleBar,
     if (mAdbServerPort.empty()) {
         mAdbUsable = false;
         mTitleBar->setRotateAvailable(
-                false, QString::fromUtf8("旋转屏幕：没有可用的 adb 服务，转不了"));
+                false, leanText("no adb server to use", "没有可用的 adb 服务"));
         return;
     }
     mTitleBar->setRotateAvailable(
-            false, QString::fromUtf8("旋转屏幕：等安卓开机完成"));
+            false, leanText("Android is starting", "等安卓开机完成"));
 }
 
 LeanRotateControl::~LeanRotateControl() {
@@ -113,10 +124,13 @@ LeanRotateControl::~LeanRotateControl() {
 void LeanRotateControl::waitForSave() {
     // The CLI waits up to 10 s for config.ini's lock and retries replacing
     // the file for up to 3 s. Allow it to exit before Qt destroys QProcess.
-    if (mSave.state() != QProcess::NotRunning &&
-        (!mSave.waitForFinished(15000) ||
-         mSave.exitStatus() != QProcess::NormalExit || mSave.exitCode() != 0)) {
-        dwarning("Rotate button: saving the instance orientation failed at shutdown");
+    // Finishing one may start the next.
+    while (mSave.state() != QProcess::NotRunning) {
+        if (!mSave.waitForFinished(15000) ||
+            mSave.exitStatus() != QProcess::NormalExit || mSave.exitCode() != 0) {
+            dwarning("Rotate button: saving the instance orientation failed at shutdown");
+            return;
+        }
     }
 }
 
@@ -128,7 +142,7 @@ void LeanRotateControl::checkAvailable() {
     if (!adb || adb->adbPath().empty()) {
         mAdbUsable = false;
         mTitleBar->setRotateAvailable(
-                false, QString::fromUtf8("旋转屏幕：没找到 adb，转不了"));
+                false, leanText("adb was not found", "没找到 adb"));
         return;
     }
     startBootSync();
@@ -204,6 +218,7 @@ void LeanRotateControl::rotate() {
     }
     args = tb::withAdbServerPort(mAdbServerPort, std::move(args));
     mRotating = true;
+    mTitleBar->setRotating(true);
     QPointer<LeanRotateControl> self(this);
     auto command = adb->runAdbCommand(
             args,
@@ -220,19 +235,49 @@ void LeanRotateControl::rotate() {
 }
 
 void LeanRotateControl::guestRotated(int to, bool portrait, bool success) {
+    // The display often turns before the command returns: displayTurned() has
+    // dealt with the click then.
     if (!success) {
-        mRotating = false;
         dwarning("Rotate button: the guest did not take the display rotation; "
                  "the window stays as it is");
+        if (mRotating) {
+            rotationOver(leanText("The screen did not rotate",
+                                  "没有转过来，画面保持原样"));
+        }
         return;
+    }
+    if (mRotating) {
+        mTurnLimit.start(kTurnLimitMs);
     }
     mRotateWindow(to);
-    const QString cli = qEnvironmentVariable("MODAVD_CLI");
-    if (cli.isEmpty()) {
-        // Older launchers support rotation for this boot only.
-        mRotating = false;
+    // Older launchers support rotation for this boot only.
+    if (!qEnvironmentVariableIsEmpty("MODAVD_CLI")) {
+        save({portrait, tb::guestUserRotation(to)});
+    }
+}
+
+void LeanRotateControl::displayTurned() {
+    if (mRotating) {
+        rotationOver({});
+    }
+}
+
+void LeanRotateControl::rotationOver(const QString& problem) {
+    mTurnLimit.stop();
+    mRotating = false;
+    mTitleBar->setRotating(false);
+    if (!problem.isEmpty() && mNotice) {
+        mNotice(problem);
+    }
+}
+
+// In the background: the next click need not wait for it.
+void LeanRotateControl::save(const Orientation& orientation) {
+    if (mSave.state() != QProcess::NotRunning) {
+        mUnsaved = orientation;
         return;
     }
+    const QString cli = qEnvironmentVariable("MODAVD_CLI");
     const QString root = qEnvironmentVariable("MODAVD_ROOT");
     const QString index = qEnvironmentVariable("MODAVD_INSTANCE_INDEX");
     if (!QDir::isAbsolutePath(cli) || !QDir::isAbsolutePath(root) ||
@@ -240,23 +285,25 @@ void LeanRotateControl::guestRotated(int to, bool portrait, bool success) {
         saveFinished(false);
         return;
     }
-    mTitleBar->setRotateAvailable(false, QString::fromUtf8("正在保存实例方向"));
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert(QStringLiteral("MODAVD_USER_ROTATION"),
-               QString::number(tb::guestUserRotation(to)));
+               QString::number(orientation.userRotation));
     mSave.setProcessEnvironment(env);
     mSave.start(cli, {QStringLiteral("__save-user-orientation"), root, index,
-                      portrait ? QStringLiteral("portrait")
-                               : QStringLiteral("landscape")});
+                      orientation.portrait ? QStringLiteral("portrait")
+                                           : QStringLiteral("landscape")});
 }
 
 void LeanRotateControl::saveFinished(bool success) {
-    mRotating = false;
-    mTitleBar->setRotateAvailable(true, QString());
+    if (const auto next = std::exchange(mUnsaved, std::nullopt)) {
+        save(*next);
+        return;
+    }
     if (!success) {
         dwarning("Rotate button: could not save the instance orientation");
-        auto* button = mTitleBar->rotateButton();
-        QToolTip::showText(button->mapToGlobal(QPoint(0, button->height())),
-                           QString::fromUtf8("屏幕已旋转，实例方向保存失败"), button);
+        if (mNotice) {
+            mNotice(leanText("Rotated, but the orientation was not saved",
+                             "屏幕已旋转，实例方向保存失败"));
+        }
     }
 }

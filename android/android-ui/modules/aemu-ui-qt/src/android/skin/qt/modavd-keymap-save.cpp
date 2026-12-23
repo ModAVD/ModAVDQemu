@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 #include "android/skin/qt/modavd-keymap-save.h"
+#include "android/skin/qt/lean-title-bar.h"
 #include "android/skin/qt/modavd-keymap.h"
 
 #include <QCoreApplication>
@@ -20,7 +21,6 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QLocale>
 #include <QProcess>
 #include <QSaveFile>
 #include <QTemporaryFile>
@@ -37,7 +37,7 @@ namespace modavd::keymap {
 namespace {
 
 QString message(const char* english, const char* chinese) {
-    return QString::fromUtf8(QLocale::system().language() == QLocale::Chinese ? chinese
+    return QString::fromUtf8(leanChinese() ? chinese
                                                                               : english);
 }
 

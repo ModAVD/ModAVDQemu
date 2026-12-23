@@ -295,6 +295,13 @@ public:
     bool isInZoomMode() const;
     bool isWindowMinimized() const { return mWindowIsMinimized; }
     ToolWindow* toolWindow() const;
+    // Whether a pressed key is for the title bar, not for the guest: a menu is
+    // open, or one of its tabs has the focus. And whether the key was pressed
+    // there: held on after the menu has closed, it still is not the guest's.
+    bool titleBarTakesKey(quint32 scancode, bool repeat);
+    bool titleBarTookKey(quint32 scancode) const;
+    // Says |text| over the top of the guest screen for some seconds.
+    void showLeanNotice(const QString& text);
     CarClusterWindow* carClusterWindow() const;
     CarClusterConnector* carClusterConnector() const;
 
@@ -555,6 +562,9 @@ public:
 #ifdef _WIN32
     bool handleGameFpsMenu(void* message, qintptr* result);
 #endif
+    // Whether Android's frame rate is drawn over the picture (Next only).
+    bool gameFpsShown() const;
+    void toggleGameFps();
     void initializeStreamer(std::string_view shm_handle,
                             StreamTransport transport = StreamTransport::MMAP);
 
@@ -575,7 +585,7 @@ private:
     bool mScreenMaskChanged = true;
     void updateScreenMask();
     // A screenshot was not saved: the full toolbar shows |dialogText| in a
-    // dialog, the lean one a short note in Chinese that blocks nothing.
+    // dialog, the lean one a short note that blocks nothing.
     void screenshotFailed(const QString& dialogText);
 
     static const std::string_view kRemoteDownloadsDir;
@@ -678,6 +688,7 @@ private:
     QRect mDeviceGeometry;
 
     std::unordered_set<int> mHeldModifiers;
+    std::unordered_set<quint32> mTitleBarKeys;
 
     // Host IME text mode state, see isHostImeTextMode().
     std::unique_ptr<HostImeTransport> mHostIme;

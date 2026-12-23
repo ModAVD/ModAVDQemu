@@ -51,6 +51,7 @@
 #include "android/xr-defines.h"
 #include "host-common/qt_ui_defs.h"
 
+class LeanRotateControl;
 class LeanTitleBar;
 class PostureSelectionDialog;
 class XrEnvironmentModeDialog;
@@ -230,6 +231,10 @@ private:
     virtual void hideEvent(QHideEvent* event) override;
     void rebuildBackingStoreIfStale();
     void createLeanTitleBar();
+#ifdef _WIN32
+    // The standalone Next window's own kind of title bar.
+    void createNextTitleBar(bool volumeShown);
+#endif
     // The title bar's rotate button (ModAVD#225), once the guest has taken
     // the display rotation: turns the window to the SkinRotation |rotation|.
     void rotateLeanWindow(int rotation);
@@ -252,6 +257,7 @@ private:
             mTouchpadWindow;
     std::unique_ptr<Ui::ToolControls> mToolsUi;
     LeanTitleBar* mLeanTitleBar = nullptr;
+    LeanRotateControl* mLeanRotate = nullptr;
     bool mWatchingLeanRotation = false;
     bool mStartedAdbStopProcess = false;
     ShortcutKeyStore<QtUICommand> mShortcutKeyStore;

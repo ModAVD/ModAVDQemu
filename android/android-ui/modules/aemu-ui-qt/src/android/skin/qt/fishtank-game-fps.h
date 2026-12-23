@@ -36,6 +36,20 @@ public:
         if (qgetenv("MODAVD_SHOW_FPS") == "1") toggle();
     }
 
+    bool enabled() const { return mEnabled; }
+
+    void toggle() {
+        mEnabled = !mEnabled;
+        if (mEnabled) {
+            mScreen->installEventFilter(this);
+            if (mScreen->window() != mScreen) mScreen->window()->installEventFilter(this);
+        } else {
+            mScreen->removeEventFilter(this);
+            if (mScreen->window() != mScreen) mScreen->window()->removeEventFilter(this);
+        }
+        reconcile();
+    }
+
     void paint(QPainter& p, const QRect& guest, qreal dpr, const QPaintEvent&) {
         if (!mRunning || mRate == guest_present_fps_wire::kUnknownRate || !p.isActive()) return;
         if (mBadge.isNull() || mBadge.devicePixelRatio() != dpr) renderBadge(dpr);
@@ -82,18 +96,6 @@ protected:
     }
 
 private:
-    void toggle() {
-        mEnabled = !mEnabled;
-        if (mEnabled) {
-            mScreen->installEventFilter(this);
-            if (mScreen->window() != mScreen) mScreen->window()->installEventFilter(this);
-        } else {
-            mScreen->removeEventFilter(this);
-            if (mScreen->window() != mScreen) mScreen->window()->removeEventFilter(this);
-        }
-        reconcile();
-    }
-
     void reconcile() {
         setRunning(mEnabled && mScreen->isVisible() && !mScreen->window()->isMinimized());
     }

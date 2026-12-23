@@ -169,8 +169,16 @@ public:
                     // Qt still receives system shortcuts such as Alt+F4.
                     return false;
                 }
+                const bool heldDown = (ev->lParam & (1 << 30)) != 0;
+                if (window && window->titleBarTakesKey(nativeScancode, heldDown)) {
+                    return false;
+                }
+                if (window && heldDown && window->titleBarTookKey(nativeScancode)) {
+                    if (result) *result = 0;
+                    return true;
+                }
                 if (window && window->routeKeymapScan(nativeScancode, true,
-                        (ev->lParam & (1 << 30)) != 0,
+                        heldDown,
                         ev->hwnd == reinterpret_cast<HWND>(window->hostImeKeyWindow()))) {
                     if (result) *result = 0;
                     return true;

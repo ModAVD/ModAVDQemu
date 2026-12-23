@@ -6,7 +6,8 @@ android_add_library(
   SOURCE_DIR src
   INCLUDES include
   SRC android/initial-window-scale.c android/instance-window-title.c
-      android/lean-title-bar-logic.cpp android/lean-window-frame.cpp)
+      android/lean-title-bar-logic.cpp android/lean-window-frame.cpp
+      android/next-title-bar-logic.cpp)
 
 android_add_test(
   TARGET aemu-ui-lean-window_unittests

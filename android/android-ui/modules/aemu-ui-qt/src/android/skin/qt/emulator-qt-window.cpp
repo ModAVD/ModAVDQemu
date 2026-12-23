@@ -127,7 +127,6 @@
 #include <QToolTip>
 #include <QTouchEvent>
 #include <QContextMenuEvent>
-#include <QLocale>
 #include <QWindow>
 #include <Qt>
 #include <QtCore>
@@ -1369,8 +1368,15 @@ void EmulatorQtWindow::focusOutEvent(QFocusEvent* event) {
         queueSkinEvent(std::move(skin_event));
     }
     mHeldModifiers.clear();
-    // Host IME text mode: releases of held keys may now go elsewhere.
+    // Releases of held keys may now go elsewhere, to a menu of the title bar
+    // for example: the guest must not keep them pressed.
+    const auto heldKeys = std::move(mHostImeHeld);
     mHostImeHeld.clear();
+    for (const auto& held : heldKeys) {
+        if (held.second.path == HostImePath::Raw) {
+            hostImeReleaseRawKey(held.second);
+        }
+    }
     QFrame::focusOutEvent(event);
 }
 
@@ -2327,6 +2333,16 @@ bool EmulatorQtWindow::handleGameFpsMenu(void* message, qintptr* result) {
     return mGameFps && mGameFps->nativeMenu(message, result);
 }
 #endif
+
+bool EmulatorQtWindow::gameFpsShown() const {
+    return mGameFps && mGameFps->enabled();
+}
+
+void EmulatorQtWindow::toggleGameFps() {
+    if (mGameFps) {
+        mGameFps->toggle();
+    }
+}
 
 void EmulatorQtWindow::initializeStreamer(std::string_view shm_handle,
                                           StreamTransport transport_type) {
@@ -3535,12 +3551,37 @@ void EmulatorQtWindow::screenshotFailed(const QString& dialogText) {
         showErrorDialog(dialogText, tr("Screenshot"));
         return;
     }
+    showLeanNotice(leanText("The screenshot was not saved", "截图没存上"));
+}
+
+void EmulatorQtWindow::showLeanNotice(const QString& text) {
+    LeanTitleBar* bar = mToolWindow ? mToolWindow->leanTitleBar() : nullptr;
+    if (bar && bar->showNotice(text)) {
+        return;
+    }
     // The lean window says it in a short note in the message overlay that goes
     // away by itself (ModAVD#231): no dialog to dismiss.
     constexpr int kNoticeMs = 4000;
-    mContainer.messageCenter().addMessage(QString::fromUtf8("截图没存上"),
-                                          Ui::OverlayMessageType::Error,
+    mContainer.messageCenter().addMessage(text, Ui::OverlayMessageType::Error,
                                           kNoticeMs);
+}
+
+bool EmulatorQtWindow::titleBarTakesKey(quint32 scancode, bool repeat) {
+    const LeanTitleBar* bar = mToolWindow ? mToolWindow->leanTitleBar() : nullptr;
+    const QWidget* focus = QApplication::focusWidget();
+    if (bar && (QApplication::activePopupWidget() ||
+                (focus && bar->isAncestorOf(focus)))) {
+        mTitleBarKeys.insert(scancode);
+        return true;
+    }
+    if (!repeat) {
+        mTitleBarKeys.erase(scancode);
+    }
+    return false;
+}
+
+bool EmulatorQtWindow::titleBarTookKey(quint32 scancode) const {
+    return mTitleBarKeys.count(scancode) != 0;
 }
 
 void EmulatorQtWindow::screenshot() {
@@ -4654,7 +4695,7 @@ bool EmulatorQtWindow::keymapHintsVisible() const {
 }
 
 QString EmulatorQtWindow::keymapStatus() const {
-    const bool zh = QLocale::system().language() == QLocale::Chinese;
+    const bool zh = leanChinese();
     return mKeymap ? mKeymap->status(zh) :
            zh ? QStringLiteral("未配置按键映射") : QStringLiteral("Key mapping unavailable");
 }

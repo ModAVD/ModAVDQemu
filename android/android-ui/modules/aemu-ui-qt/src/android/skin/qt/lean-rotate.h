@@ -15,9 +15,11 @@
 
 #include <QObject>
 #include <QProcess>
+#include <QTimer>
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 class LeanTitleBar;
@@ -57,13 +59,16 @@ public:
     using WindowRotator = std::function<void(int)>;
     // The SkinRotation the window started at.
     using InitialRotation = std::function<int()>;
+    // Tells the user what went wrong.
+    using Notice = std::function<void(const QString&)>;
 
     LeanRotateControl(LeanTitleBar* titleBar,
                       AdbGetter adb,
                       std::string adbServerPort,
                       TargetGetter target,
                       WindowRotator rotateWindow,
-                      InitialRotation initialRotation);
+                      InitialRotation initialRotation,
+                      Notice notice);
 
     ~LeanRotateControl() override;
 
@@ -73,25 +78,41 @@ public:
     // start's, which enables the button once Android has booted.
     void checkAvailable();
 
+    // The guest's display has turned, by the button or on its own.
+    void displayTurned();
+
 private:
     void startBootSync();
     void bootSyncDone(bool success);
     void rotate();
     void guestRotated(int to, bool portrait, bool success);
+    // The click is dealt with; |problem| is what to tell the user, if any.
+    void rotationOver(const QString& problem);
+
+    // The orientation the instance starts in next time.
+    struct Orientation {
+        bool portrait;
+        int userRotation;
+    };
+    void save(const Orientation& orientation);
     void waitForSave();
     void saveFinished(bool success);
 
     QProcess mSave;
+    // Taken on while another one was being saved.
+    std::optional<Orientation> mUnsaved;
     LeanTitleBar* mTitleBar;
     AdbGetter mAdb;
     std::string mAdbServerPort;
     TargetGetter mTarget;
     WindowRotator mRotateWindow;
     InitialRotation mInitialRotation;
+    Notice mNotice;
     // There is an adb server of the manager's to talk to.
     bool mAdbUsable = true;
     // The guest is at the start's display rotation and has booted.
     bool mReady = false;
-    // Keep clicks in order through the guest command and the config write.
+    // From a click until the picture has turned.
     bool mRotating = false;
+    QTimer mTurnLimit;
 };

@@ -131,7 +131,13 @@ endif()
 
 if(WINDOWS_MSVC_X86_64)
   target_sources(
-    aemu-ui-qt PRIVATE src/android/skin/qt/windows-boot-cover.cpp
+    aemu-ui-qt PRIVATE src/android/skin/qt/next-panel.cpp
+                       src/android/skin/qt/next-panel.h
+                       src/android/skin/qt/next-title-bar.cpp
+                       src/android/skin/qt/next-title-bar.h
+                       src/android/skin/qt/next-volume.cpp
+                       src/android/skin/qt/next-volume.h
+                       src/android/skin/qt/windows-boot-cover.cpp
                        src/android/skin/qt/windows-boot-cover.h
                        src/android/skin/qt/windows-lean-frame.cpp
                        src/android/skin/qt/windows-lean-frame.h

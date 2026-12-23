@@ -100,6 +100,9 @@
 #include "android/skin/qt/modavd-keymap-editor.h"
 #include "android/skin/qt/modavd-keymap-save.h"
 #include "android/skin/qt/lean-volume.h"
+#ifdef _WIN32
+#include "android/skin/qt/next-title-bar.h"
+#endif
 #include "android/skin/qt/posture-selection-dialog.h"
 #include "android/skin/qt/qt-settings.h"
 #include "android/skin/qt/qt-ui-commands.h"
@@ -233,9 +236,19 @@ bool ToolWindow::inWindowNav() {
 #endif
 }
 
+// The height of the lean window's title bar; the Next window has its own kind.
+static int leanTitleBarHeight() {
+#ifdef _WIN32
+    if (getConsoleAgents()->settings->android_cmdLineOptions()->grpc_ui) {
+        return NextTitleBar::kHeight;
+    }
+#endif
+    return LeanTitleBar::kHeight;
+}
+
 // static
 QSize ToolWindow::windowChrome() {
-    return inWindowNav() ? QSize(0, LeanTitleBar::kHeight) : QSize(0, 0);
+    return inWindowNav() ? QSize(0, leanTitleBarHeight()) : QSize(0, 0);
 }
 
 template <typename T>
@@ -997,8 +1010,16 @@ void ToolWindow::createLeanTitleBar() {
 #endif
     const bool volumeShown = android::lean_title_bar::volumeButtonShown(
             options->audio, noAudio);
-    mLeanTitleBar = new LeanTitleBar(mEmulatorWindow->containerWindow(),
-                                    volumeShown, modavd::keymap::hasEditorContext());
+#ifdef _WIN32
+    if (options->grpc_ui) {
+        createNextTitleBar(volumeShown);
+    }
+#endif
+    if (!mLeanTitleBar) {
+        mLeanTitleBar = new LeanTitleBar(mEmulatorWindow->containerWindow(),
+                                         volumeShown,
+                                         modavd::keymap::hasEditorContext());
+    }
     attachModavdKeymapEditor(mLeanTitleBar->keymapButton(), mEmulatorWindow);
     if (auto* stop = mLeanTitleBar->keymapStopButton()) {
         auto* window = mEmulatorWindow;
@@ -1013,7 +1034,7 @@ void ToolWindow::createLeanTitleBar() {
     }
     // Room for it from the start, before the guest screen is placed.
     mEmulatorWindow->containerWindow()->setLeanTitleBarHeight(
-            LeanTitleBar::kHeight);
+            leanTitleBarHeight());
 
     if (volumeShown) {
         EmulatorQtWindow* window = mEmulatorWindow;
@@ -1032,7 +1053,7 @@ void ToolWindow::createLeanTitleBar() {
     // orientation it started at (hw.initialOrientation) and the other one.
     {
         EmulatorQtWindow* window = mEmulatorWindow;
-        auto* rotate = new LeanRotateControl(
+        mLeanRotate = new LeanRotateControl(
                 mLeanTitleBar, [window] { return window->getAdbInterface(); },
                 window->adbServerPort(),
                 [window] {
@@ -1043,12 +1064,12 @@ void ToolWindow::createLeanTitleBar() {
                 [this](int to) { rotateLeanWindow(to); },
                 [window] {
                     return static_cast<int>(window->initialSkinRotation());
-                });
-        QTimer::singleShot(0, rotate, [rotate] { rotate->checkAvailable(); });
+                },
+                [window](const QString& text) { window->showLeanNotice(text); });
+        QTimer::singleShot(0, mLeanRotate, [this] { mLeanRotate->checkAvailable(); });
     }
 
     QPushButton* back = mLeanTitleBar->backButton();
-    back->setVisible(!mToolsUi->back_button->isHidden());
     QObject::connect(back, &QPushButton::pressed, this,
                      &ToolWindow::on_back_button_pressed);
     QObject::connect(back, &QPushButton::released, this,
@@ -1057,8 +1078,10 @@ void ToolWindow::createLeanTitleBar() {
     // AVDs whose home is in the all apps button (AllAppsForHomeTray) hide the
     // home button and keep that one.
     QPushButton* home = mLeanTitleBar->homeButton();
+    mLeanTitleBar->setNavigationShown(!mToolsUi->back_button->isHidden(),
+                                      !mToolsUi->home_button->isHidden() ||
+                                              !mToolsUi->all_apps_button->isHidden());
     if (mToolsUi->home_button->isHidden()) {
-        home->setVisible(!mToolsUi->all_apps_button->isHidden());
         QObject::connect(home, &QPushButton::pressed, this,
                          &ToolWindow::on_all_apps_button_pressed);
         QObject::connect(home, &QPushButton::released, this,
@@ -1086,6 +1109,25 @@ void ToolWindow::createLeanTitleBar() {
     positionLeanTitleBar();
 }
 
+#ifdef _WIN32
+void ToolWindow::createNextTitleBar(bool volumeShown) {
+    auto* bar = new NextTitleBar(mEmulatorWindow->containerWindow(), volumeShown,
+                                 modavd::keymap::hasEditorContext());
+    mLeanTitleBar = bar;
+    EmulatorQtWindow* window = mEmulatorWindow;
+    connect(bar, &NextTitleBar::screenshotRequested, window,
+            [window] { window->screenshot(); });
+    connect(bar, &NextTitleBar::frameRateToggled, window,
+            [window] { window->toggleGameFps(); });
+    bar->setFrameRateShown([window] { return window->gameFpsShown(); });
+    bar->setRotateNote([window] {
+        return window->width() > window->height()
+                       ? leanText("to portrait", "转为竖屏")
+                       : leanText("to landscape", "转为横屏");
+    });
+}
+#endif
+
 void ToolWindow::rotateLeanWindow(int rotation) {
     // The guest has taken the display rotation that goes with |rotation|:
     // the safe shutdown puts it back to the start's.
@@ -1110,7 +1152,11 @@ void ToolWindow::rotateLeanWindow(int rotation) {
             QString::fromStdString(port),
             QString::fromStdString(adb->serialString()), [this](int rotation) {
         const auto skin = static_cast<SkinRotation>((4 - rotation) % 4);
+        const bool turned = skin != mEmulatorWindow->skinRotation();
         mEmulatorWindow->followGuestRotation(skin);
+        if (turned) {
+            mLeanRotate->displayTurned();
+        }
     });
 }
 
@@ -1832,7 +1878,7 @@ void ToolWindow::dockMainWindow() {
         // This window stays hidden; the title bar is in the main window,
         // above the guest screen.
         if (auto* area = qobject_cast<EmulatorContainer*>(parentWidget())) {
-            area->setLeanTitleBarHeight(LeanTitleBar::kHeight);
+            area->setLeanTitleBarHeight(leanTitleBarHeight());
             positionLeanTitleBar();
         }
     } else if (leanToolbar()) {
