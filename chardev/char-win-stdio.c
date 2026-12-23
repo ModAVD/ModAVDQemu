@@ -78,6 +78,21 @@ static void win_stdio_wait_func(void *opaque)
     }
 }
 
+/*
+ * At the end of a file, on the null device and on a socket that the peer has
+ * closed, ReadFile() succeeds with 0 bytes every time.  Input can only follow
+ * such a read on a pipe, where it is a write of 0 bytes (reading fails once
+ * the other end is closed), and on a serial port, where it is a time-out.
+ * GetFileType() does not help because it reports sockets as pipes.
+ */
+static bool win_stdio_empty_read_is_eof(HANDLE handle)
+{
+    COMMTIMEOUTS timeouts;
+
+    return !GetNamedPipeInfo(handle, NULL, NULL, NULL, NULL) &&
+           !GetCommTimeouts(handle, &timeouts);
+}
+
 static DWORD WINAPI win_stdio_thread(LPVOID param)
 {
     WinStdioChardev *stdio = WIN_STDIO_CHARDEV(param);
@@ -89,11 +104,14 @@ static DWORD WINAPI win_stdio_thread(LPVOID param)
         /* Wait for one byte */
         ret = ReadFile(stdio->hStdIn, &stdio->win_stdio_buf, 1, &dwSize, NULL);
 
-        /* Exit in case of error, continue if nothing read */
+        /* Exit in case of error or end of input, continue if nothing read */
         if (!ret) {
             break;
         }
         if (!dwSize) {
+            if (win_stdio_empty_read_is_eof(stdio->hStdIn)) {
+                break;
+            }
             continue;
         }
 
@@ -112,7 +130,12 @@ static DWORD WINAPI win_stdio_thread(LPVOID param)
         }
     }
 
-    qemu_del_wait_object(stdio->hInputReadyEvent, NULL, NULL);
+    /*
+     * The chardev stays open: output does not depend on this thread.
+     * hInputReadyEvent is not signalled any more, but it stays registered
+     * until char_win_stdio_finalize().  The main loop uses its wait objects
+     * without a lock, so only the main thread may remove one.
+     */
     return 0;
 }
 
@@ -216,7 +239,11 @@ err2:
     CloseHandle(stdio->hInputReadyEvent);
     CloseHandle(stdio->hInputDoneEvent);
 err1:
-    qemu_del_wait_object(stdio->hStdIn, NULL, NULL);
+    /*
+     * Another chardev has the console if it could not be registered.  Keep
+     * char_win_stdio_finalize() from taking it away from there.
+     */
+    stdio->hStdIn = INVALID_HANDLE_VALUE;
     return false;
 }
 
@@ -225,9 +252,12 @@ static void char_win_stdio_finalize(Object *obj)
     WinStdioChardev *stdio = WIN_STDIO_CHARDEV(obj);
 
     if (stdio->hStdIn != INVALID_HANDLE_VALUE) {
+        /* Does nothing unless it is a console */
+        qemu_del_wait_object(stdio->hStdIn, NULL, NULL);
         SetConsoleMode(stdio->hStdIn, stdio->dwOldMode);
     }
     if (stdio->hInputReadyEvent != INVALID_HANDLE_VALUE) {
+        qemu_del_wait_object(stdio->hInputReadyEvent, NULL, NULL);
         CloseHandle(stdio->hInputReadyEvent);
     }
     if (stdio->hInputDoneEvent != INVALID_HANDLE_VALUE) {
