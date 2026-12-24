@@ -25,7 +25,10 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <thread>
 
@@ -84,11 +87,15 @@ public:
                     System::Pid* outChildPid,
                     const std::string& outputFilePath) override {
         mLastCommand = commandLine;
-        if (outExitCode) *outExitCode = 0;
+        ++mRuns;
+        if (outExitCode) *outExitCode = mFailures-- > 0 ? 1 : 0;
         return true;
     }
 
     std::vector<std::string> mLastCommand;
+    std::atomic_int mRuns{0};
+    // So many commands fail before one succeeds.
+    std::atomic_int mFailures{0};
 
 private:
     bool mSuccess;
@@ -364,6 +371,129 @@ TEST_F(AdbInterfaceTest, detectsWhenCustomPathIsTakenAway) {
     EXPECT_EQ(2, locator->mProbes);
     EXPECT_EQ(1, daemon->queries());
     EXPECT_TRUE(adb->isAdbVersionCurrent());
+}
+
+// The end of a command used to be noticed up to a second late.
+TEST_F(AdbInterfaceTest, reportsTheEndAtOnce) {
+    AdbTestSystem system;
+    auto adb = AdbInterface::Builder()
+                       .setLooper(mLooper)
+                       .setAdbLocator(new StaticAdbLocator({{"adb", 40}}))
+                       .setAdbDaemon(new FakeAdbDaemon())
+                       .build();
+
+    std::vector<std::thread::id> threads;
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 10; i++) {
+        std::promise<bool> ended;
+        auto cmd = adb->runAdbCommand(
+                {"shell", "sync"},
+                [&](const android::emulation::OptionalAdbCommandResult& result) {
+                    threads.push_back(std::this_thread::get_id());
+                    ended.set_value(result && result->exit_code == 0);
+                },
+                5000);
+        EXPECT_TRUE(ended.get_future().get());
+        while (cmd->inFlight()) {
+            std::this_thread::yield();
+        }
+    }
+    EXPECT_LT(std::chrono::steady_clock::now() - start,
+              std::chrono::seconds(2));
+
+    // All on the looper's thread.
+    for (const auto& id : threads) {
+        EXPECT_EQ(threads[0], id);
+    }
+    EXPECT_NE(std::this_thread::get_id(), threads[0]);
+}
+
+TEST_F(AdbInterfaceTest, cancelledCommandDoesNotReport) {
+    AdbTestSystem system;
+    auto adb = AdbInterface::Builder()
+                       .setLooper(mLooper)
+                       .setAdbLocator(new StaticAdbLocator({{"adb", 40}}))
+                       .setAdbDaemon(new FakeAdbDaemon())
+                       .build();
+
+    // Keeps the looper busy until the command is cancelled.
+    std::promise<void> cancelled;
+    mLooper->scheduleCallback(
+            [future = cancelled.get_future().share()] { future.wait(); });
+    bool reported = false;
+    auto cmd = adb->runAdbCommand(
+            {"shell", "sync"},
+            [&](const android::emulation::OptionalAdbCommandResult&) {
+                reported = true;
+            },
+            5000);
+    EXPECT_TRUE(cmd->inFlight());
+    cmd->cancel();
+    cancelled.set_value();
+    while (cmd->inFlight()) {
+        std::this_thread::yield();
+    }
+    EXPECT_FALSE(reported);
+}
+
+// The number of retries only covers the start of adb and of the device if they
+// do not follow each other at once.
+TEST_F(AdbInterfaceTest, pausesBeforeRetryingQueuedCommand) {
+    AdbTestSystem system;
+    system.mFailures = 1;
+    auto adb = AdbInterface::Builder()
+                       .setLooper(mLooper)
+                       .setAdbLocator(new StaticAdbLocator({{"adb", 40}}))
+                       .setAdbDaemon(new FakeAdbDaemon())
+                       .build();
+
+    std::promise<bool> ended;
+    const auto start = std::chrono::steady_clock::now();
+    adb->enqueueCommand(
+            {"shell", "true"},
+            [&](const android::emulation::OptionalAdbCommandResult& result) {
+                ended.set_value(result && result->exit_code == 0);
+            });
+    EXPECT_TRUE(ended.get_future().get());
+    EXPECT_EQ(2, system.mRuns);
+    EXPECT_GE(std::chrono::steady_clock::now() - start,
+              std::chrono::milliseconds(900));
+}
+
+TEST_F(AdbInterfaceTest, forgetsTheQueueWithTheInterface) {
+    AdbTestSystem system;
+    system.mFailures = 100;
+    const auto build = [this] {
+        return AdbInterface::Builder()
+                .setLooper(mLooper)
+                .setAdbLocator(new StaticAdbLocator({{"adb", 40}}))
+                .setAdbDaemon(new FakeAdbDaemon())
+                .build();
+    };
+    auto adb = build();
+    adb->enqueueCommand({"shell", "true"}, nullptr);
+    for (int i = 0; i < 200 && system.mRuns == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_EQ(1, system.mRuns);
+    // While the retry waits for its pause to end.
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    adb.reset();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    EXPECT_EQ(1, system.mRuns);
+
+    system.mFailures = 0;
+    adb = build();
+    std::promise<bool> ended;
+    adb->enqueueCommand(
+            {"shell", "true"},
+            [&](const android::emulation::OptionalAdbCommandResult& result) {
+                ended.set_value(result && result->exit_code == 0);
+            });
+    auto done = ended.get_future();
+    ASSERT_EQ(std::future_status::ready, done.wait_for(std::chrono::seconds(5)));
+    EXPECT_TRUE(done.get());
+    EXPECT_EQ(2, system.mRuns);
 }
 
 TEST_F(AdbInterfaceTest, useSerialNumberFromAgent) {

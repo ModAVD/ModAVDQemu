@@ -16,6 +16,7 @@
 
 #include <assert.h>    // for assert
 #include <algorithm>   // for all_of, find, max_element
+#include <atomic>      // for atomic_bool
 #include <fcntl.h>     // for O_CREAT, O_EXCL, O_RDONLY
 #include <inttypes.h>  // for PRId64
 #include <stdint.h>    // for int64_t
@@ -43,13 +44,14 @@
 #include "android/utils/file_io.h"
 
 #include "aemu/base/Uuid.h"                             // for Uuid
+#include "aemu/base/async/Looper.h"                     // for Looper
 #include "aemu/base/files/PathUtils.h"                  // for PathUtils
 #include "aemu/base/memory/LazyInstance.h"              // for LazyInstance
 #include "aemu/base/memory/ScopedPtr.h"                 // for ScopedCPtr
 #include "aemu/base/synchronization/Lock.h"             // for Lock, Auto...
 #include "android/base/system/System.h"                    // for System
 #include "aemu/base/threads/Async.h"                    // for AsyncThrea...
-#include "aemu/base/threads/ParallelTask.h"             // for ParallelTask
+#include "aemu/base/threads/Thread.h"                   // for Thread
 #include "android/cmdline-option.h"                        // for android_cm...
 #include "android/emulation/AdbHostServer.h"               // for AdbHostServer
 #include "android/emulation/ConfigDirs.h"                  // for ConfigDirs
@@ -61,7 +63,6 @@
 
 namespace android {
 namespace base {
-class Looper;
 class ScopedSocket;
 class SocketWaiter;
 class Version;
@@ -71,7 +72,6 @@ class Version;
 using android::base::AutoLock;
 using android::base::Looper;
 using android::base::Optional;
-using android::base::ParallelTask;
 using android::base::PathUtils;
 using android::base::RunOptions;
 using android::base::ScopedCPtr;
@@ -121,19 +121,20 @@ public:
     }
 
     // Returns true if the command is currently in the process of execution.
-    bool inFlight() const override { return static_cast<bool>(mTask); }
+    bool inFlight() const override { return mInFlight; }
 
     // Cancels the running command (has no effect if the command isn't running).
     void cancel() override { mCancelled = true; }
 
-    void start(int checkTimeoutMs = 1000) override;
+    // The end of the command is not looked for, so there is no interval to set.
+    void start(int /*checkTimeoutMs*/ = 1000) override;
 
 private:
     void taskFunction(OptionalAdbCommandResult* result);
-    void taskDoneFunction(const OptionalAdbCommandResult& result);
+    void taskDoneFunction();
 
     android::base::Looper* mLooper;
-    std::unique_ptr<base::ParallelTask<OptionalAdbCommandResult>> mTask;
+    OptionalAdbCommandResult mResult;
     ResultCallback mResultCallback;
     std::string mOutputFilePath;
     std::vector<std::string> mCommand;
@@ -141,6 +142,7 @@ private:
     bool mWantOutput;
     bool mCancelled = false;
     bool mFinished = false;
+    std::atomic_bool mInFlight{false};
     int mTimeoutMs;
 };
 
@@ -224,6 +226,8 @@ using AdbEntry = std::pair<std::string, Optional<int>>;
 class AdbInterfaceImpl final : public AdbInterface {
 public:
     friend AdbInterface::Builder;
+
+    ~AdbInterfaceImpl() override;
 
     bool isAdbVersionCurrent() const final {
         detectAdb();
@@ -343,19 +347,38 @@ struct AdbCommandQueueStatics {
 
 static base::LazyInstance<AdbCommandQueueStatics> sStatics = LAZY_INSTANCE_INIT;
 
+// The queue must not go on with an interface that is gone (only tests let go of
+// theirs), and the next one starts with an empty queue.
+AdbInterfaceImpl::~AdbInterfaceImpl() {
+    AutoLock lock(sStatics->adbLock);
+    if (sStatics->adbInterface == this) {
+        sStatics->adbInterface = nullptr;
+        sStatics->commandQueue = {};
+    }
+}
+
 static constexpr int INITIAL_ADB_RETRY_LIMIT =
         50;  // Max # retries for first ADB request
 static constexpr int SUBSEQUENT_ADB_RETRY_LIMIT =
         5;  // Max # retries for subsquent ADB requests
+// Without adb or a device yet a command fails at once, and the retries have to
+// last until both are there.
+static constexpr int ADB_RETRY_PAUSE_MS = 1000;
+
+// Send or resend the oldest queued ADB command. Call it with |adbLock| held.
+static void adbSendQueuedCommand();
 
 // This call-back is invoked when results are received from
 // a queued ADB command.
 // If this command succeeded, we send the next queued command.
 // If this command has failed a small number of times, we resend
-// it. If it has failed a large number of times, we discard it
-// and move on.
+// it after a pause. If it has failed a large number of times, we
+// discard it and move on.
 static void adbResultHandler(const OptionalAdbCommandResult& result) {
     AutoLock lock(sStatics->adbLock);
+    if (sStatics->commandQueue.empty()) {
+        return;  // Its interface is gone.
+    }
     if (--(sStatics->retryCountdown) <= 0 ||
         (result && (result->exit_code == 0))) {
         // Either this command was successful or we are
@@ -372,8 +395,20 @@ static void adbResultHandler(const OptionalAdbCommandResult& result) {
             return;
         }
         sStatics->retryCountdown = SUBSEQUENT_ADB_RETRY_LIMIT;
+    } else if (base::async([adb = sStatics->adbInterface] {
+                   base::Thread::sleepMs(ADB_RETRY_PAUSE_MS);
+                   AutoLock lock(sStatics->adbLock);
+                   if (sStatics->adbInterface == adb &&
+                       !sStatics->commandQueue.empty()) {
+                       adbSendQueuedCommand();
+                   }
+               })) {
+        return;
     }
-    // Send or resend an ADB command
+    adbSendQueuedCommand();
+}
+
+static void adbSendQueuedCommand() {
     sStatics->adbInterface->runAdbCommand(sStatics->commandQueue.front().first,
                                           adbResultHandler, 5000);
 }
@@ -680,33 +715,35 @@ AdbThroughExe::AdbThroughExe(Looper* looper,
     mCommand.insert(mCommand.end(), command.begin(), command.end());
 }
 
-void AdbThroughExe::start(int checkTimeoutMs) {
-    if (!mTask && !mFinished) {
+void AdbThroughExe::start(int /*checkTimeoutMs*/) {
+    if (!mInFlight && !mFinished) {
+        mInFlight = true;
+        mStart = System::get()->getUnixTimeUs();
         auto shared =
                 std::static_pointer_cast<AdbThroughExe>(shared_from_this());
-        mTask.reset(new ParallelTask<OptionalAdbCommandResult>(
-                mLooper,
-                [shared](OptionalAdbCommandResult* result) {
-                    shared->taskFunction(result);
-                },
-                [shared](const OptionalAdbCommandResult& result) {
-                    shared->taskDoneFunction(result);
-                },
-                checkTimeoutMs));
-        mTask->start();
-        mStart = System::get()->getUnixTimeUs();
+        auto done = [shared] { shared->taskDoneFunction(); };
+        // The command's own thread tells the looper that it has ended. Looking
+        // for the end from the looper would be late: the window waits for it,
+        // when it closes for the sync and after the start for the boot.
+        if (!base::async([shared, done] {
+                shared->taskFunction(&shared->mResult);
+                shared->mLooper->scheduleCallback(done);
+            })) {
+            mLooper->scheduleCallback(done);
+        }
     }
 }
 
-void AdbThroughExe::taskDoneFunction(const OptionalAdbCommandResult& result) {
+void AdbThroughExe::taskDoneFunction() {
     if (!mCancelled) {
-        mResultCallback(result);
+        mResultCallback(mResult);
     }
     mFinished = true;
-    // This may invalidate this object and clean it up.
-    // DO NOT reference any internal state from this class after this
-    // point.
-    mTask.reset();
+    // Let go of these here and not with the object, which can live longer and
+    // go away on another thread. The result deletes its output file.
+    mResultCallback = nullptr;
+    mResult.clear();
+    mInFlight = false;
 }
 
 void AdbThroughExe::taskFunction(OptionalAdbCommandResult* result) {

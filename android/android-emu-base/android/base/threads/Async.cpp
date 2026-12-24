@@ -14,12 +14,16 @@
 
 #include "aemu/base/threads/Async.h"
 
+#include "aemu/base/async/DefaultLooper.h"
 #include "aemu/base/async/ThreadLooper.h"
 #include "aemu/base/threads/FunctorThread.h"
-#include "android/base/system/System.h"
 #include "aemu/base/logging/Log.h"
 
+#include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <memory>
+#include <mutex>
 
 namespace android {
 namespace base {
@@ -44,6 +48,43 @@ public:
     }
 };
 
+// The looper of an AsyncThreadWithLooper. A DefaultLooper stops running when it
+// has nothing left to do, and then its thread waits here until another thread
+// schedules a callback.
+class WakeableLooper final : public DefaultLooper {
+public:
+    void scheduleCallback(TaskCallback&& callback) override {
+        std::lock_guard<std::mutex> lock(mMutex);
+        mCallbacks.push_back(std::move(callback));
+        // DefaultLooper keeps its tasks in a set, which has no order. So each
+        // task runs the oldest callback instead of one of its own.
+        DefaultLooper::scheduleCallback([this] { runOldestCallback(); });
+        mWake.notify_one();
+    }
+
+    // Returns when there is a callback to run, or after |timeout|: nobody
+    // tells about a timer that was started on another thread.
+    void waitForCallback(std::chrono::milliseconds timeout) {
+        std::unique_lock<std::mutex> lock(mMutex);
+        mWake.wait_for(lock, timeout, [this] { return !mCallbacks.empty(); });
+    }
+
+private:
+    void runOldestCallback() {
+        TaskCallback callback;
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            callback = std::move(mCallbacks.front());
+            mCallbacks.pop_front();
+        }
+        callback();
+    }
+
+    std::mutex mMutex;
+    std::condition_variable mWake;
+    std::deque<TaskCallback> mCallbacks;
+};
+
 }
 
 bool async(const ThreadFunctor& func, ThreadFlags flags) {
@@ -60,7 +101,7 @@ bool async(const ThreadFunctor& func, ThreadFlags flags) {
 
 class AsyncThreadWithLooper::Impl {
 public:
-    Impl() : mLooper(Looper::create()),
+    Impl() : mLooper(new WakeableLooper()),
              mThread([this] { threadFunc(); }) {
         mThread.start();
     }
@@ -71,7 +112,7 @@ public:
                [](void* opaque, Looper::Timer* timer) {
                    auto looper = static_cast<Looper*>(opaque);
                    looper->forceQuit();
-               }, mLooper);
+               }, static_cast<Looper*>(mLooper), Looper::ClockType::kHost);
 
         forceQuitTimer->startAbsolute(0);
 
@@ -87,13 +128,13 @@ private:
         ThreadLooper::setLooper(mLooper, true /* own */);
         while (!mQuitting) {
             mLooper->run();
-            System::get()->sleepMs(500);
+            mLooper->waitForCallback(std::chrono::milliseconds(500));
         }
     }
 
     bool mLooperObtained = false;
     FunctorThread mThread;
-    Looper* mLooper = nullptr;
+    WakeableLooper* mLooper = nullptr;
     bool mQuitting = false;
 };
 

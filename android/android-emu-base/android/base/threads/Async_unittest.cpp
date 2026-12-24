@@ -18,6 +18,11 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <future>
+#include <thread>
+#include <vector>
+
 namespace android {
 namespace base {
 
@@ -46,6 +51,49 @@ TEST(AsyncThreadWithLooper, Tasks) {
             fprintf(stderr, "%s: timer2\n", __func__);
         }, 0);
     timer2->startAbsolute(0);
+}
+
+// The thread sleeps when it has nothing to do. A callback has to wake it, and
+// not wait until it looks by itself.
+TEST(AsyncThreadWithLooper, CallbackWakesIdleThread) {
+    AsyncThreadWithLooper thread;
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 20; i++) {
+        std::promise<void> ran;
+        thread.getLooper()->scheduleCallback([&ran] { ran.set_value(); });
+        ran.get_future().wait();
+    }
+    EXPECT_LT(std::chrono::steady_clock::now() - start,
+              std::chrono::seconds(2));
+}
+
+TEST(AsyncThreadWithLooper, CallbacksRunInOrderOnOneThread) {
+    AsyncThreadWithLooper thread;
+    auto looper = thread.getLooper();
+    std::promise<void> blocked;
+    looper->scheduleCallback(
+            [future = blocked.get_future().share()] { future.wait(); });
+
+    // These pile up behind the first one.
+    std::vector<int> order;
+    std::vector<std::thread::id> threads;
+    for (int i = 0; i < 100; i++) {
+        looper->scheduleCallback([&order, &threads, i] {
+            order.push_back(i);
+            threads.push_back(std::this_thread::get_id());
+        });
+    }
+    std::promise<void> done;
+    looper->scheduleCallback([&done] { done.set_value(); });
+    blocked.set_value();
+    done.get_future().wait();
+
+    ASSERT_EQ(100u, order.size());
+    for (int i = 0; i < 100; i++) {
+        EXPECT_EQ(i, order[i]);
+        EXPECT_EQ(threads[0], threads[i]);
+    }
+    EXPECT_NE(std::this_thread::get_id(), threads[0]);
 }
 
 }  // namespace base
