@@ -168,6 +168,7 @@
 #include <windows.h>
 #include "android/skin/qt/modavd-keymap-save.h"
 #include "android/skin/qt/windows-boot-cover.h"
+#include "android/skin/qt/windows-seen-watch.h"
 #endif
 
 using android::base::AutoLock;
@@ -1336,6 +1337,9 @@ EmulatorQtWindow::~EmulatorQtWindow() {
         auto cleanup = std::move(mEngineExitCleanup);
         cleanup();
     }
+#ifdef _WIN32
+    mSeenWatch.reset();
+#endif
     if (mStreamer) {
         mStreamer.reset();
     }
@@ -2594,6 +2598,9 @@ void EmulatorQtWindow::initializeStreamer(std::string_view shm_handle,
             }
         });
     }
+    mSeenWatch = std::make_unique<WindowsSeenWatch>(
+            window(), [this] { updateStreamPaused(); });
+    mSeenWatch->start();
 #endif
     mStreamer->startStream();
 }
@@ -3057,6 +3064,9 @@ void EmulatorQtWindow::slot_clearInstance() {
         auto cleanup = std::move(mEngineExitCleanup);
         cleanup();
     }
+#ifdef _WIN32
+    mSeenWatch.reset();
+#endif
     if (mStreamer) {
         mStreamer.reset();
     }
@@ -3862,16 +3872,22 @@ void EmulatorQtWindow::hideEvent(QHideEvent*) {
 // follows the hideEvent() while the window is still minimized, and then none
 // comes when it is restored. So the window's state counts as well, and its
 // changes lead here, too.
+//
+// On Windows WindowsSeenWatch adds what Qt does not tell at all, such as a
+// window that the manager has hidden.
 void EmulatorQtWindow::updateStreamPaused() {
-    if (mStreamer) {
-        const bool pause = mGuestHidden || window()->isMinimized();
+    bool unseen = mGuestHidden || window()->isMinimized();
 #ifdef _WIN32
-        if (mFishtankView && pause != mFishtankView->paused) {
-            mFishtankView->paused = pause;
+    unseen = unseen || (mSeenWatch && !mSeenWatch->seen());
+#endif
+    if (mStreamer) {
+#ifdef _WIN32
+        if (mFishtankView && unseen != mFishtankView->paused) {
+            mFishtankView->paused = unseen;
             resetFishtankLayout();
         }
 #endif
-        mStreamer->setPaused(pause);
+        mStreamer->setPaused(unseen);
     }
 }
 

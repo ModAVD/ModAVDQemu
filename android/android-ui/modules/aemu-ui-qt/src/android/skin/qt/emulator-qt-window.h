@@ -79,6 +79,7 @@ class FishtankGameFps;
 class FishtankView;
 class MultiDisplayWidget;
 class SharedMemoryRenderer;
+class WindowsSeenWatch;
 namespace android {
 class DecoupledExitPolicy;
 class SafeShutdown;
@@ -608,6 +609,10 @@ private:
     std::unique_ptr<SharedStreamEmulator> mStreamer;
     // What Qt last told the guest screen: hideEvent() or showEvent().
     bool mGuestHidden = false;
+#ifdef _WIN32
+    // Knows when nobody can see the window without Qt noticing.
+    std::unique_ptr<WindowsSeenWatch> mSeenWatch;
+#endif
     std::atomic<uint32_t> mActiveDisplayId{0};
     QPixmap mScreenMaskPixmap;
     QPixmap mRotatedScreenMaskPixmap;

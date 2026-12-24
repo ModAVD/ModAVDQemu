@@ -1,0 +1,62 @@
+// Copyright 2026 qiyinxi
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+#pragma once
+
+#include <windows.h>
+
+#include <QAbstractNativeEventFilter>
+#include <QObject>
+#include <QTimer>
+
+#include <functional>
+
+#include "android/window-seen.h"
+
+class QWidget;
+
+// Notices when nobody can see a top-level window although Qt takes it for a
+// visible one: another program hid it. The manager does, for its boss key and
+// for silent automation. WindowSeen has the rule.
+//
+// Windows reports it, so nothing runs while the window can be seen.
+// On the UI thread.
+class WindowsSeenWatch final : public QObject, public QAbstractNativeEventFilter {
+public:
+    // |changed| is called whenever seen() has changed.
+    WindowsSeenWatch(QWidget* window, std::function<void()> changed);
+    ~WindowsSeenWatch() override;
+
+    void start();
+    bool seen() const { return mSeen.seen(); }
+
+    bool nativeEventFilter(const QByteArray& type, void* message,
+                           qintptr* result) override;
+
+protected:
+    bool eventFilter(QObject* target, QEvent* event) override;
+
+private:
+    // Takes over the present native window, if there is one.
+    void attach();
+    void readWindow();
+    void askAgain();
+    void report();
+
+    QWidget* const mWindow;
+    const std::function<void()> mChanged;
+    android::WindowSeen mSeen;
+    bool mReported = true;
+    HWND mHwnd = nullptr;
+    QTimer mAskAgain;
+};

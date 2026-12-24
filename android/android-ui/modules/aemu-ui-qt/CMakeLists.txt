@@ -143,7 +143,9 @@ if(WINDOWS_MSVC_X86_64)
                        src/android/skin/qt/windows-lean-frame.cpp
                        src/android/skin/qt/windows-lean-frame.h
                        src/android/skin/qt/windows-native-window.cpp
-                       src/android/skin/qt/windows-native-window.h)
+                       src/android/skin/qt/windows-native-window.h
+                       src/android/skin/qt/windows-seen-watch.cpp
+                       src/android/skin/qt/windows-seen-watch.h)
   target_link_libraries(aemu-ui-qt PUBLIC dirent-win32)
 
   # Target specific compiler flags for windows, since we include FFMPEG C
