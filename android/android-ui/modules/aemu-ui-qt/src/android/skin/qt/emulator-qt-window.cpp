@@ -1059,6 +1059,10 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
     setAttribute(Qt::WA_OpaquePaintEvent);
     setAttribute(Qt::WA_NoSystemBackground);
     setAttribute(Qt::WA_AcceptTouchEvents);
+    if (isDecoupledClient()) {
+        // Always on in this window, see keyReleaseEvent().
+        setMouseTracking(true);
+    }
 
     bool shortcutBool = false;
     if (!android::featurecontrol::isEnabled(
@@ -1768,6 +1772,13 @@ void EmulatorQtWindow::keyReleaseEvent(QKeyEvent* event) {
     }
 
     handleKeyEvent(kEventKeyUp, *event);
+
+    // skin_ui_process_events() turns mouse tracking on whenever it runs. In a
+    // decoupled client that is only when an event has come, so do not turn it
+    // off here: hovering would not reach the guest until then.
+    if (isDecoupledClient()) {
+        return;
+    }
 
     // If we enabled trackball mode, tell Qt to always forward mouse movement
     // events. Otherwise, Qt will forward them only when a button is pressed.

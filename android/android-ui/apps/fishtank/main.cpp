@@ -93,11 +93,9 @@ using android::control::interceptor::StdOutLoggingInterceptorFactory;
 AndroidOptions sOpts[1];
 
 void messagePump(int, char**) {
-    // Every queued event, the quit event too, wakes the pump. The time-out is
-    // for what nobody signals: each key release turns mouse tracking off in
-    // EmulatorQtWindow::keyReleaseEvent(), and only the next round of
-    // skin_ui_process_events() turns it on again.
-    constexpr auto kIdleRound = std::chrono::milliseconds(10);
+    // Every queued event, the quit event too, wakes the pump. Nothing counts
+    // on the time-out, it is a safety net.
+    constexpr auto kIdleRound = std::chrono::seconds(1);
     auto window = emulator_window_get();
     emulator_window_refresh(window);
     while (!window->done) {
