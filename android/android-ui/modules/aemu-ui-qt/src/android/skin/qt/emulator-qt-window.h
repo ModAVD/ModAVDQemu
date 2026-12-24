@@ -23,6 +23,7 @@
 #include "android/wheel-finger.h"
 #include "android/metrics/PeriodicReporter.h"
 #include "android/settings-agent.h"
+#include "android/skin/event-queue.h"
 #include "android/skin/event.h"
 #include "android/skin/image.h"
 // #include "android/skin/qt/car-cluster-window.h"
@@ -55,6 +56,7 @@
 #include <QWidget>
 
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -248,6 +250,9 @@ public:
     void handleTouchPoints(const QTouchEvent& touchEvents,
                            uint32_t displayId = 0);
     void pollEvent(SkinEvent* event, bool* hasEvent);
+    // For the thread that polls events, see SkinEventQueue.
+    void paceMouseMoves(std::chrono::nanoseconds interval);
+    std::chrono::nanoseconds planNextPoll(std::chrono::nanoseconds idle);
 
     // The skin code asks for a cursor on every move of a held mouse, from its
     // own thread. Returns whether it is another one than last time, or the
@@ -730,7 +735,7 @@ private:
     QPixmap mScaledBackingImage;
     bool mBackingBitmapChanged = true;
 
-    std::deque<SkinEvent> mSkinEventQueue;
+    SkinEventQueue mSkinEventQueue;
     std::mutex mSkinEventQueueMtx;
 
     static constexpr int kSkinCursorUnknown = -2;

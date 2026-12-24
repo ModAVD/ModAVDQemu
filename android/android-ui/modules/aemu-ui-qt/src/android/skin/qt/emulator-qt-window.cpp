@@ -3295,14 +3295,19 @@ void EmulatorQtWindow::slot_isWindowOffScreen(bool* out_value,
 }
 
 void EmulatorQtWindow::pollEvent(SkinEvent* event, bool* hasEvent) {
-    std::unique_lock<std::mutex> lock(mSkinEventQueueMtx);
-    if (mSkinEventQueue.empty()) {
-        *hasEvent = false;
-    } else {
-        *event = mSkinEventQueue.front();
-        mSkinEventQueue.pop_front();
-        *hasEvent = true;
-    }
+    const std::lock_guard<std::mutex> lock(mSkinEventQueueMtx);
+    *hasEvent = mSkinEventQueue.poll(event, SkinEventQueue::Clock::now());
+}
+
+void EmulatorQtWindow::paceMouseMoves(std::chrono::nanoseconds interval) {
+    const std::lock_guard<std::mutex> lock(mSkinEventQueueMtx);
+    mSkinEventQueue.paceMoves(interval);
+}
+
+std::chrono::nanoseconds EmulatorQtWindow::planNextPoll(
+        std::chrono::nanoseconds idle) {
+    const std::lock_guard<std::mutex> lock(mSkinEventQueueMtx);
+    return mSkinEventQueue.planNextPoll(SkinEventQueue::Clock::now(), idle);
 }
 
 void EmulatorQtWindow::queueSkinEvent(SkinEvent event) {
@@ -3313,43 +3318,14 @@ void EmulatorQtWindow::queueSkinEvent(SkinEvent event) {
                     : kNullopt;
 
     const std::lock_guard<std::mutex> lock(mSkinEventQueueMtx);
-    const bool firstEvent = mSkinEventQueue.empty();
-
-    // For the following events, only the "last" example of said event
-    // matters, so ensure that there is only one of them in the queue at a
-    // time. Additionaly the screen changed event processing is very slow,
-    // so let's not generate too many of them.
-    bool replaced = false;
-
-    switch (eventType) {
-        case kEventScrollBarChanged:
-        case kEventZoomedWindowResized:
-        case kEventScreenChanged: {
-            const auto i =
-                    std::find_if(mSkinEventQueue.begin(), mSkinEventQueue.end(),
-                                 [eventType](const SkinEvent& ev) {
-                                     return ev.type == eventType;
-                                 });
-            if (i != mSkinEventQueue.end()) {
-                *i = std::move(event);
-                replaced = true;
-            }
-        } break;
-
-        default:
-            break;
-    }
-
-    if (!replaced) {
-        mSkinEventQueue.push_back(std::move(event));
-    }
+    const bool wakePoller = mSkinEventQueue.push(event);
 
     const auto uiAgent = mToolWindow->getUiEmuAgent();
-    if (firstEvent && uiAgent && uiAgent->userEvents &&
+    if (wakePoller && uiAgent && uiAgent->userEvents &&
         uiAgent->userEvents->onNewUserEvent) {
         // We know that as soon as emulator starts processing user events
         // it processes them until there are none. So we should only notify it
-        // if this event is the first one.
+        // if this event is the first one, or the ones before it are held back.
         uiAgent->userEvents->onNewUserEvent();
     }
 

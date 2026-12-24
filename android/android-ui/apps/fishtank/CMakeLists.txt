@@ -408,6 +408,17 @@ android_add_test(
   SRC agents/ime_agent_unittest.cpp
   DEPS fishtank-ime gmock_main)
 
+# The window's event queue and the signal for the message pump are headers only.
+android_add_test(
+  TARGET fishtank-event-pump_unittest
+  SRC agents/user_event_pump_unittest.cpp
+  DEPS aemu-host-common.headers gmock_main)
+target_include_directories(
+  fishtank-event-pump_unittest
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+          ${CMAKE_CURRENT_SOURCE_DIR}/../../modules/aemu-ui-common/include
+          ${ANDROID_QEMU2_TOP_DIR}/android/android-emu-base)
+
 android_add_test(
   TARGET fishtank_unittests
   SRC grpc/FishtankGrpcServer_unittest.cpp

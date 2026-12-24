@@ -93,13 +93,22 @@ using android::control::interceptor::StdOutLoggingInterceptorFactory;
 AndroidOptions sOpts[1];
 
 void messagePump(int, char**) {
-    // Every queued event, the quit event too, wakes the pump. Nothing counts
-    // on the time-out, it is a safety net.
+    // Every queued event, the quit event too, wakes the pump, except mouse
+    // moves that follow the last one too soon: it comes back for those by
+    // itself (see SkinEventQueue). Nothing counts on the idle time-out, it is
+    // a safety net.
     constexpr auto kIdleRound = std::chrono::seconds(1);
+    constexpr auto kMoveInterval = std::chrono::milliseconds(4);
     auto window = emulator_window_get();
+    // Not gone before this thread has ended, see slot_clearInstance().
+    auto qtWindow = EmulatorQtWindow::getInstance();
+    auto& signal = android::fishtank::gUserEventSignal;
+    if (signal.isPrecise()) {
+        qtWindow->paceMouseMoves(kMoveInterval);
+    }
     emulator_window_refresh(window);
     while (!window->done) {
-        android::fishtank::gUserEventSignal.waitFor(kIdleRound);
+        signal.waitFor(qtWindow->planNextPoll(kIdleRound));
         emulator_window_refresh(window);
     }
 }
