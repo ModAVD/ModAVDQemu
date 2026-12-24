@@ -5912,6 +5912,12 @@ void EmulatorQtWindow::checkAdbVersionAndWarn() {
     if (getConsoleAgents()->settings->is_fuchsia())
         return;
 
+    // The separate window program was given the adb of its SDK. The warnings
+    // are about the one that would be detected, which it does not use, and
+    // detecting would hold up this thread just as the window appears.
+    if (isDecoupledClient() && (*mAdbInterface)->hasCustomAdbPath())
+        return;
+
     QSettings settings;
     if (!(*mAdbInterface)->isAdbVersionCurrent() &&
         settings.value(Ui::Settings::AUTO_FIND_ADB, true).toBool()) {

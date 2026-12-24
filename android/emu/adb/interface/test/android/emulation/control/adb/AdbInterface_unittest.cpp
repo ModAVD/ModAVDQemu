@@ -295,6 +295,77 @@ TEST_F(AdbInterfaceTest, minimumProtocolIsCurrent) {
     EXPECT_TRUE(adb->isAdbVersionCurrent());
 }
 
+class CountingAdbLocator : public StaticAdbLocator {
+public:
+    using StaticAdbLocator::StaticAdbLocator;
+
+    Optional<int> getAdbProtocolVersion(std::string_view adbPath) override {
+        ++mProbes;
+        return StaticAdbLocator::getAdbProtocolVersion(adbPath);
+    }
+
+    int mProbes = 0;
+};
+
+TEST_F(AdbInterfaceTest, detectsAtOnceWithoutCustomPath) {
+    auto locator = new CountingAdbLocator({{"a", 41}});
+    auto adb = AdbInterface::Builder()
+                       .setLooper(mLooper)
+                       .setAdbLocator(locator)
+                       .setAdbDaemon(new FakeAdbDaemon())
+                       .build();
+
+    EXPECT_EQ(1, locator->mProbes);
+    EXPECT_FALSE(adb->hasCustomAdbPath());
+
+    // One that comes later does not bring the detection back.
+    adb->setCustomAdbPath("custom");
+    EXPECT_TRUE(adb->hasCustomAdbPath());
+    EXPECT_EQ("custom", adb->adbPath());
+    EXPECT_EQ("a", adb->detectedAdbPath());
+    EXPECT_EQ(1, locator->mProbes);
+}
+
+TEST_F(AdbInterfaceTest, customPathPutsDetectionOff) {
+    auto locator = new CountingAdbLocator({{"a", 41}, {"b", 41}});
+    auto adb = AdbInterface::Builder()
+                       .setLooper(mLooper)
+                       .setAdbLocator(locator)
+                       .setAdbDaemon(new FakeAdbDaemon())
+                       .setCustomAdbPath("custom")
+                       .build();
+
+    EXPECT_TRUE(adb->hasCustomAdbPath());
+    EXPECT_EQ("custom", adb->adbPath());
+    EXPECT_EQ(0, locator->mProbes);
+
+    // Asked for: found once, and the custom path stays the one to use.
+    EXPECT_TRUE(adb->isAdbVersionCurrent());
+    EXPECT_EQ("a", adb->detectedAdbPath());
+    EXPECT_EQ("custom", adb->adbPath());
+    EXPECT_EQ(2, locator->mProbes);
+}
+
+TEST_F(AdbInterfaceTest, detectsWhenCustomPathIsTakenAway) {
+    auto locator = new CountingAdbLocator({{"v1", 40}, {"v2", 41}});
+    auto daemon = new FakeAdbDaemon();
+    daemon->setProtocolVersion(android::base::makeOptional(41));
+    auto adb = AdbInterface::Builder()
+                       .setLooper(mLooper)
+                       .setAdbLocator(locator)
+                       .setAdbDaemon(daemon)
+                       .setCustomAdbPath("custom")
+                       .build();
+    EXPECT_EQ(0, daemon->queries());
+
+    adb->setCustomAdbPath("");
+    EXPECT_FALSE(adb->hasCustomAdbPath());
+    EXPECT_EQ("v2", adb->adbPath());
+    EXPECT_EQ(2, locator->mProbes);
+    EXPECT_EQ(1, daemon->queries());
+    EXPECT_TRUE(adb->isAdbVersionCurrent());
+}
+
 TEST_F(AdbInterfaceTest, useSerialNumberFromAgent) {
     AdbTestSystem system;
     auto daemon = new FakeAdbDaemon();

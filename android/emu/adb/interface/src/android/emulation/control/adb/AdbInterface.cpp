@@ -22,6 +22,7 @@
 #include <cstdio>      // for printf
 #include <fstream>     // for fstream
 #include <limits>      // for numeric_li...
+#include <mutex>       // for call_once
 #include <queue>       // for queue
 #include <sstream>     // for basic_stri...
 #include <string>      // for string
@@ -224,13 +225,21 @@ class AdbInterfaceImpl final : public AdbInterface {
 public:
     friend AdbInterface::Builder;
 
-    bool isAdbVersionCurrent() const final { return mAdbVersionCurrent; }
+    bool isAdbVersionCurrent() const final {
+        detectAdb();
+        return mAdbVersionCurrent;
+    }
 
     void setCustomAdbPath(const std::string& path) final {
         mCustomAdbPath = path;
     }
 
-    const std::string& detectedAdbPath() const final { return mAutoAdbPath; }
+    bool hasCustomAdbPath() const final { return !mCustomAdbPath.empty(); }
+
+    const std::string& detectedAdbPath() const final {
+        detectAdb();
+        return mAutoAdbPath;
+    }
 
     const std::string& adbPath() final;
 
@@ -251,18 +260,24 @@ public:
 private:
     explicit AdbInterfaceImpl(Looper* looper,
                               AdbLocator* locator,
-                              AdbDaemon* daemon);
-    void discoverAdbInstalls();
-    void selectAdbPath();
+                              AdbDaemon* daemon,
+                              const std::string& customAdbPath);
+    // Finds and selects an adb the first time it is called. Returns true if
+    // this was the call that did it.
+    bool detectAdb() const;
+    void discoverAdbInstalls() const;
+    void selectAdbPath() const;
 
     Looper* mLooper;
     std::unique_ptr<AdbLocator> mLocator;
     std::unique_ptr<AdbDaemon> mDaemon;
-    std::string mAutoAdbPath;
     std::string mCustomAdbPath;
     std::string mSerialString;
-    std::vector<AdbEntry> mAvailableAdbInstalls;
-    bool mAdbVersionCurrent = false;
+    // What detectAdb() found.
+    mutable std::once_flag mDetectOnce;
+    mutable std::string mAutoAdbPath;
+    mutable std::vector<AdbEntry> mAvailableAdbInstalls;
+    mutable bool mAdbVersionCurrent = false;
 };
 
 // static
@@ -288,12 +303,26 @@ AdbInterface* AdbInterface::createGlobal(Looper* looper) {
 
 // static
 AdbInterface* AdbInterface::createGlobalOwnThread() {
-    if (sAdbInterface)
+    return createGlobalOwnThread(std::string());
+}
+
+// static
+AdbInterface* AdbInterface::createGlobalOwnThread(
+        const std::string& customAdbPath) {
+    if (sAdbInterface) {
+        if (!customAdbPath.empty()) {
+            sAdbInterface->setCustomAdbPath(customAdbPath);
+        }
         return sAdbInterface;
+    }
 
     sAdbInterfaceThread = new android::base::AsyncThreadWithLooper();
-
-    return createGlobal(sAdbInterfaceThread->getLooper());
+    sAdbInterface = AdbInterface::Builder()
+                            .setLooper(sAdbInterfaceThread->getLooper())
+                            .setCustomAdbPath(customAdbPath)
+                            .build()
+                            .release();
+    return sAdbInterface;
 }
 
 // static
@@ -428,12 +457,25 @@ std::unique_ptr<AdbInterface> AdbInterface::Builder::build() {
     }
 
     AdbInterface* adb = new AdbInterfaceImpl(mLooper, mLocator.release(),
-                                             mDaemon.release());
+                                             mDaemon.release(), mCustomAdbPath);
     return std::unique_ptr<AdbInterface>(adb);
 }
 
+bool AdbInterfaceImpl::detectAdb() const {
+    bool detected = false;
+    std::call_once(mDetectOnce, [this, &detected] {
+        if (!getConsoleAgents()->settings->android_qemu_mode()) {
+            return;
+        }
+        discoverAdbInstalls();
+        selectAdbPath();
+        detected = true;
+    });
+    return detected;
+}
+
 // Discovers which adb executables are available.
-void AdbInterfaceImpl::discoverAdbInstalls() {
+void AdbInterfaceImpl::discoverAdbInstalls() const {
     // Use the same probe to validate the executable and remember its
     // protocol. A failed or unparseable 'adb version' is not a usable adb.
     for (auto& install : mLocator->availableAdb()) {
@@ -447,11 +489,14 @@ const std::string& AdbInterfaceImpl::adbPath() {
     if (!mCustomAdbPath.empty())
         return mCustomAdbPath;
 
-    selectAdbPath();
+    // Selecting can ask the adb server, so not twice in a row.
+    if (!detectAdb()) {
+        selectAdbPath();
+    }
     return mAutoAdbPath;
 }
 
-void AdbInterfaceImpl::selectAdbPath() {
+void AdbInterfaceImpl::selectAdbPath() const {
     // Running without ADB! I too like to live on the edge.
     if (mAvailableAdbInstalls.empty()) {
         return;
@@ -503,13 +548,15 @@ void AdbInterfaceImpl::selectAdbPath() {
 
 AdbInterfaceImpl::AdbInterfaceImpl(Looper* looper,
                                    AdbLocator* locator,
-                                   AdbDaemon* daemon)
-    : mLooper(looper), mLocator(locator), mDaemon(daemon) {
-    if (!getConsoleAgents()->settings->android_qemu_mode()) {
-        return;
+                                   AdbDaemon* daemon,
+                                   const std::string& customAdbPath)
+    : mLooper(looper),
+      mLocator(locator),
+      mDaemon(daemon),
+      mCustomAdbPath(customAdbPath) {
+    if (mCustomAdbPath.empty()) {
+        detectAdb();
     }
-    discoverAdbInstalls();
-    selectAdbPath();
 }
 
 AdbCommandPtr AdbInterfaceImpl::runAdbCommand(

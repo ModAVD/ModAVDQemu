@@ -303,13 +303,13 @@ static void setupEnvFromDiscovery(const std::string& discovery_file,
             // getConsoleAgents()->settings->set_android_base_port(consolePort);
 
             // Attempt to initialize the AdbInterface singleton to use the adb binary from
-            // $ANDROID_SDK_ROOT/platform-tools.
-            auto* adb = android::emulation::AdbInterface::createGlobalOwnThread();
+            // $ANDROID_SDK_ROOT/platform-tools. Known from the start, it saves looking for
+            // others, which would run "adb version" here before the window can open.
+            std::string adbPath = resolveAdbPathFromSdkRoot();
+            auto* adb = android::emulation::AdbInterface::createGlobalOwnThread(adbPath);
             adb->setSerialNumberPort(serialPort);
 
-            std::string adbPath = resolveAdbPathFromSdkRoot();
             if (!adbPath.empty()) {
-                adb->setCustomAdbPath(adbPath);
                 LOG(INFO) << "Fishtank local ADB configured to: " << adbPath
                           << " targeting: emulator-" << serialPort;
             }

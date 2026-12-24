@@ -95,6 +95,9 @@ public:
     // Setup a custom adb path.
     virtual void setCustomAdbPath(const std::string& path) = 0;
 
+    // Returns true if a custom adb path is set, so the detected one is not used.
+    virtual bool hasCustomAdbPath() const { return false; }
+
     // Returns the automatically detected path to adb
     virtual const std::string& detectedAdbPath() const = 0;
 
@@ -139,6 +142,10 @@ public:
     static AdbInterface* createGlobal(android::base::Looper* looper);
     // createGlobal, but doesn't hang the UI thread for long running adb operations
     static AdbInterface* createGlobalOwnThread();
+    // The same with a custom adb path from the start, unless it is empty. See
+    // Builder::setCustomAdbPath().
+    static AdbInterface* createGlobalOwnThread(
+            const std::string& customAdbPath);
     static AdbInterface* getGlobal();
 };
 
@@ -179,6 +186,13 @@ public:
         mDaemon.reset(daemon);
         return *this;
     }
+    // Detecting adb runs "adb version" on every adb that is found, on the
+    // thread that builds the interface. With a custom path it waits until
+    // somebody asks what was detected, or takes the custom path away.
+    Builder& setCustomAdbPath(const std::string& path) {
+        mCustomAdbPath = path;
+        return *this;
+    }
 
     std::unique_ptr<AdbInterface> build();
 
@@ -186,6 +200,7 @@ private:
     android::base::Looper* mLooper;
     std::unique_ptr<AdbLocator> mLocator;
     std::unique_ptr<AdbDaemon> mDaemon;
+    std::string mCustomAdbPath;
 };
 
 }  // namespace emulation
