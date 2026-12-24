@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-#include "explicit-render-dlss-consumer.h"
+#include <memory>
+struct ID3D12Device;
+struct ID3D12GraphicsCommandList;
 #include "explicit-render-present-ipc.h"
 #include <functional>
 #include <optional>
 
 namespace modavd::frame_inputs {
+struct RendererGpuLease;
+struct RendererSdkResources;
 // Construct only by the launcher-authenticated receiver after validated
 // actual transfer ownership and monotonic same-post token. The packet's
 // local HANDLEs are receiver-owned duplicates, never guest pointer values.

@@ -11,6 +11,7 @@
 #ifdef MODAVD_HOST_DLSS_SR
 #include "host-dlss-sr.h"
 #include "explicit-render-input-frame.h"
+#include "explicit-render-dlss-consumer.h"
 #include "host-sr-scene-change.h"
 #include "sl_dlss.h"
 #endif
@@ -267,8 +268,7 @@ struct modavd::DlssHostPresenter::Impl{
         frame_inputs::ipc::Disposition::Presented:frame_inputs::ipc::Disposition::Rejected))
       throw std::runtime_error("renderer retirement acknowledgement rejected");
   if(slot.rendererPresented&&!explicitReported){
-   fprintf(stderr,"HOST_DLSS_EXPLICIT status=gpu_retired real_depth=1 real_motion=1 jitter=(%.4f,%.4f) raw=%ux%u output=%ux%u
-",
+   fprintf(stderr,"HOST_DLSS_EXPLICIT status=gpu_retired real_depth=1 real_motion=1 jitter=(%.4f,%.4f) raw=%ux%u output=%ux%u\n",
           m.jitterX,m.jitterY,m.renderWidth,m.renderHeight,m.outputWidth,m.outputHeight);
    explicitReported=true;
   }

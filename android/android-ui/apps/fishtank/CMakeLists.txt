@@ -38,6 +38,15 @@ if(WIN32)
     app-tabs/modavd-app-tasks.cpp)
 endif()
 
+# The private renderer-input receiver exists only when the actual SDK consumer
+# is compiled. Do not mark/no-SDK builds as supporting this transport.
+if(WIN32 AND EXISTS "${MODAVD_HOST_FRAMEGEN_DLSS_SDK_ROOT}/include/sl_dlss_g.h"
+         AND EXISTS "${MODAVD_HOST_FRAMEGEN_DLSS_SDK_ROOT}/include/sl_dlss.h")
+  target_compile_definitions(fishtank PRIVATE MODAVD_EXPLICIT_RENDERER_INPUT=1)
+  if(MSVC)
+    set_source_files_properties(main.cpp PROPERTIES COMPILE_OPTIONS "/EHsc;/U_HAS_EXCEPTIONS;/U_NO_EXCEPTIONS")
+  endif()
+endif()
 target_compile_options(fishtank PRIVATE -Wmissing-field-initializers -Werror=missing-field-initializers)
 
 if(APPLE)

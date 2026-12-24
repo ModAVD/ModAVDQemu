@@ -51,7 +51,12 @@ target_include_directories(
 target_compile_definitions(modem_simulator_lib PRIVATE -DGOLDFISH_SPECIFIC)
 
 # Exceptions and typeinfo for this target.
-target_compile_options(modem_simulator_lib PRIVATE "-fexceptions")
+if(MSVC)
+  # clang-cl ignores the GNU driver spelling; jsoncpp throws on this target.
+  target_compile_options(modem_simulator_lib PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/EHsc>")
+else()
+  target_compile_options(modem_simulator_lib PRIVATE "-fexceptions")
+endif()
 
 if(WINDOWS_MSVC_X86_64 AND CROSSCOMPILE)
   # Workaround for the clang-cl driver

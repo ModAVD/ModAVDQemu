@@ -57,7 +57,7 @@
 #include "android/utils/string.h"  // for str_reset
 #include "android/utils/system.h"
 #include "agents/engine_watcher.h"
-#ifdef _WIN32
+#ifdef MODAVD_EXPLICIT_RENDERER_INPUT
 #include "agents/explicit-present-receiver.h"
 #pragma section(".mdpr", read)
 extern "C" __declspec(allocate(".mdpr")) const char modavd_fishtank_present_protocol[8] = "MAVDPR1";
@@ -564,6 +564,8 @@ extern "C" int modavdHostFgCapabilitiesJson();
 int main(int argc, char* argv[]) {
 #ifdef _WIN32
     if(argc==2&&strcmp(argv[1],"--host-fg-capabilities-json")==0)return modavdHostFgCapabilitiesJson();
+#endif
+#ifdef MODAVD_EXPLICIT_RENDERER_INPUT
     // Consume inherited ends before Qt/other child processes can inherit them.
     std::shared_ptr<android::fishtank::ExplicitPresentReceiver> presentReceiver =
             android::fishtank::ExplicitPresentReceiver::open();
@@ -767,7 +769,7 @@ int main(int argc, char* argv[]) {
     LOG(INFO) << "Spawn winsys loop";
     skin_winsys_spawn_thread(false, &messagePump, 0, nullptr);
     skin_winsys_report_entering_main_loop();
-#ifdef _WIN32
+#ifdef MODAVD_EXPLICIT_RENDERER_INPUT
     // Private pipe ends were inherited only on the manager's paired launch.
     // The ordinary RGB stream is independent, even if no lease ever arrives.
     auto nativeReady = std::make_shared<std::atomic<bool>>(false);
@@ -791,11 +793,11 @@ int main(int argc, char* argv[]) {
 #endif
     if (window && engineWatcher) {
         window->setEngineExitCleanup([watcher = engineWatcher.get()
-#ifdef _WIN32
+#ifdef MODAVD_EXPLICIT_RENDERER_INPUT
                 , receiver = presentReceiver
 #endif
         ] {
-#ifdef _WIN32
+#ifdef MODAVD_EXPLICIT_RENDERER_INPUT
             if (receiver) receiver->stop();
 #endif
             watcher->stop();
@@ -803,7 +805,7 @@ int main(int argc, char* argv[]) {
         engineWatcher->start([window] { window->notifyEngineExited(); });
     }
     skin_winsys_enter_main_loop(false);
-#ifdef _WIN32
+#ifdef MODAVD_EXPLICIT_RENDERER_INPUT
     if (presentReceiver) presentReceiver->stop();
     presentReceiver.reset();
 #endif
