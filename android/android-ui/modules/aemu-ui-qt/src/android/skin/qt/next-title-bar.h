@@ -58,10 +58,12 @@ public:
     // What the menu says beside rotate, and whether it ticks the frame rate.
     void setRotateNote(std::function<QString()> note) { mRotateNote = std::move(note); }
     void setFrameRateShown(std::function<bool()> shown) { mFrameRateShown = std::move(shown); }
+    void setQuickSettingsAvailable(bool available, const QString& reason);
 
 signals:
     // Rows of the menu that are no buttons of LeanTitleBar.
     void screenshotRequested();
+    void quickSettingsRequested();
     void frameRateToggled();
 
 protected:
@@ -149,5 +151,7 @@ private:
     MediaVolume* mMedia = nullptr;
     std::function<QString()> mRotateNote;
     std::function<bool()> mFrameRateShown;
+    bool mQuickSettingsAvailable = true;
+    QString mQuickSettingsReason;
     bool mRotating = false;
 };

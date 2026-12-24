@@ -95,6 +95,15 @@ TEST(LeanTitleBarLogic, WithAdbServerPort) {
               (std::vector<std::string>{"shell", "id"}));
 }
 
+TEST(LeanTitleBarLogic, ExpandQuickSettingsArgs) {
+    const auto args = tb::expandQuickSettingsArgs();
+    EXPECT_EQ(args, (std::vector<std::string>{"shell", "cmd", "statusbar",
+                                              "expand-settings"}));
+    EXPECT_EQ(tb::withAdbServerPort("20050", args),
+              (std::vector<std::string>{"-P", "20050", "shell", "cmd",
+                                        "statusbar", "expand-settings"}));
+}
+
 TEST(LeanTitleBarLogic, ThemeFromEnv) {
     // The manager passes MODAVD_THEME=light|dark|system (ModAVD#386).
     EXPECT_EQ(tb::themeFromEnv("light"), tb::Theme::Light);

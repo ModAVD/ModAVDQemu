@@ -486,6 +486,13 @@ bool NextTitleBar::showNotice(const QString& text) {
     return true;
 }
 
+void NextTitleBar::setQuickSettingsAvailable(bool available,
+                                             const QString& reason) {
+    mQuickSettingsAvailable = available;
+    mQuickSettingsReason = available ? QString() : reason;
+    refreshPanel();
+}
+
 void NextTitleBar::placeNotice() {
     if (mNotice) {
         mNotice->place(geometry().bottom() + 1 + 8);
@@ -994,6 +1001,14 @@ void NextTitleBar::fillMenu(next_ui::Panel* menu) {
     shot->setIconName(QStringLiteral("screenshot"));
     shot->setEnabled(guestReady());
     shot->setNote(guestReady() ? QStringLiteral("Ctrl+S") : starting);
+    next_ui::Row* qs = menu->addRow(leanText("Quick settings", "快捷设置"),
+                                    [this] { emit quickSettingsRequested(); });
+    qs->setIconName(QStringLiteral("quick_settings"));
+    const bool qsEnabled = guestReady() && mQuickSettingsAvailable;
+    qs->setEnabled(qsEnabled);
+    if (!qsEnabled) {
+        qs->setNote(guestReady() ? mQuickSettingsReason : starting);
+    }
     menu->addLine();
     next_ui::Row* rate = menu->addRow(leanText("Show Android FPS", "显示安卓帧率"),
                                       [this] { emit frameRateToggled(); });

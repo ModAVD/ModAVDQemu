@@ -67,6 +67,9 @@ std::vector<std::string> withAdbServerPort(const std::string& port,
 // click does.
 std::vector<std::string> showVolumePanelArgs();
 
+// The adb arguments that expand Android's quick settings panel.
+std::vector<std::string> expandQuickSettingsArgs();
+
 // Rotations are SkinRotation values: 0, 1, 2, 3 for 0, 90, 180 and 270
 // degrees clockwise.
 //

@@ -1117,6 +1117,42 @@ void ToolWindow::createNextTitleBar(bool volumeShown) {
     EmulatorQtWindow* window = mEmulatorWindow;
     connect(bar, &NextTitleBar::screenshotRequested, window,
             [window] { window->screenshot(); });
+    connect(bar, &NextTitleBar::quickSettingsRequested, window, [window] {
+        auto* adb = window->getAdbInterface();
+        const std::string port = window->adbServerPort();
+        if (!adb || adb->adbPath().empty() || port.empty()) {
+            window->showLeanNotice(leanText("Quick settings unavailable",
+                                            "当前无法打开快捷设置"));
+            return;
+        }
+        adb->runAdbCommand(
+                android::lean_title_bar::withAdbServerPort(
+                        port,
+                        android::lean_title_bar::expandQuickSettingsArgs()),
+                [window](const OptionalAdbCommandResult& result) {
+                    if (!result || result->exit_code != 0) {
+                        window->runOnUiThread([window] {
+                            window->showLeanNotice(
+                                    leanText("Could not open quick settings",
+                                             "没能打开快捷设置"));
+                        });
+                    }
+                },
+                5000, false);
+    });
+    QTimer::singleShot(0, bar, [bar, window] {
+        const std::string port = window->adbServerPort();
+        if (port.empty()) {
+            bar->setQuickSettingsAvailable(
+                    false, leanText("no adb server to use", "没有可用的 adb 服务"));
+            return;
+        }
+        auto* adb = window->getAdbInterface();
+        if (!adb || adb->adbPath().empty()) {
+            bar->setQuickSettingsAvailable(
+                    false, leanText("adb was not found", "没找到 adb"));
+        }
+    });
     connect(bar, &NextTitleBar::frameRateToggled, window,
             [window] { window->toggleGameFps(); });
     bar->setFrameRateShown([window] { return window->gameFpsShown(); });

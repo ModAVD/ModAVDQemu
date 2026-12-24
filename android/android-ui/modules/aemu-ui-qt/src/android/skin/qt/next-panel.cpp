@@ -75,6 +75,8 @@ const char* iconShapes(const QString& name) {
              R"(<rect x="3.75" y="8.25" width="8.5" height="12" rx="2"/><path d="M12.25 4h2.5A4.75 4.75 0 0 1 19.5 8.75v3.5"/><path d="M16.75 9.75l2.75 2.75 2.75-2.75"/>)"},
             {"screenshot",
              R"(<path d="M4 8.25V6.5A2.5 2.5 0 0 1 6.5 4h1.75M15.75 4h1.75A2.5 2.5 0 0 1 20 6.5v1.75M20 15.75v1.75a2.5 2.5 0 0 1-2.5 2.5h-1.75M8.25 20H6.5A2.5 2.5 0 0 1 4 17.5v-1.75"/><circle cx="12" cy="12" r="3.25"/>)"},
+            {"quick_settings",
+             R"(<path d="M4 8h5M13 8h7M4 16h10M18 16h2"/><circle cx="11" cy="8" r="2"/><circle cx="16" cy="16" r="2"/>)"},
             {"frame_rate",
              R"(<path d="M5.3 17.75a8.5 8.5 0 1 1 13.4 0"/><path d="M12 13l3.6-4.1"/>)"},
             {"stop",

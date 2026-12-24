@@ -100,6 +100,10 @@ std::vector<std::string> showVolumePanelArgs() {
             "--stream", kMusicStream, "--adj", "same"};
 }
 
+std::vector<std::string> expandQuickSettingsArgs() {
+    return {"shell", "cmd", "statusbar", "expand-settings"};
+}
+
 int rotateButtonTarget(int current, int initial) {
     if (current != initial) {
         return initial;
