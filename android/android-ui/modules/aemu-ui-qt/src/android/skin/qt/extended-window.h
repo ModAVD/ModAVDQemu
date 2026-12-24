@@ -57,6 +57,10 @@ public:
     ~ExtendedWindow();
 
     static void setAgent(const UiEmuAgent* agentPtr);
+    // What building the window at start does for others than its pages, for a
+    // ToolWindow that builds it only when somebody opens it.
+    // Keep what it returns as long as the ToolWindow, as the pages would be.
+    static std::shared_ptr<void> applySavedSettings();
     void sendMetricsOnShutDown() override;
 
     void show() override;

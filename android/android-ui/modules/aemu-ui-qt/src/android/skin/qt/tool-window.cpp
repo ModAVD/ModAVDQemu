@@ -239,6 +239,26 @@ bool ToolWindow::inWindowNav() {
 #endif
 }
 
+// static
+bool ToolWindow::extendedWindowOnDemand() {
+#ifdef _WIN32
+    static const bool onDemand = [] {
+        const auto* settings = getConsoleAgents()->settings;
+        if (!inWindowNav() || !settings->android_cmdLineOptions()->grpc_ui) {
+            return false;
+        }
+        // The pages for a car and for a headset or glasses listen to Android
+        // from the start.
+        const AvdFlavor flavor = avdInfo_getAvdFlavor(settings->avdInfo());
+        return flavor != AVD_ANDROID_AUTO && flavor != AVD_XR &&
+               flavor != AVD_GLASSES;
+    }();
+    return onDemand;
+#else
+    return false;
+#endif
+}
+
 // The height of the lean window's title bar; the Next window has its own kind.
 static int leanTitleBarHeight() {
 #ifdef _WIN32
@@ -917,6 +937,11 @@ void ToolWindow::onExtendedWindowCreated(ExtendedBaseWindow* extendedWindow) {
         extendedWindow->connectVirtualSceneWindow(
                 mVirtualSceneControlWindow.get().get());
     });
+
+    if (extendedWindowOnDemand() && mEmulatorWindow->hasDisplayObserver()) {
+        // Said when the window started, before anybody could hear it.
+        emit haveClipboardSharingKnown(mClipboardSupported);
+    }
 }
 
 void ToolWindow::onVirtualSceneWindowCreated(
@@ -1253,6 +1278,10 @@ void ToolWindow::changeEvent(QEvent* event) {
 }
 
 bool ToolWindow::needExtendedWindow(QtUICommand cmd) const {
+    if (extendedWindowOnDemand()) {
+        // The commands that show a pane build it on their way.
+        return false;
+    }
     switch (cmd) {
         case QtUICommand::HOME:
         case QtUICommand::BACK:
@@ -1305,6 +1334,11 @@ void ToolWindow::waitForExtendedWindowVisibility(bool visible) {
     if (!visible && !mExtendedWindow.hasInstance()) {
         // No extended window and we are wating to be hidden..
         // so no need to wait
+        return;
+    }
+    if (extendedWindowOnDemand() && !mExtendedWindow.hasInstance()) {
+        // showExtendedWindow() would have built it, but the program is closing.
+        // This is not the thread to do that on.
         return;
     }
     ensureExtendedWindowExists();
@@ -2936,7 +2970,9 @@ void ToolWindow::notifySwitchOnTop() {
 }
 
 void ToolWindow::touchExtendedWindow() {
-    mExtendedWindow.get();
+    if (!extendedWindowOnDemand()) {
+        mExtendedWindow.get();
+    }
 }
 
 void ToolWindow::enableCloseButton() {
@@ -3266,6 +3302,13 @@ void ToolWindow::injectAgents(const UiEmuAgent* agentPtr) {
     const auto win = EmulatorQtWindow::getInstance();
     win->runOnUiThread(
             [this, agentPtr] {
+                // If the window cannot see how Android turns its display, only
+                // the page of the virtual sensors makes it turn.
+                if (extendedWindowOnDemand() &&
+                    mEmulatorWindow->hasDisplayObserver()) {
+                    mSavedSettings = ExtendedWindow::applySavedSettings();
+                    return;
+                }
                 int elapsedUs = 0;
                 android::base::measure(elapsedUs, [this, agentPtr] {
                     mExtendedWindow.get()->injectAgents(agentPtr);

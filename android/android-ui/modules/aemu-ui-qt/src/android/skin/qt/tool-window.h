@@ -157,6 +157,9 @@ public:
     static bool inWindowNav();
     // The guest display also drives the standalone full-toolbar window.
     void watchGuestRotation();
+    // Whether the extended controls are built when somebody opens them first.
+    // Otherwise they are built, hidden, with the window.
+    static bool extendedWindowOnDemand();
     // What the window adds around the guest screen, in logical pixels: the
     // title bar's height with inWindowNav(), nothing otherwise.
     static QSize windowChrome();
@@ -251,6 +254,8 @@ private:
                                    ToolWindow*,
                                    void (ToolWindow::*)(ExtendedBaseWindow*)>
             mExtendedWindow;
+    // Of an ExtendedWindow that is not there yet.
+    std::shared_ptr<void> mSavedSettings;
     android::base::MemberOnDemandT<WindowHolder<VirtualSceneControlWindow>,
                                    ToolWindow*,
                                    void (ToolWindow::*)(

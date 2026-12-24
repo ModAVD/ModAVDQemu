@@ -34,6 +34,12 @@ public:
 
     // The battery agent is now passed in, not set statically.
     void setBatteryAgent(const QAndroidBatteryAgent* agent);
+    // Gives the emulator, a process of its own, the battery that was saved for
+    // this AVD, as a page does when it is built with the window.
+    // Keep the controller just as long as the window: all share one connection
+    // to the emulator, and the end of a controller cancels everything on it,
+    // also what would still call the window.
+    static std::unique_ptr<BatteryController> sendSavedState();
     void setControllerForTest(std::unique_ptr<BatteryController> controller);
 
 protected:

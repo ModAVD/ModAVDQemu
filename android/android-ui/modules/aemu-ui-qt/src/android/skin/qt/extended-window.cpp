@@ -501,6 +501,14 @@ void ExtendedWindow::injectAgents(const UiEmuAgent* agent) {
 
 
 // static
+std::shared_ptr<void> ExtendedWindow::applySavedSettings() {
+    std::shared_ptr<void> sender = BatteryPage::sendSavedState();
+    getConsoleAgents()->settings->set_enforce_keycode_forwarding(
+            SettingsPage::getEnforceKeycodeForwarding());
+    return sender;
+}
+
+// static
 void ExtendedWindow::setAgent(const UiEmuAgent* agentPtr) {
     if (agentPtr) {
         // Warning! This can be very expensive operations as some of these

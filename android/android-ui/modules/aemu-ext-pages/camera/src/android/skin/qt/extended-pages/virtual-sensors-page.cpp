@@ -987,6 +987,12 @@ glm::vec3 VirtualSensorsPage::getAcceleration() {
 // All that the window needs of a page that nobody sees: its skin turns with
 // the device.
 void VirtualSensorsPage::updateCoarseOrientation() {
+    // Only the skin wants it while nobody sees the page, and only until it goes
+    // by Android's own rotation.
+    auto* window = EmulatorQtWindow::getInstance();
+    if (!isVisible() && window && window->followsGuestRotation()) {
+        return;
+    }
     if (!EmulatorQtWindow::sClosed && sSensorsAgent != nullptr) {
         updateCoarseOrientation(getAcceleration());
     }

@@ -163,6 +163,18 @@ BatteryPage::BatteryPage(QWidget* parent)
 
 BatteryPage::~BatteryPage() = default;
 
+static bool sSavedStateSent = false;
+
+// static
+std::unique_ptr<BatteryController> BatteryPage::sendSavedState() {
+    auto controller = std::make_unique<GrpcBatteryController>();
+    if (getConsoleAgents()->settings->hw()->hw_battery) {
+        controller->setBattery(loadBatteryState(false));
+        sSavedStateSent = true;
+    }
+    return controller;
+}
+
 void BatteryPage::setControllerForTest(
         std::unique_ptr<BatteryController> controller) {
     mController = std::move(controller);
@@ -188,7 +200,7 @@ void BatteryPage::setBatteryAgent(const QAndroidBatteryAgent* agent) {
     }
 
     initializeController(agent);
-    if (mController) {
+    if (mController && !sSavedStateSent) {
         mController->setBattery(mState);
     }
     mInitialized = true;
