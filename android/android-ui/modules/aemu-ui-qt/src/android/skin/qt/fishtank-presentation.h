@@ -147,6 +147,9 @@ public:
     uint64_t after = 0;
     int attached = -1;
     int display = -1;
+    // The display rotation that was confirmed when a pause began. The observer
+    // goes on during the pause, so it still holds unless turn() was called.
+    int settled = -1;
     int turns = 0;
     bool sampling = false;
     bool paused = false;
@@ -168,6 +171,28 @@ public:
         fresh = false;
         content = {};
         failures = 0;
+    }
+
+    void pause(bool on) {
+        if (on && fresh) settled = display;
+        paused = on;
+    }
+
+    // Android has turned its display, or the observer cannot tell.
+    void turn(int to) {
+        display = to;
+        settled = -1;
+    }
+
+    // Whether the first frame after a pause can be shown at once, and the ones
+    // that follow it. Otherwise the rotation has to be confirmed again.
+    bool resumes(uint64_t capture) {
+        if (display < 0 || settled != display || after || !capture ||
+            !connected()) {
+            return false;
+        }
+        after = capture;
+        return true;
     }
 
     bool accepts(uint64_t capture) const {

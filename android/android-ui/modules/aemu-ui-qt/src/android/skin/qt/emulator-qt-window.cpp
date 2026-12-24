@@ -2630,7 +2630,8 @@ void EmulatorQtWindow::updateFishtankFrame() {
     if (!view.pending.take(&view.current) || !view.connected()) return;
     if (view.current.stream != previous) resetFishtankLayout();
     if (view.display == kDisplayTurning) return;
-    if (view.display >= 0 && !view.accepts(view.current.captured)) {
+    if (view.display >= 0 && !view.accepts(view.current.captured) &&
+        !view.resumes(view.current.captured)) {
         if (view.needsNewClockSample(fishtank::captureTime())) resetFishtankLayout();
         return;
     }
@@ -2651,6 +2652,7 @@ void EmulatorQtWindow::presentFishtankFrame(int turns) {
         // A still screen and a live stream follow exactly the same path.
         view.refresh.stop();
         view.fresh = true;
+        view.settled = -1;
         applyGuestRotation(static_cast<SkinRotation>((4 - view.display) % 4));
     }
     update();
@@ -2658,7 +2660,7 @@ void EmulatorQtWindow::presentFishtankFrame(int turns) {
 
 void EmulatorQtWindow::lostGuestRotation(int reason) {
     if (!mFishtankView || mFishtankView->display == reason) return;
-    mFishtankView->display = reason;
+    mFishtankView->turn(reason);
     resetFishtankLayout();
 }
 
@@ -3877,7 +3879,7 @@ void EmulatorQtWindow::updateStreamPaused() {
     if (mStreamer) {
 #ifdef _WIN32
         if (mFishtankView && unseen != mFishtankView->paused) {
-            mFishtankView->paused = unseen;
+            mFishtankView->pause(unseen);
             resetFishtankLayout();
         }
 #endif
@@ -6279,7 +6281,7 @@ void EmulatorQtWindow::followGuestRotation(SkinRotation rot) {
     if (mFishtankView) {
         const int display = android::lean_title_bar::guestUserRotation(rot);
         if (mFishtankView->display != display) {
-            mFishtankView->display = display;
+            mFishtankView->turn(display);
             resetFishtankLayout();
             update();
         }
