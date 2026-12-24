@@ -130,10 +130,11 @@ protected:
                               QRectF(left, (height() - 18) / 2.0, 18, 18),
                               colors.accentText, 1.6);
             if (mNamed) {
-                painter.setFont(sized(font(), 13, true));
+                painter.setFont(nameFont());
                 painter.setPen(colors.accentText);
-                painter.drawText(QRectF(left + 22, 0, nameWidth() + 2, height()),
-                                 Qt::AlignLeft | Qt::AlignVCenter, name());
+                next_ui::drawText(painter,
+                                  QRectF(left + 22, 0, nameWidth() + 2, height()),
+                                  Qt::AlignLeft | Qt::AlignVCenter, name());
             }
             return;
         }
@@ -157,8 +158,9 @@ protected:
 
 private:
     static QString name() { return leanText("Stop", "急停"); }
+    QFont nameFont() const { return sized(font(), 13, name(), true); }
     int nameWidth() const {
-        return QFontMetrics(sized(font(), 13, true)).horizontalAdvance(name());
+        return QFontMetrics(nameFont()).horizontalAdvance(name());
     }
 
     NextTitleBar* const mBar;
@@ -311,9 +313,10 @@ protected:
         const int left = nameLeft(mPictured);
         painter.setFont(nameFont());
         painter.setPen(selected || instance ? colors.text : colors.quiet);
-        painter.drawText(QRect(left, 0, nameRight(width()) - left + 2, 2 * kTabMiddle),
-                         Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
-                         mShown);
+        next_ui::drawText(painter,
+                          QRect(left, 0, nameRight(width()) - left + 2, 2 * kTabMiddle),
+                          Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
+                          mShown);
         const QRectF arrowBox(width() - 4 - 14, kTabMiddle - 7, 14, 14);
         if (arrow && !mPictured && showsRing()) {
             drawRing(painter, arrowBox, colors.accent);
@@ -342,7 +345,9 @@ private:
         return path;
     }
 
-    QFont nameFont() const { return sized(font(), instance ? 14 : 13, instance); }
+    QFont nameFont() const {
+        return sized(font(), instance ? 14 : 13, name, instance);
+    }
     int nameWidth() const {
         return QFontMetrics(nameFont()).horizontalAdvance(name);
     }
@@ -665,7 +670,7 @@ void NextTitleBar::paintEvent(QPaintEvent*) {
     }
     if (mShortcut && (mBootCovered || mStarting)) {
         const QString starting = leanText("Android is starting", "安卓正在启动");
-        painter.setFont(sized(font(), 13));
+        painter.setFont(sized(font(), 13, starting));
         const int left = mTabsRight + nb::kTabGap;
         if (left + painter.fontMetrics().horizontalAdvance(starting) <=
             mButtonsLeft - nb::kMargin) {

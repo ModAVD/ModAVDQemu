@@ -46,9 +46,12 @@ struct Look {
 
 const Look& look(bool dark);
 
-// |font| at |pixels|. Chinese names look the same on a Windows in another
-// language.
-QFont sized(QFont font, int pixels, bool bold = false);
+// |font| at |pixels| for |text|. Chinese names look the same on a Windows in
+// another language. See next_title_bar::letteringFor() for why it takes the
+// text. Bold text is drawn with drawText().
+QFont sized(QFont font, int pixels, const QString& text, bool bold = false);
+void drawText(QPainter& painter, const QRectF& rect, int flags,
+              const QString& text);
 
 // |rect| of |widget| moved to whole device pixels, so that edges stay sharp at
 // 125 % and the like.

@@ -120,11 +120,31 @@ const Look& look(bool dark) {
     return dark ? kDark : kLight;
 }
 
-QFont sized(QFont font, int pixels, bool bold) {
-    font.setFamilies({font.family(), QStringLiteral("Microsoft YaHei UI")});
+QFont sized(QFont font, int pixels, const QString& text, bool bold) {
+    const auto lettering = android::next_title_bar::letteringFor(
+            font.family().toStdString(),
+            {QStringView(text).utf16(), static_cast<size_t>(text.size())}, bold);
+    if (lettering.family) {
+        font.setFamilies({QLatin1String(lettering.family)});
+    } else {
+        font.setFamilies({font.family(), QStringLiteral("Microsoft YaHei UI")});
+    }
     font.setPixelSize(pixels);
-    font.setWeight(bold ? QFont::DemiBold : QFont::Normal);
+    font.setWeight(static_cast<QFont::Weight>(lettering.weight));
+    if (lettering.twice) {
+        // As wide as Windows makes such letters, and what tells drawText().
+        font.setLetterSpacing(QFont::AbsoluteSpacing, 0.25);
+    }
     return font;
+}
+
+void drawText(QPainter& painter, const QRectF& rect, int flags,
+              const QString& text) {
+    painter.drawText(rect, flags, text);
+    if (painter.font().letterSpacing() > 0) {
+        const qreal pixel = 1 / painter.device()->devicePixelRatioF();
+        painter.drawText(rect.translated(pixel, 0), flags, text);
+    }
 }
 
 QRectF snapped(const QWidget* widget, const QRectF& rect) {
@@ -271,9 +291,9 @@ void Row::setCross(const QString& name, std::function<void()> clicked) {
 
 QSize Row::sizeHint() const {
     int width = 2 * kRowPadding + kIconSize + kRowPadding +
-                QFontMetrics(sized(font(), 13)).horizontalAdvance(mName);
+                QFontMetrics(sized(font(), 13, mName)).horizontalAdvance(mName);
     if (!mNote.isEmpty()) {
-        width += 14 + QFontMetrics(sized(font(), 12)).horizontalAdvance(mNote);
+        width += 14 + QFontMetrics(sized(font(), 12, mNote)).horizontalAdvance(mNote);
     }
     if (mTicked) {
         width += kRowPadding + kTickSize;
@@ -345,14 +365,14 @@ void Row::paintEvent(QPaintEvent*) {
     }
     const int left = 2 * kRowPadding + kIconSize;
     if (!mNote.isEmpty()) {
-        painter.setFont(sized(font(), 12));
+        painter.setFont(sized(font(), 12, mNote));
         painter.setPen(colors.note);
         painter.drawText(QRect(left, 0, right - left, height()),
                          Qt::AlignRight | Qt::AlignVCenter | Qt::TextSingleLine,
                          mNote);
         right -= painter.fontMetrics().horizontalAdvance(mNote) + 8;
     }
-    painter.setFont(sized(font(), 13));
+    painter.setFont(sized(font(), 13, mName));
     painter.setPen(colors.text);
     painter.drawText(QRect(left, 0, right - left, height()),
                      Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
@@ -665,7 +685,7 @@ Notice::Notice(QWidget* window, const QString& text, bool dark)
 
 void Notice::place(int top) {
     const int wanted = 14 + 16 + 8 + 14 +
-                       QFontMetrics(sized(font(), 13)).horizontalAdvance(mText);
+                       QFontMetrics(sized(font(), 13, mText)).horizontalAdvance(mText);
     const int width = std::min(wanted, parentWidget()->width() - 16);
     setGeometry((parentWidget()->width() - width) / 2, top, width, kNoticeHeight);
     raise();
@@ -680,7 +700,7 @@ void Notice::paintEvent(QPaintEvent*) {
     painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
     drawIcon(painter, QStringLiteral("alert"), QRectF(14, (height() - 16) / 2.0, 16, 16),
              colors.accentText, 2);
-    painter.setFont(sized(font(), 13));
+    painter.setFont(sized(font(), 13, mText));
     painter.setPen(colors.text);
     const QRect room = rect().adjusted(38, 0, -14, 0);
     painter.drawText(room, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,

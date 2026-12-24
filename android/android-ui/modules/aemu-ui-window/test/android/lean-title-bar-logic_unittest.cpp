@@ -13,6 +13,7 @@
 // limitations under the License.
 #include "android/lean-title-bar-logic.h"
 #include "android/magic-skin-orientation.h"
+#include "android/next-title-bar-logic.h"
 
 #include <gtest/gtest.h>
 
@@ -142,6 +143,52 @@ TEST(LeanTitleBarLogic, Palette) {
         EXPECT_GT(p.disabledOpacity, 0.0);
         EXPECT_LT(p.disabledOpacity, 1.0);
     }
+}
+
+namespace {
+
+// "<family> <weight>", with "twice" for letters drawn that way.
+std::string lettering(std::string_view system, std::u16string_view text,
+                      bool semibold) {
+    const auto l = android::next_title_bar::letteringFor(system, text, semibold);
+    return (l.family ? l.family : "any") + (" " + std::to_string(l.weight)) +
+           (l.twice ? " twice" : "");
+}
+
+}  // namespace
+
+TEST(NextTitleBarLogic, LatinTextKeepsTheSystemFont) {
+    for (const auto* text : {u"", u"emu-1", u"\u00c9mulateur \u2026 \u2013 \u201cx\u201d",
+                             u"\u042d\u043c\u0443\u043b\u044f\u0442\u043e\u0440 \u03a9"}) {
+        EXPECT_EQ(lettering("Segoe UI", text, false), "Segoe UI 400");
+        EXPECT_EQ(lettering("Segoe UI", text, true), "Segoe UI Semibold 600");
+    }
+    EXPECT_EQ(lettering("Microsoft YaHei UI", u"emu-1", false), "Microsoft YaHei UI 400");
+    EXPECT_EQ(lettering("Microsoft YaHei UI", u"emu-1", true),
+              "Microsoft YaHei UI 400 twice");
+}
+
+TEST(NextTitleBarLogic, ChineseTextGetsYaHeiAlone) {
+    for (const auto* system : {"Segoe UI", "Microsoft YaHei UI"}) {
+        for (const auto* text : {u"\u6025\u505c", u"emu 1\uff1a\u660e\u65e5\u65b9\u821f\u2026",
+                                 u"\u30a2\u30fc\u30af\u30ca\u30a4\u30c4"}) {
+            EXPECT_EQ(lettering(system, text, false), "Microsoft YaHei UI 400");
+            EXPECT_EQ(lettering(system, text, true), "Microsoft YaHei UI 400 twice");
+        }
+    }
+}
+
+TEST(NextTitleBarLogic, TextThatNeitherFontHasIsLeftToQt) {
+    // Korean, an emoji, Thai, and Cyrillic beside Chinese.
+    for (const auto* text : {u"\ud55c\uad6d\uc5b4", u"emu \U0001f600", u"\u0e44\u0e17\u0e22",
+                             u"\u660e\u65e5 \u042d", u"\u660e\ud55c"}) {
+        EXPECT_EQ(lettering("Segoe UI", text, false), "any 400");
+        EXPECT_EQ(lettering("Segoe UI", text, true), "any 600");
+    }
+    EXPECT_EQ(lettering("Microsoft YaHei UI", u"\u042d", false), "any 400");
+    // Windows in Japanese or with another font of the user's.
+    EXPECT_EQ(lettering("Yu Gothic UI", u"emu-1", false), "any 400");
+    EXPECT_EQ(lettering("Yu Gothic UI", u"\u6025", true), "any 600");
 }
 
 TEST(LeanTitleBarLogic, ShowVolumePanelArgs) {

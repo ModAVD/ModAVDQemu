@@ -13,6 +13,8 @@
 // limitations under the License.
 #pragma once
 
+#include <string_view>
+
 // The layout and colours of the Next window's title bar (NextTitleBar), without
 // any windowing system, so that they can be tested on their own. All lengths
 // are logical pixels.
@@ -69,6 +71,23 @@ struct Tabs {
 };
 
 Tabs tabsFor(int room, int count, bool portrait);
+
+// The font to ask Qt for. Looking for a weight, a character or a second family
+// that the first family does not have, Qt reads every font installed on the
+// computer, once in each start and for a third of a second. A text of the
+// title bar gets a family that has all of it.
+struct Lettering {
+    // Null: any text, in the system's font with Microsoft YaHei UI after it.
+    const char* family;
+    // As QFont::Weight.
+    int weight;
+    // Microsoft YaHei UI has no semibold. Asked for one, Windows draws the
+    // regular letters twice, one pixel apart; so can the caller.
+    bool twice;
+};
+
+Lettering letteringFor(std::string_view systemFamily, std::u16string_view text,
+                       bool semibold);
 
 // The colours lean_title_bar::palette() does not have, from the same place:
 // the manager's internal/ui/web/app.css. #AARRGGBB where one is see-through.

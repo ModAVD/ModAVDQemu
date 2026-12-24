@@ -18,6 +18,34 @@
 namespace android {
 namespace next_title_bar {
 
+namespace {
+
+constexpr char kSegoe[] = "Segoe UI";
+constexpr char kYaHei[] = "Microsoft YaHei UI";
+
+bool between(char16_t c, char16_t first, char16_t last) {
+    return first <= c && c <= last;
+}
+
+// The dashes, quotes, bullet and dots that both families have.
+bool punctuation(char16_t c) {
+    return c == 0x2010 || between(c, 0x2013, 0x2016) || between(c, 0x2018, 0x201e) ||
+           between(c, 0x2020, 0x2022) || c == 0x2026;
+}
+
+// Latin, Greek and Cyrillic.
+bool inSegoe(char16_t c) { return between(c, 0x20, 0x52f) || punctuation(c); }
+
+// Latin-1, Chinese, kana and full-width characters.
+bool inYaHei(char16_t c) {
+    return between(c, 0x20, 0xff) || punctuation(c) || between(c, 0x3000, 0x303f) ||
+           between(c, 0x3041, 0x3096) || between(c, 0x3099, 0x30ff) ||
+           between(c, 0x3400, 0x4dbf) || between(c, 0x4e00, 0x9fff) ||
+           between(c, 0xff01, 0xff5e);
+}
+
+}  // namespace
+
 Buttons buttonsFor(int windowWidth) {
     if (windowWidth >= 440) {
         const bool wide = windowWidth >= 560;
@@ -42,6 +70,20 @@ Tabs tabsFor(int room, int count, bool portrait) {
     const bool single = portrait || (count > 1 && shown < 2);
     const int width = (room - kTabGap * (shown - 1)) / shown;
     return {single, std::clamp(width, 0, kTabMax), shown};
+}
+
+Lettering letteringFor(std::string_view systemFamily, std::u16string_view text,
+                       bool semibold) {
+    const bool segoe = systemFamily == kSegoe;
+    if (segoe && std::all_of(text.begin(), text.end(), inSegoe)) {
+        // The semibold is a family of its own.
+        return {semibold ? "Segoe UI Semibold" : kSegoe, semibold ? 600 : 400, false};
+    }
+    if ((segoe || systemFamily == kYaHei) &&
+        std::all_of(text.begin(), text.end(), inYaHei)) {
+        return {kYaHei, 400, semibold};
+    }
+    return {nullptr, semibold ? 600 : 400, false};
 }
 
 const Colors& colors(bool dark) {

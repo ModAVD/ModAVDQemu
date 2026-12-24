@@ -4,6 +4,9 @@
 #pragma once
 
 #include "android/skin/qt/guest-present-fps-wire.h"
+#ifdef _WIN32
+#include "android/skin/qt/next-panel.h"
+#endif
 
 #include <QEvent>
 #include <QFontMetrics>
@@ -131,9 +134,16 @@ private:
     static QString badgeText(int rate) { return QStringLiteral("%1FPS").arg(rate); }
 
     void renderBadge(qreal dpr) {
+#ifdef _WIN32
+        const QFont font = next_ui::sized(mScreen->font(), 13, badgeText(8888), true);
+        const auto draw = next_ui::drawText;
+#else
         QFont font = mScreen->font();
         font.setPixelSize(13);
         font.setWeight(QFont::DemiBold);
+        const auto draw = [](QPainter& p, const QRectF& rect, int flags,
+                             const QString& text) { p.drawText(rect, flags, text); };
+#endif
         const QFontMetrics metrics(font);
         const QSize size(metrics.horizontalAdvance(badgeText(8888)) + 18,
                          metrics.height() + 8);
@@ -147,7 +157,7 @@ private:
         p.drawRoundedRect(QRect(QPoint(), size), 5, 5);
         p.setPen(Qt::white);
         p.setFont(font);
-        p.drawText(QRect(QPoint(), size), Qt::AlignCenter, badgeText(mRate));
+        draw(p, QRect(QPoint(), size), Qt::AlignCenter, badgeText(mRate));
     }
 
     QWidget* mScreen;
