@@ -189,6 +189,9 @@ signals:
 private:
     bool eventFilter(QObject* o, QEvent* event) override;
     void remaskButtons();
+    // The dialogs that the toolbar's buttons open. The in-window title bar has
+    // none of those buttons, so there they are only made if one is asked for.
+    void createButtonDialogs();
     static void forwardGenericEventToEmulator(int type, int code, int value);
     void handleUICommand(QtUICommand cmd, bool down, std::string extra = "");
     void ensureExtendedWindowExists();
@@ -290,7 +293,7 @@ private:
 
     static const UiEmuAgent* sUiEmuAgent;
 
-    PostureSelectionDialog* mPostureSelectionDialog;
+    PostureSelectionDialog* mPostureSelectionDialog = nullptr;
     enum FoldableSyncToAndroidOp {
         SEND_AREA = 0,
         CONFIRM_AREA,
@@ -310,11 +313,11 @@ private:
     android::base::ConditionVariable mCv;
     bool mFoldableSyncToAndroidSuccess;
     bool mFoldableSyncToAndroidTimeout;
-    ResizableDialog* mResizableDialog;
-    XrEnvironmentModeDialog* mXrEnvironmentModeDialog;
-    XrInputModeDialog* mXrInputModeDialog;
-    LeftHandDialog* mLeftHandDialog;
-    RightHandDialog* mRightHandDialog;
+    ResizableDialog* mResizableDialog = nullptr;
+    XrEnvironmentModeDialog* mXrEnvironmentModeDialog = nullptr;
+    XrInputModeDialog* mXrInputModeDialog = nullptr;
+    LeftHandDialog* mLeftHandDialog = nullptr;
+    RightHandDialog* mRightHandDialog = nullptr;
     // A map of all XR specific pushbuttons in the main panel, which is used
     // to identify XR specific buttons and also group them together based on
     // specific type.

@@ -192,7 +192,10 @@ const std::map<QString, GestureData> RIGHT_HAND_GESTURE_DATA = {
 };
 
 void ChangeIcon(QPushButton* button, const char* icon, const char* tip) {
-    button->setIcon(getIconForCurrentTheme(icon));
+    // Nobody sees the toolbar's buttons behind the in-window title bar.
+    if (!ToolWindow::inWindowNav()) {
+        button->setIcon(getIconForCurrentTheme(icon));
+    }
     button->setProperty("themeIconName", icon);
     button->setProperty("toolTip", tip);
 }
@@ -288,12 +291,6 @@ ToolWindow::ToolWindow(EmulatorQtWindow* window,
       mToolsUi(new Ui::ToolControls),
       mUIEventRecorder(event_recorder),
       mUserActionsCounter(user_actions_counter),
-      mPostureSelectionDialog(new PostureSelectionDialog(this)),
-      mResizableDialog(new ResizableDialog(this)),
-      mXrEnvironmentModeDialog(new XrEnvironmentModeDialog(this)),
-      mXrInputModeDialog(new XrInputModeDialog(this)),
-      mLeftHandDialog(new LeftHandDialog(this)),
-      mRightHandDialog(new RightHandDialog(this)),
       mFoldableSyncToAndroidSuccess(false),
       mFoldableSyncToAndroidTimeout(false),
       mFoldableSyncToAndroid([this](FoldableSyncToAndroidItem&& item) {
@@ -308,6 +305,9 @@ ToolWindow::ToolWindow(EmulatorQtWindow* window,
 #else
     Qt::WindowFlags flag = Qt::Tool;
 #endif
+    if (!inWindowNav()) {
+        createButtonDialogs();
+    }
     setWindowFlags(flag | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
     mToolsUi->setupUi(this);
 
@@ -327,6 +327,14 @@ ToolWindow::ToolWindow(EmulatorQtWindow* window,
     // Get the latest user selections from the user-config code.
     SettingsTheme theme = getSelectedTheme();
     adjustAllButtonsForTheme(theme);
+    // tools.ui leaves the icons out. The icon files have no suffix, and to find
+    // out what they are Qt loads its list of all MIME types, a tenth of a second.
+    if (!inWindowNav()) {
+        for (QPushButton* button : findChildren<QPushButton*>(
+                     QString(), Qt::FindDirectChildrenOnly)) {
+            setButtonEnabled(button, theme, button->isEnabled());
+        }
+    }
     updateTheme(Ui::stylesheetForTheme(theme));
 
     QString default_shortcuts =
@@ -647,37 +655,6 @@ ToolWindow::ToolWindow(EmulatorQtWindow* window,
         mToolsUi->environment_button->setVisible(false);
     }
 
-    connect(mPostureSelectionDialog, SIGNAL(newPostureRequested(int)), this,
-            SLOT(onNewPostureRequested(int)));
-    connect(mPostureSelectionDialog, SIGNAL(finished(int)), this,
-            SLOT(onDismissPostureSelectionDialog()));
-    connect(mResizableDialog,
-            SIGNAL(newResizableRequested(PresetEmulatorSizeType)), this,
-            SLOT(onNewResizableRequested(PresetEmulatorSizeType)));
-    connect(mResizableDialog, SIGNAL(finished(int)), this,
-            SLOT(onDismissResizableDialog()));
-    if (android_is_xr_vst_headset_mode()) {
-        connect(mXrEnvironmentModeDialog, SIGNAL(onXrEnvironmentModeRequested(int)),
-                this, SLOT(onXrEnvironmentModeChanged(int)));
-        connect(mXrEnvironmentModeDialog,
-                SIGNAL(onXrPassthroughCoefficientRequested(float)), this,
-                SLOT(onXrPassthroughCoefficientChanged(float)));
-        connect(mXrEnvironmentModeDialog,
-                SIGNAL(onXrDimmingValueRequested(float, bool)), this,
-                SLOT(onXrDimmingValueChanged(float, bool)));
-        connect(mXrEnvironmentModeDialog, SIGNAL(finished(int)),
-                this, SLOT(onDismissXrEnvironmentModeDialog()));
-        connect(mXrInputModeDialog, SIGNAL(onXrInputModeRequested(int)), this,
-                SLOT(onXrInputModeChanged(int)));
-        connect(mXrInputModeDialog, SIGNAL(finished(int)), this,
-                SLOT(onDismissXrInputModeDialog()));
-
-        connect(mLeftHandDialog, &LeftHandDialog::leftHandGestureSelected, this,
-                &ToolWindow::onLeftHandGestureChanged);
-        connect(mRightHandDialog, &RightHandDialog::rightHandGestureSelected,
-                this, &ToolWindow::onRightHandGestureChanged);
-    }
-
     if (!resizableEnabled()) {
         mToolsUi->resizable_button->setHidden(true);
     } else {
@@ -761,6 +738,49 @@ ToolWindow::ToolWindow(EmulatorQtWindow* window,
     connect(&mSleepTimer, SIGNAL(timeout()), this, SLOT(onSleepTimerDone()));
     mUnfoldTimer.setSingleShot(true);
     connect(&mUnfoldTimer, SIGNAL(timeout()), this, SLOT(onUnfoldTimerDone()));
+}
+
+void ToolWindow::createButtonDialogs() {
+    if (mPostureSelectionDialog) {
+        return;
+    }
+    mPostureSelectionDialog = new PostureSelectionDialog(this);
+    mResizableDialog = new ResizableDialog(this);
+    mXrEnvironmentModeDialog = new XrEnvironmentModeDialog(this);
+    mXrInputModeDialog = new XrInputModeDialog(this);
+    mLeftHandDialog = new LeftHandDialog(this);
+    mRightHandDialog = new RightHandDialog(this);
+
+    connect(mPostureSelectionDialog, SIGNAL(newPostureRequested(int)), this,
+            SLOT(onNewPostureRequested(int)));
+    connect(mPostureSelectionDialog, SIGNAL(finished(int)), this,
+            SLOT(onDismissPostureSelectionDialog()));
+    connect(mResizableDialog,
+            SIGNAL(newResizableRequested(PresetEmulatorSizeType)), this,
+            SLOT(onNewResizableRequested(PresetEmulatorSizeType)));
+    connect(mResizableDialog, SIGNAL(finished(int)), this,
+            SLOT(onDismissResizableDialog()));
+    if (android_is_xr_vst_headset_mode()) {
+        connect(mXrEnvironmentModeDialog, SIGNAL(onXrEnvironmentModeRequested(int)),
+                this, SLOT(onXrEnvironmentModeChanged(int)));
+        connect(mXrEnvironmentModeDialog,
+                SIGNAL(onXrPassthroughCoefficientRequested(float)), this,
+                SLOT(onXrPassthroughCoefficientChanged(float)));
+        connect(mXrEnvironmentModeDialog,
+                SIGNAL(onXrDimmingValueRequested(float, bool)), this,
+                SLOT(onXrDimmingValueChanged(float, bool)));
+        connect(mXrEnvironmentModeDialog, SIGNAL(finished(int)),
+                this, SLOT(onDismissXrEnvironmentModeDialog()));
+        connect(mXrInputModeDialog, SIGNAL(onXrInputModeRequested(int)), this,
+                SLOT(onXrInputModeChanged(int)));
+        connect(mXrInputModeDialog, SIGNAL(finished(int)), this,
+                SLOT(onDismissXrInputModeDialog()));
+
+        connect(mLeftHandDialog, &LeftHandDialog::leftHandGestureSelected, this,
+                &ToolWindow::onLeftHandGestureChanged);
+        connect(mRightHandDialog, &RightHandDialog::rightHandGestureSelected,
+                this, &ToolWindow::onRightHandGestureChanged);
+    }
 }
 
 ToolWindow::~ToolWindow() {
@@ -2350,6 +2370,7 @@ void ToolWindow::on_tablet_mode_button_clicked() {
 }
 
 void ToolWindow::on_change_posture_button_clicked() {
+    createButtonDialogs();
     mPostureSelectionDialog->show();
     // Align pop-up posture selection dialog to the right of posture button.
     QRect geoTool = this->geometry();
@@ -2367,6 +2388,7 @@ void ToolWindow::onDismissResizableDialog() {
 }
 
 void ToolWindow::on_xr_environment_mode_button_clicked() {
+    createButtonDialogs();
     mXrEnvironmentModeDialog->setDimmingValue(mLastDimmingValueRequested);
     mXrEnvironmentModeDialog->show();
     // Align pop-up posture selection dialog to the right of posture button
@@ -2379,6 +2401,7 @@ void ToolWindow::on_xr_environment_mode_button_clicked() {
 
 void ToolWindow::on_xr_input_mode_button_clicked() {
     if (fc::isEnabled(fc::XrHandAndEyePointers)) {
+        createButtonDialogs();
         mXrInputModeDialog->show();
         // Align pop-up input selection dialog to the right of input button.
         QRect geoTool = this->geometry();
@@ -2654,6 +2677,7 @@ void ToolWindow::updateXrNavigationButtonsChecked(QtUICommand currentMode) {
 }
 
 void ToolWindow::on_resizable_button_clicked() {
+    createButtonDialogs();
     mResizableDialog->show();
     // Align pop-up resizableDialog to the right of resizable button
     QRect geoTool = this->geometry();
@@ -3195,6 +3219,7 @@ void ToolWindow::notifyGuestOnRightHandGesture(const QString& gesture) {
 }
 
 void ToolWindow::on_left_hand_button_clicked() {
+    createButtonDialogs();
     mLeftHandDialog->show();
     QRect geoTool = this->geometry();
     mLeftHandDialog->move(
@@ -3208,6 +3233,7 @@ void ToolWindow::on_left_hand_button_clicked() {
 }
 
 void ToolWindow::on_right_hand_button_clicked() {
+    createButtonDialogs();
     mRightHandDialog->show();
     QRect geoTool = this->geometry();
     mRightHandDialog->move(

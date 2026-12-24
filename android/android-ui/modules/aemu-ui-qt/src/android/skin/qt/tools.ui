@@ -88,10 +88,6 @@ color: #f0f0f0</string>
        <property name="visible">
         <bool>false</bool>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/close</normaloff>:/light/close</iconset>
-       </property>
        <property name="iconSize">
         <size>
          <width>12</width>
@@ -125,10 +121,6 @@ color: #f0f0f0</string>
        </property>
        <property name="text">
         <string notr="true"/>
-       </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/minimize</normaloff>:/light/minimize</iconset>
        </property>
        <property name="iconSize">
         <size>
@@ -189,10 +181,6 @@ color: #f0f0f0</string>
        <property name="text">
         <string notr="true"/>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/power_settings</normaloff>:/light/power_settings</iconset>
-       </property>
        <property name="iconSize">
         <size>
          <width>24</width>
@@ -235,10 +223,6 @@ color: #f0f0f0</string>
        </property>
        <property name="text">
         <string notr="true"/>
-       </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/wear_button_1</normaloff>:/light/wear_button_1</iconset>
        </property>
        <property name="iconSize">
         <size>
@@ -283,10 +267,6 @@ color: #f0f0f0</string>
        <property name="text">
         <string notr="true"/>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-          <normaloff>:/light/wear_button_2</normaloff>:/light/wear_button_2</iconset>
-       </property>
        <property name="iconSize">
         <size>
           <width>24</width>
@@ -329,10 +309,6 @@ color: #f0f0f0</string>
        </property>
        <property name="text">
         <string notr="true"/>
-       </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/palm</normaloff>:/light/palm</iconset>
        </property>
        <property name="iconSize">
         <size>
@@ -377,10 +353,6 @@ color: #f0f0f0</string>
        <property name="text">
         <string notr="true"/>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/tilt</normaloff>:/light/tilt</iconset>
-       </property>
        <property name="iconSize">
         <size>
          <width>24</width>
@@ -423,10 +395,6 @@ color: #f0f0f0</string>
        </property>
        <property name="text">
         <string notr="true"/>
-       </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/tablet_mode</normaloff>:/light/tablet_mode</iconset>
        </property>
        <property name="iconSize">
         <size>
@@ -471,10 +439,6 @@ color: #f0f0f0</string>
        <property name="text">
         <string notr="true"/>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/volume_up</normaloff>:/light/volume_up</iconset>
-       </property>
        <property name="iconSize">
         <size>
          <width>24</width>
@@ -517,10 +481,6 @@ color: #f0f0f0</string>
        </property>
        <property name="text">
         <string notr="true"/>
-       </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/volume_down</normaloff>:/light/volume_down</iconset>
        </property>
        <property name="iconSize">
         <size>
@@ -565,10 +525,6 @@ color: #f0f0f0</string>
        <property name="text">
         <string notr="true"/>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/mic_disabled</normaloff>:/light/mic_disabled</iconset>
-       </property>
        <property name="iconSize">
         <size>
          <width>24</width>
@@ -612,10 +568,6 @@ color: #f0f0f0</string>
        <property name="text">
         <string notr="true"/>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/screen_shot</normaloff>:/light/screen_shot</iconset>
-       </property>
        <property name="iconSize">
         <size>
          <width>24</width>
@@ -658,10 +610,6 @@ color: #f0f0f0</string>
        </property>
        <property name="text">
         <string notr="true"/>
-       </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/zoom</normaloff>:/light/zoom</iconset>
        </property>
        <property name="iconSize">
         <size>
@@ -709,10 +657,6 @@ color: #f0f0f0</string>
        <property name="text">
         <string notr="true"/>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/screen_rotation_left</normaloff>:/light/screen_rotation_left</iconset>
-       </property>
        <property name="iconSize">
         <size>
          <width>24</width>
@@ -755,10 +699,6 @@ color: #f0f0f0</string>
        </property>
        <property name="text">
         <string notr="true"/>
-       </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/screen_rotation_right</normaloff>:/light/screen_rotation_right</iconset>
        </property>
        <property name="iconSize">
         <size>
@@ -803,10 +743,6 @@ color: #f0f0f0</string>
        <property name="text">
         <string notr="true"/>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/back</normaloff>:/light/back</iconset>
-       </property>
        <property name="iconSize">
         <size>
          <width>24</width>
@@ -849,10 +785,6 @@ color: #f0f0f0</string>
        </property>
        <property name="text">
         <string notr="true"/>
-       </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/home</normaloff>:/light/home</iconset>
        </property>
        <property name="iconSize">
         <size>
@@ -897,10 +829,6 @@ color: #f0f0f0</string>
        <property name="text">
         <string notr="true"/>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/home</normaloff>:/light/home</iconset>
-       </property>
        <property name="iconSize">
         <size>
          <width>24</width>
@@ -944,10 +872,6 @@ color: #f0f0f0</string>
        <property name="text">
         <string notr="true"/>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/xr_environment</normaloff>:/light/xr_environment</iconset>
-       </property>
        <property name="iconSize">
         <size>
          <width>24</width>
@@ -987,10 +911,6 @@ color: #f0f0f0</string>
        </property>
        <property name="text">
         <string notr="true"/>
-       </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/glasses_button</normaloff>:/light/glasses_button</iconset>
        </property>
        <property name="iconSize">
         <size>
@@ -1035,10 +955,6 @@ color: #f0f0f0</string>
        <property name="text">
         <string notr="true"/>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/overview</normaloff>:/light/overview</iconset>
-       </property>
        <property name="iconSize">
         <size>
          <width>24</width>
@@ -1082,10 +998,6 @@ color: #f0f0f0</string>
        <property name="text">
         <string notr="true"/>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/meta</normaloff>:/light/meta</iconset>
-       </property>
        <property name="iconSize">
         <size>
          <width>24</width>
@@ -1128,10 +1040,6 @@ color: #f0f0f0</string>
        </property>
        <property name="text">
         <string notr="true"/>
-       </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/display_mode_foldable_expand</normaloff>:/light/display_mode_foldable_expand</iconset>
        </property>
        <property name="iconSize">
         <size>
@@ -1179,10 +1087,6 @@ color: #f0f0f0</string>
        <property name="text">
         <string notr="true"/>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/posture_open</normaloff>:/light/posture_open</iconset>
-       </property>
        <property name="iconSize">
         <size>
          <width>24</width>
@@ -1228,10 +1132,6 @@ color: #f0f0f0</string>
        </property>
        <property name="text">
         <string notr="true"/>
-       </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/xr_input_mouse_keyboard_mode</normaloff>:/light/xr_input_mouse_keyboard_mode</iconset>
        </property>
        <property name="iconSize">
         <size>
@@ -1282,10 +1182,6 @@ color: #f0f0f0</string>
        <property name="text">
         <string notr="true"/>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/xr_left_hand_pinch</normaloff>:/light/xr_left_hand_pinch</iconset>
-       </property>
        <property name="iconSize">
         <size>
          <width>24</width>
@@ -1334,10 +1230,6 @@ color: #f0f0f0</string>
        </property>
        <property name="text">
         <string notr="true"/>
-       </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/xr_right_hand_pinch</normaloff>:/light/xr_right_hand_pinch</iconset>
        </property>
        <property name="iconSize">
         <size>
@@ -1388,10 +1280,6 @@ color: #f0f0f0</string>
        <property name="text">
         <string notr="true"/>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/xr_viewport_pan</normaloff>:/light/xr_viewport_pan</iconset>
-       </property>
        <property name="iconSize">
         <size>
          <width>24</width>
@@ -1440,10 +1328,6 @@ color: #f0f0f0</string>
        </property>
        <property name="text">
         <string notr="true"/>
-       </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/xr_viewport_zoom</normaloff>:/light/xr_viewport_zoom</iconset>
        </property>
        <property name="iconSize">
         <size>
@@ -1494,10 +1378,6 @@ color: #f0f0f0</string>
        <property name="text">
         <string notr="true"/>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/xr_viewport_rotate</normaloff>:/light/xr_viewport_rotate</iconset>
-       </property>
        <property name="iconSize">
         <size>
          <width>24</width>
@@ -1547,10 +1427,6 @@ color: #f0f0f0</string>
        <property name="text">
         <string notr="true"/>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/xr_screen_recenter</normaloff>:/light/xr_screen_recenter</iconset>
-       </property>
        <property name="iconSize">
         <size>
          <width>24</width>
@@ -1596,10 +1472,6 @@ color: #f0f0f0</string>
        </property>
        <property name="text">
         <string notr="true"/>
-       </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/xr_environment</normaloff>:/light/xr_environment</iconset>
        </property>
        <property name="iconSize">
         <size>
@@ -1650,10 +1522,6 @@ color: #f0f0f0</string>
        <property name="text">
         <string notr="true"/>
        </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/keyboard_external_input</normaloff>:/light/keyboard_external_input</iconset>
-       </property>
        <property name="iconSize">
         <size>
          <width>24</width>
@@ -1693,10 +1561,6 @@ color: #f0f0f0</string>
        </property>
        <property name="text">
         <string notr="true"/>
-       </property>
-       <property name="icon">
-        <iconset resource="resources.qrc">
-         <normaloff>:/light/more</normaloff>:/light/more</iconset>
        </property>
        <property name="iconSize">
         <size>
