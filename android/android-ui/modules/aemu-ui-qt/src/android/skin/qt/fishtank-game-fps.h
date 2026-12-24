@@ -40,6 +40,8 @@ public:
     }
 
     bool enabled() const { return mEnabled; }
+    bool running() const noexcept { return mRunning; }
+    int guestRate() const noexcept { return mLastRate->load(std::memory_order_relaxed); }
 
     // No rate comes in while the picture stream is paused.
     void setPaused(bool paused) {

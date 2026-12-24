@@ -30,6 +30,9 @@
 #include "android/skin/qt/emulator-container.h"
 #include "android/skin/qt/emulator-overlay.h"
 #include "android/skin/qt/guest-screen-image.h"
+#ifdef _WIN32
+#include "android/skin/qt/host-native-frame-window.h"
+#endif
 #include "android/skin/qt/modavd-keymap.h"
 #include "android/skin/qt/error-dialog.h"
 // #include "android/skin/qt/extended-pages/car-cluster-connector/car-cluster-connector.h"
@@ -749,6 +752,9 @@ private:
 
     GuestScreenImage mGuestScreen;
     std::unique_ptr<FishtankGameFps> mGameFps;
+#ifdef _WIN32
+    std::unique_ptr<android::skin::HostNativeFrameWindow> mHostNative;
+#endif
     QPixmap mScaledBackingImage;
     bool mBackingBitmapChanged = true;
 

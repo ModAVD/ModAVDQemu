@@ -552,7 +552,13 @@ static void syncDisplayModeWithBackend(EmulatorQtWindow* window) {
     }
 }
 
+#ifdef _WIN32
+extern "C" int modavdHostFgCapabilitiesJson();
+#endif
 int main(int argc, char* argv[]) {
+#ifdef _WIN32
+    if(argc==2&&strcmp(argv[1],"--host-fg-capabilities-json")==0)return modavdHostFgCapabilitiesJson();
+#endif
     base_configure_logs(kLogDefaultOptions);
     injectFishtankConsoleAgents();
 

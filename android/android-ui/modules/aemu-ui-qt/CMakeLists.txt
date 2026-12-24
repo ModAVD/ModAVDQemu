@@ -221,3 +221,122 @@ android_add_test(
   DEPS gmock_main ui-frame-scaler webrtc-yuv)
 
 target_include_directories(ui-frame-scaler_unittest PRIVATE src test)
+
+# Shared native host display path: FSR/XeSS swapchains, never game hooks.
+if(WIN32)
+  android_license(TARGET dxgi LIBNAME None SPDX None LICENSE None LOCAL None)
+  target_sources(aemu-ui-qt PRIVATE
+    src/android/skin/qt/host-native-frame-window.cpp
+    src/android/skin/qt/host-native-frame-window.h
+    src/android/skin/qt/latest-frame-mailbox.h)
+  if(MSVC)
+    set_source_files_properties(src/android/skin/qt/host-native-frame-window.cpp
+      PROPERTIES COMPILE_OPTIONS "/EHsc;/U_HAS_EXCEPTIONS;/U_NO_EXCEPTIONS")
+  endif()
+endif()
+# Optional official AMD FSR frame-generation runtime. Source includes headers
+# from the explicitly supplied public SDK, never vendors DLLs or guesses a version.
+if(WIN32)
+  set(MODAVD_HOST_FRAMEGEN_FSR_SDK_ROOT "" CACHE PATH
+      "AMD FSR SDK 2.4.0 root or Kits/FidelityFX directory (optional)")
+  if(MODAVD_HOST_FRAMEGEN_FSR_SDK_ROOT)
+    set(_modavd_fsr_kit "${MODAVD_HOST_FRAMEGEN_FSR_SDK_ROOT}")
+    if(EXISTS "${_modavd_fsr_kit}/Kits/FidelityFX/api/include/ffx_api.h")
+      set(_modavd_fsr_kit "${_modavd_fsr_kit}/Kits/FidelityFX")
+    endif()
+    if(EXISTS "${_modavd_fsr_kit}/api/include/ffx_api.h" AND
+       EXISTS "${_modavd_fsr_kit}/api/include/dx12/ffx_api_dx12.h" AND
+       EXISTS "${_modavd_fsr_kit}/framegeneration/include/ffx_framegeneration.h")
+      target_sources(aemu-ui-qt PRIVATE
+        src/android/skin/qt/fsr-swapchain.cpp
+        src/android/skin/qt/fsr-swapchain.h
+        src/android/skin/qt/fsr-split-presenter.cpp
+        src/android/skin/qt/fsr-split-presenter.h
+        src/android/skin/qt/host-fg-frame-ring.h)
+      target_include_directories(aemu-ui-qt PRIVATE
+        "${_modavd_fsr_kit}/api/include"
+        "${_modavd_fsr_kit}/framegeneration/include")
+      target_compile_definitions(aemu-ui-qt PRIVATE MODAVD_HOST_FRAMEGEN_FSR=1)
+      # Host FSR1 spatial super-resolution, independent of frame generation.
+      # Build official EASU and RCAS shader logic from the same public SDK.
+      find_program(MODAVD_HOST_SUPER_RESOLUTION_DXC NAMES dxc
+        HINTS "$ENV{WindowsSdkVerBinPath}/x64" "$ENV{WindowsSdkDir}/bin/$ENV{WindowsSDKVersion}/x64")
+      set(_modavd_sr_core "${_modavd_fsr_kit}/api/internal/gpu")
+      set(_modavd_sr_fsr1 "${_modavd_fsr_kit}/upscalers/fsr3/include/gpu/fsr1")
+      if(MODAVD_HOST_SUPER_RESOLUTION_DXC AND EXISTS "${_modavd_sr_core}/ffx_core.h" AND EXISTS "${_modavd_sr_fsr1}/ffx_fsr1.h")
+        set(_modavd_sr_out "${CMAKE_CURRENT_BINARY_DIR}/host-fsr1")
+        set(_modavd_sr_shader "${CMAKE_CURRENT_SOURCE_DIR}/src/android/skin/qt/host-fsr1-spatial.hlsl")
+        file(GLOB _modavd_sr_core_headers "${_modavd_sr_core}/*.h")
+        add_custom_command(OUTPUT "${_modavd_sr_out}/host-fsr1-easu.h" "${_modavd_sr_out}/host-fsr1-rcas.h"
+          COMMAND "${CMAKE_COMMAND}" -E make_directory "${_modavd_sr_out}"
+          COMMAND "${MODAVD_HOST_SUPER_RESOLUTION_DXC}" -T cs_6_0 -E Easu -O3 -I "${_modavd_sr_core}" -I "${_modavd_sr_fsr1}" -Fh "${_modavd_sr_out}/host-fsr1-easu.h" -Vn kHostFsr1Easu "${_modavd_sr_shader}"
+          COMMAND "${MODAVD_HOST_SUPER_RESOLUTION_DXC}" -T cs_6_0 -E Rcas -O3 -I "${_modavd_sr_core}" -I "${_modavd_sr_fsr1}" -Fh "${_modavd_sr_out}/host-fsr1-rcas.h" -Vn kHostFsr1Rcas "${_modavd_sr_shader}"
+          DEPENDS "${_modavd_sr_shader}" "${_modavd_sr_fsr1}/ffx_fsr1.h" ${_modavd_sr_core_headers}
+          VERBATIM)
+        target_sources(aemu-ui-qt PRIVATE src/android/skin/qt/host-fsr1-spatial.cpp src/android/skin/qt/host-fsr1-spatial.h
+          "${_modavd_sr_out}/host-fsr1-easu.h" "${_modavd_sr_out}/host-fsr1-rcas.h")
+        set_property(SOURCE src/android/skin/qt/host-fsr1-spatial.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${_modavd_sr_out}")
+        set_property(SOURCE src/android/skin/qt/host-native-frame-window.cpp
+          src/android/skin/qt/fsr-split-presenter.cpp
+          src/android/skin/qt/dlss-host-presenter.cpp APPEND PROPERTY COMPILE_DEFINITIONS MODAVD_HOST_SUPER_RESOLUTION=1)
+        if(MSVC)
+          set_source_files_properties(src/android/skin/qt/host-fsr1-spatial.cpp
+            PROPERTIES COMPILE_OPTIONS "/EHsc;/U_HAS_EXCEPTIONS;/U_NO_EXCEPTIONS")
+        endif()
+      else()
+        message(WARNING "Host FSR1: shader compiler or official headers unavailable")
+      endif()
+
+      target_link_libraries(aemu-ui-qt PRIVATE dxgi)
+      if(MSVC)
+        # Providers catch failures internally. Limit C++ exceptions to provider TUs.
+        set_source_files_properties(src/android/skin/qt/fsr-swapchain.cpp
+            src/android/skin/qt/fsr-split-presenter.cpp
+            PROPERTIES COMPILE_OPTIONS "/EHsc;/U_HAS_EXCEPTIONS;/U_NO_EXCEPTIONS")
+      endif()
+    else()
+      message(WARNING "Host FSR: SDK 2.4.0 headers not found; FSR request will pass originals")
+    endif()
+  endif()
+endif()
+
+# Optional Intel XeSS host-window presentation. Runtime is loaded from the window directory.
+if(WIN32)
+  set(MODAVD_HOST_FRAMEGEN_XESS_SDK_ROOT "" CACHE PATH "Intel XeSS SDK root (optional)")
+  if(NOT MODAVD_HOST_FRAMEGEN_XESS_SDK_ROOT AND DEFINED ENV{MODAVD_HOST_FRAMEGEN_XESS_SDK_ROOT})
+    set(MODAVD_HOST_FRAMEGEN_XESS_SDK_ROOT "$ENV{MODAVD_HOST_FRAMEGEN_XESS_SDK_ROOT}")
+  endif()
+  if(EXISTS "${MODAVD_HOST_FRAMEGEN_XESS_SDK_ROOT}/inc/xess_fg/xefg_swapchain_d3d12.h"
+      AND EXISTS "${MODAVD_HOST_FRAMEGEN_XESS_SDK_ROOT}/inc/xell/xell_d3d12.h")
+    target_include_directories(aemu-ui-qt PRIVATE
+      "${MODAVD_HOST_FRAMEGEN_XESS_SDK_ROOT}/inc/xess_fg"
+      "${MODAVD_HOST_FRAMEGEN_XESS_SDK_ROOT}/inc/xell")
+    target_compile_definitions(aemu-ui-qt PRIVATE MODAVD_HOST_FRAMEGEN_XESS=1)
+    target_link_libraries(aemu-ui-qt PRIVATE dxgi)
+  endif()
+endif()
+
+# Optional NVIDIA Streamline DLSS-G, loaded from an isolated signed runtime directory.
+if(WIN32)
+  set(MODAVD_HOST_FRAMEGEN_DLSS_SDK_ROOT "" CACHE PATH "NVIDIA Streamline SDK root (optional)")
+  if(EXISTS "${MODAVD_HOST_FRAMEGEN_DLSS_SDK_ROOT}/include/sl_dlss_g.h")
+    target_sources(aemu-ui-qt PRIVATE
+      src/android/skin/qt/dlss-host-presenter.cpp
+      src/android/skin/qt/dlss-host-presenter.h)
+    if(EXISTS "${MODAVD_HOST_FRAMEGEN_DLSS_SDK_ROOT}/include/sl_dlss.h")
+      target_sources(aemu-ui-qt PRIVATE src/android/skin/qt/host-dlss-sr.cpp src/android/skin/qt/host-dlss-sr.h)
+      set_property(SOURCE src/android/skin/qt/host-dlss-sr.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${MODAVD_HOST_FRAMEGEN_DLSS_SDK_ROOT}/include")
+      set_property(SOURCE src/android/skin/qt/dlss-host-presenter.cpp APPEND PROPERTY COMPILE_DEFINITIONS MODAVD_HOST_DLSS_SR=1)
+      if(MSVC)
+        set_source_files_properties(src/android/skin/qt/host-dlss-sr.cpp PROPERTIES COMPILE_OPTIONS "/EHsc;/U_HAS_EXCEPTIONS;/U_NO_EXCEPTIONS")
+      endif()
+    endif()
+    set_property(SOURCE src/android/skin/qt/host-native-frame-window.cpp APPEND PROPERTY COMPILE_DEFINITIONS MODAVD_HOST_FRAMEGEN_DLSS=1)
+    set_property(SOURCE src/android/skin/qt/dlss-host-presenter.cpp PROPERTY INCLUDE_DIRECTORIES "${MODAVD_HOST_FRAMEGEN_DLSS_SDK_ROOT}/include")
+    if(MSVC)
+      set_source_files_properties(src/android/skin/qt/dlss-host-presenter.cpp
+        PROPERTIES COMPILE_OPTIONS "/EHsc;/U_HAS_EXCEPTIONS;/U_NO_EXCEPTIONS")
+    endif()
+    target_link_libraries(aemu-ui-qt PRIVATE dxgi)
+  endif()
+endif()

@@ -1350,6 +1350,9 @@ EmulatorQtWindow::~EmulatorQtWindow() {
     if (mStreamer) {
         mStreamer.reset();
     }
+#ifdef _WIN32
+    mHostNative.reset();
+#endif
     if (mHostIme) {
         mHostIme->unsubscribe();
         mHostIme.reset();
@@ -2350,6 +2353,7 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
     const QTransform toPixels = painter.deviceTransform();
     const QTransform inPixels = toPixels.inverted();
     const QImage* guestScreen = nullptr;
+    bool nativePresenting = false;
     QRect guestPixels;
     QSize frameSize = mGuestScreen.frameSize();
 #ifdef _WIN32
@@ -2377,8 +2381,22 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
             drawSize = fishtank::turned(drawSize, turns);
         }
 #endif
+#ifdef _WIN32
+        if (mScreenMaskChanged) updateScreenMask();
+        if (mHostNative) {
+            double dpr = 1.0;
+            slot_getDevicePixelRatio(&dpr);
+            const bool covered = windowsBootCoverActive(mContainer.internalWinId());
+            mHostNative->setViewport(r, pixelSize,
+                isVisible() && !window()->isMinimized() && !covered && !mOverlay.isVisible() &&
+                    mRotatedScreenMaskPixmap.isNull() && turns == 0 && drawSize == pixelSize,
+                dpr > 0.0 ? dpr : 1.0, mGameFps ? mGameFps->guestRate() : -1,
+                mGameFps && mGameFps->running());
+            nativePresenting = mHostNative->presenting();
+        }
+#endif
         QSize shownSize = drawSize;
-        if (!mGuestScreen.isNull()) {
+        if (!nativePresenting && !mGuestScreen.isNull()) {
             guestScreen = &mGuestScreen.scaledTo(drawSize, 1.0);
             shownSize = guestScreen->size();
         }
@@ -2418,14 +2436,23 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
         }
         painter.restore();
     }
-    if (!guestScreen && !guestPixels.isEmpty()) {
+#ifdef _WIN32
+    if (nativePresenting && mFishtankView) {
+        auto& view = *mFishtankView;
+        const QRect area = view.hitArea(inPixels.mapRect(guestPixels), r,
+                android::lean_title_bar::guestUserRotation(mOrientation));
+        if (area != view.content && view.content.isValid()) invalidateFishtankInput();
+        view.content = area;
+    }
+#endif
+    if (!nativePresenting && !guestScreen && !guestPixels.isEmpty()) {
         // The graphics card shows the picture over this.
         painter.save();
         painter.setWorldTransform(inPixels);
         painter.fillRect(guestPixels, Qt::black);
         painter.restore();
     }
-    if (!guestPixels.isEmpty()) {
+    if (!nativePresenting && !guestPixels.isEmpty()) {
         painter.save();
 #ifdef _WIN32
         if (mFishtankView) {
@@ -2457,7 +2484,7 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
     if (dpr <= 0.0) dpr = 1.0;
 #ifdef _WIN32
     if (mFishtankView) {
-        mGpuFits = !guestPixels.isEmpty() && fitsGpuPicture();
+        mGpuFits = !mHostNative && !guestPixels.isEmpty() && fitsGpuPicture();
         if (mGpuShown && mGpuFits) {
             const QRect room(mapFrom(parentWidget(), QPoint()), parentWidget()->size());
             mGpuPicture->place(window()->internalWinId(), guestPixels, turns,
@@ -2477,7 +2504,7 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
         }
     }
 #endif
-    if (mGameFps) mGameFps->paint(painter, r, dpr, *event);
+    if (mGameFps && !nativePresenting) mGameFps->paint(painter, r, dpr, *event);
 }
 
 void EmulatorQtWindow::raise() {
@@ -2493,8 +2520,18 @@ void EmulatorQtWindow::setSharedMemoryRenderer(SharedMemoryRenderer* renderer) {
     if (mSharedMemoryRenderer) {
         // Connect the signal from the renderer to our slot.
         // Qt will handle the cross-thread invocation automatically.
-        connect(mSharedMemoryRenderer.get(), &SharedMemoryRenderer::frameReady,
-                this, &EmulatorQtWindow::slot_updateGuestScreen);
+#ifdef _WIN32
+        if (mHostNative) {
+            connect(mSharedMemoryRenderer.get(), &SharedMemoryRenderer::frameReady,
+                    mHostNative.get(),
+                    &android::skin::HostNativeFrameWindow::enqueueBorrowedFrame,
+                    Qt::ConnectionType(Qt::DirectConnection | Qt::UniqueConnection));
+        } else
+#endif
+        {
+            connect(mSharedMemoryRenderer.get(), &SharedMemoryRenderer::frameReady,
+                    this, &EmulatorQtWindow::slot_updateGuestScreen);
+        }
     }
 }
 
@@ -2516,11 +2553,37 @@ void EmulatorQtWindow::toggleGameFps() {
 
 void EmulatorQtWindow::initializeStreamer(std::string_view shm_handle,
                                           StreamTransport transport_type) {
+#ifdef _WIN32
+    if (mStreamer) mStreamer.reset();
+    mHostNative.reset();
+    disconnect(this, &EmulatorQtWindow::frameReady, this,
+               &EmulatorQtWindow::slot_updateGuestScreen);
+    if (isDecoupledClient() && android::skin::HostNativeFrameWindow::requested()) {
+        mHostNative = std::make_unique<android::skin::HostNativeFrameWindow>(this,
+            [this](const QImage& image) {
+                // The native window posts this only when normal presentation is needed.
+                mGuestScreen.setFrame(image);
+                update();
+            }, [this] {
+                return std::make_pair(mGameFps ? mGameFps->guestRate() : -1,
+                                      mGameFps && mGameFps->running());
+            });
+    }
+#endif
     using android::emulation::control::Image;
     using android::emulation::control::ImageFormat;
 
-    connect(this, &EmulatorQtWindow::frameReady, this,
-            &EmulatorQtWindow::slot_updateGuestScreen);
+#ifdef _WIN32
+    if (mHostNative) {
+        connect(this, &EmulatorQtWindow::frameReady, mHostNative.get(),
+                &android::skin::HostNativeFrameWindow::enqueueOwnedFrame,
+                Qt::ConnectionType(Qt::DirectConnection | Qt::UniqueConnection));
+    } else
+#endif
+    {
+        connect(this, &EmulatorQtWindow::frameReady, this,
+                &EmulatorQtWindow::slot_updateGuestScreen);
+    }
 
     if (transport_type == StreamTransport::MMAP) {
         const auto* hw = getConsoleAgents()->settings->hw();
@@ -2544,8 +2607,18 @@ void EmulatorQtWindow::initializeStreamer(std::string_view shm_handle,
             return;
         }
 
-        connect(mSharedMemoryRenderer.get(), &SharedMemoryRenderer::frameReady,
-                this, &EmulatorQtWindow::slot_updateGuestScreen);
+#ifdef _WIN32
+        if (mHostNative) {
+            connect(mSharedMemoryRenderer.get(), &SharedMemoryRenderer::frameReady,
+                    mHostNative.get(),
+                    &android::skin::HostNativeFrameWindow::enqueueBorrowedFrame,
+                    Qt::ConnectionType(Qt::DirectConnection | Qt::UniqueConnection));
+        } else
+#endif
+        {
+            connect(mSharedMemoryRenderer.get(), &SharedMemoryRenderer::frameReady,
+                    this, &EmulatorQtWindow::slot_updateGuestScreen);
+        }
     }
 
     const auto fps = isDecoupledClient()
@@ -2596,6 +2669,10 @@ void EmulatorQtWindow::initializeStreamer(std::string_view shm_handle,
                     return;
                 }
                 mActiveDisplayId = image->format().display();
+#ifdef _WIN32
+                if (mHostNative)
+                    mHostNative->notifyDisplay(static_cast<uint32_t>(image->format().display()));
+#endif
                 if (transport_type == StreamTransport::MMAP) {
                     mSharedMemoryRenderer->update(image->format().width(),
                                                   image->format().height());
@@ -2733,7 +2810,7 @@ bool EmulatorQtWindow::takeFishtankFrame() {
 // Qt paints there.
 bool EmulatorQtWindow::fitsGpuPicture() const {
     static const bool wanted = WindowsGpuPicture::wanted();
-    if (!wanted || mGpuFailed || mInZoomMode ||
+    if (!wanted || mHostNative || mGpuFailed || mInZoomMode ||
         !ToolWindow::inWindowNav() || !mRotatedScreenMaskPixmap.isNull() ||
         (!mGpuShown && !mFishtankView->fresh)) {
         return false;
@@ -3228,6 +3305,9 @@ void EmulatorQtWindow::slot_clearInstance() {
     if (mStreamer) {
         mStreamer.reset();
     }
+#ifdef _WIN32
+    mHostNative.reset();
+#endif
 #ifndef __APPLE__
     if (mToolWindow) {
         delete mToolWindow;
