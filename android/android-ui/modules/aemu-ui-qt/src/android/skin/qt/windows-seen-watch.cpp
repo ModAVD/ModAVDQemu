@@ -13,17 +13,85 @@
 // limitations under the License.
 #include "android/skin/qt/windows-seen-watch.h"
 
+#include <wtsapi32.h>
+
 #include <QApplication>
 #include <QEvent>
 #include <QWidget>
 
+#include <cstring>
 #include <utility>
+
+using android::WindowSeen;
 
 namespace {
 
 // How often Windows is asked again while the window cannot be seen, in case a
 // notification got lost.
 constexpr int kAskAgainMs = 2000;
+
+// GUID_SESSION_DISPLAY_STATUS, which is only declared in winnt.h.
+constexpr GUID kDisplayStatus = {
+        0x2b84c20e, 0xad23, 0x4ddf,
+        {0x93, 0xdb, 0x05, 0xff, 0xbd, 0x7e, 0xfc, 0xa5}};
+
+template <typename Fn>
+Fn systemFunction(const wchar_t* dll, const char* name) {
+    const HMODULE module =
+            LoadLibraryExW(dll, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    return module ? reinterpret_cast<Fn>(GetProcAddress(module, name))
+                  : nullptr;
+}
+
+void notifySession(HWND hwnd, bool on) {
+    static const auto add = systemFunction<BOOL(WINAPI*)(HWND, DWORD)>(
+            L"wtsapi32.dll", "WTSRegisterSessionNotification");
+    static const auto remove = systemFunction<BOOL(WINAPI*)(HWND)>(
+            L"wtsapi32.dll", "WTSUnRegisterSessionNotification");
+    if (on && add) {
+        add(hwnd, NOTIFY_FOR_THIS_SESSION);
+    } else if (!on && remove) {
+        remove(hwnd);
+    }
+}
+
+WindowSeen::Session askSession() {
+    static const auto query = systemFunction<decltype(&WTSQuerySessionInformationW)>(
+            L"wtsapi32.dll", "WTSQuerySessionInformationW");
+    static const auto release = systemFunction<decltype(&WTSFreeMemory)>(
+            L"wtsapi32.dll", "WTSFreeMemory");
+    WindowSeen::Session session;
+    LPWSTR buffer = nullptr;
+    DWORD bytes = 0;
+    if (!query || !release ||
+        !query(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfoEx,
+               &buffer, &bytes)) {
+        return session;
+    }
+    const auto* info = reinterpret_cast<const WTSINFOEXW*>(buffer);
+    if (bytes >= sizeof(*info) && info->Level == 1) {
+        using Answer = WindowSeen::Answer;
+        const auto& level = info->Data.WTSInfoExLevel1;
+        session.disconnected = level.SessionState == WTSDisconnected
+                                       ? Answer::Yes
+                                       : Answer::No;
+        // A third value says that Windows does not know.
+        if (level.SessionFlags == WTS_SESSIONSTATE_LOCK) {
+            session.locked = Answer::Yes;
+        } else if (level.SessionFlags == WTS_SESSIONSTATE_UNLOCK) {
+            session.locked = Answer::No;
+        }
+    }
+    release(buffer);
+    return session;
+}
+
+bool inputSince(DWORD tick) {
+    LASTINPUTINFO info = {sizeof(info)};
+    // Not known counts as somebody being there.
+    return !GetLastInputInfo(&info) ||
+           static_cast<LONG>(info.dwTime - tick) > 0;
+}
 
 }  // namespace
 
@@ -34,10 +102,16 @@ WindowsSeenWatch::WindowsSeenWatch(QWidget* window,
     connect(&mAskAgain, &QTimer::timeout, this, [this] { askAgain(); });
 }
 
-WindowsSeenWatch::~WindowsSeenWatch() = default;
+WindowsSeenWatch::~WindowsSeenWatch() {
+    detach();
+}
 
 void WindowsSeenWatch::start() {
     qApp->installNativeEventFilter(this);
+    // The last one installed comes first. The main loop installs its own filter
+    // when it starts, and that keeps the mapped keys: go in front of it.
+    QTimer::singleShot(0, this,
+                       [this] { qApp->installNativeEventFilter(this); });
     mWindow->installEventFilter(this);
     attach();
 }
@@ -50,12 +124,31 @@ bool WindowsSeenWatch::eventFilter(QObject*, QEvent* event) {
 }
 
 void WindowsSeenWatch::attach() {
+    detach();
     mHwnd = reinterpret_cast<HWND>(mWindow->internalWinId());
-    mSeen.newWindow();
+    mSeen.newWindow({});
     if (mHwnd) {
+        // Registered first, so that no change gets lost in between.
+        notifySession(mHwnd, true);
+        mSeen.newWindow(askSession());
+        mNobodyTick = GetTickCount();
+        // Windows answers with the present status at once.
+        mDisplayNotify = RegisterPowerSettingNotification(
+                mHwnd, &kDisplayStatus, DEVICE_NOTIFY_WINDOW_HANDLE);
         readWindow();
     }
     report();
+}
+
+void WindowsSeenWatch::detach() {
+    if (mDisplayNotify) {
+        UnregisterPowerSettingNotification(mDisplayNotify);
+        mDisplayNotify = nullptr;
+    }
+    if (mHwnd) {
+        notifySession(mHwnd, false);
+        mHwnd = nullptr;
+    }
 }
 
 void WindowsSeenWatch::readWindow() {
@@ -66,6 +159,9 @@ void WindowsSeenWatch::askAgain() {
     if (mHwnd) {
         readWindow();
     }
+    mSeen.askedAgain(
+            mSeen.sessionAway() ? askSession() : WindowSeen::Session(),
+            mSeen.displayOff() && inputSince(mNobodyTick));
     report();
 }
 
@@ -83,22 +179,84 @@ void WindowsSeenWatch::report() {
     mChanged();
 }
 
+void WindowsSeenWatch::lookForUse(const MSG& msg) {
+    switch (msg.message) {
+        case WM_ACTIVATE:
+            if (LOWORD(msg.wParam) != WA_INACTIVE) {
+                mSeen.activated(GetForegroundWindow() == msg.hwnd,
+                                inputSince(mNobodyTick));
+            }
+            break;
+        case WM_MOUSEMOVE:
+        case WM_NCMOUSEMOVE:
+            mSeen.mouseMoved(inputSince(mNobodyTick));
+            break;
+        case WM_KEYDOWN:
+        case WM_SYSKEYDOWN:
+        case WM_POINTERDOWN:
+        case WM_NCPOINTERDOWN:
+            mSeen.used();
+            break;
+        default:
+            // The mouse buttons and wheels.
+            if ((msg.message > WM_MOUSEMOVE && msg.message <= WM_MOUSELAST) ||
+                (msg.message > WM_NCMOUSEMOVE &&
+                 msg.message <= WM_NCXBUTTONDBLCLK)) {
+                mSeen.used();
+            }
+            break;
+    }
+}
+
+// Before Qt and the window's own handlers, which keep some messages (mapped
+// keys, the title bar's mouse).
 bool WindowsSeenWatch::nativeEventFilter(const QByteArray& type, void* message,
                                          qintptr*) {
     if (type != "windows_generic_MSG") {
         return false;
     }
     const auto& msg = *static_cast<const MSG*>(message);
+    if (mSeen.nobodyThere()) {
+        lookForUse(msg);
+        report();
+    }
     if (!mHwnd || msg.hwnd != mHwnd) {
         return false;
     }
-    if (msg.message == WM_WINDOWPOSCHANGED) {
-        // Comes after every way to show or hide a window, and unlike
-        // WM_SHOWWINDOW when it is done.
-        readWindow();
-        report();
-    } else if (msg.message == WM_DESTROY) {
-        mHwnd = nullptr;
+    switch (msg.message) {
+        case WM_WINDOWPOSCHANGED:
+            // Comes after every way to show or hide a window, and unlike
+            // WM_SHOWWINDOW when it is done.
+            readWindow();
+            break;
+        case WM_WTSSESSION_CHANGE:
+            mSeen.sessionChanged(static_cast<unsigned long>(msg.wParam));
+            if (mSeen.sessionAway()) {
+                mNobodyTick = GetTickCount();
+            }
+            break;
+        case WM_POWERBROADCAST: {
+            const auto* setting =
+                    reinterpret_cast<const POWERBROADCAST_SETTING*>(msg.lParam);
+            if (msg.wParam != PBT_POWERSETTINGCHANGE || !setting ||
+                !IsEqualGUID(setting->PowerSetting, kDisplayStatus) ||
+                setting->DataLength < sizeof(DWORD)) {
+                return false;
+            }
+            DWORD status;
+            std::memcpy(&status, setting->Data, sizeof(status));
+            mSeen.displayChanged(status);
+            if (mSeen.displayOff()) {
+                mNobodyTick = GetTickCount();
+            }
+            break;
+        }
+        case WM_DESTROY:
+            detach();
+            return false;
+        default:
+            return false;
     }
+    report();
     return false;
 }

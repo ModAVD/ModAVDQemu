@@ -26,10 +26,11 @@
 class QWidget;
 
 // Notices when nobody can see a top-level window although Qt takes it for a
-// visible one: another program hid it. The manager does, for its boss key and
-// for silent automation. WindowSeen has the rule.
+// visible one: another program hid it (the manager does, for its boss key and
+// for silent automation), the session is locked or disconnected, or the display
+// is off. WindowSeen has the rule.
 //
-// Windows reports it, so nothing runs while the window can be seen.
+// Windows reports all of it, so nothing runs while the window can be seen.
 // On the UI thread.
 class WindowsSeenWatch final : public QObject, public QAbstractNativeEventFilter {
 public:
@@ -47,16 +48,22 @@ protected:
     bool eventFilter(QObject* target, QEvent* event) override;
 
 private:
-    // Takes over the present native window, if there is one.
+    // Registers the present native window, if there is one.
     void attach();
+    void detach();
     void readWindow();
     void askAgain();
     void report();
+    // Looks whether |msg| comes from somebody who uses the program.
+    void lookForUse(const MSG& msg);
 
     QWidget* const mWindow;
     const std::function<void()> mChanged;
     android::WindowSeen mSeen;
     bool mReported = true;
     HWND mHwnd = nullptr;
+    HPOWERNOTIFY mDisplayNotify = nullptr;
+    // When Windows last said that nobody is there.
+    DWORD mNobodyTick = 0;
     QTimer mAskAgain;
 };
