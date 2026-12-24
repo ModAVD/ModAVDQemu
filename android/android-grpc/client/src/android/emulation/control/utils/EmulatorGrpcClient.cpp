@@ -32,6 +32,7 @@
 #include "android/base/files/IniFile.h"
 #include "android/emulation/control/EmulatorAdvertisement.h"
 #include "android/emulation/control/secure/BasicTokenAuth.h"
+#include "android/emulation/control/utils/LoopbackTarget.h"
 #include "grpc/grpc_security_constants.h"
 #include "grpc/impl/codegen/connectivity_state.h"
 #include "grpc/impl/codegen/gpr_types.h"
@@ -179,6 +180,14 @@ EmulatorGrpcClient::EmulatorGrpcClient(Endpoint dest,
     }
     grpc::ChannelArguments maxSize;
     maxSize.SetMaxReceiveMessageSize(-1);
+#ifdef _WIN32
+    // withDiscoveryFile() may put 127.0.0.1 in the place of localhost. A
+    // no_proxy that names only localhost would not cover that, and the
+    // connection to the engine would go through the user's http_proxy.
+    if (startsWith(address, "127.0.0.1")) {
+        maxSize.SetInt(GRPC_ARG_ENABLE_HTTP_PROXY, 0);
+    }
+#endif
     mChannel = grpc::experimental::CreateCustomChannelWithInterceptors(
             address, call_creds, maxSize, std::move(interceptors));
 }
@@ -302,8 +311,8 @@ Builder& Builder::withDiscoveryFile(std::string discovery_file) {
         basicTokenAuth->set_key(BasicTokenAuth::DEFAULT_HEADER);
         basicTokenAuth->set_value("Bearer " + token);
     }
-    mDestination.set_target("localhost:" +
-                            iniFile.getString("grpc.port", "8554"));
+    mDestination.set_target(
+            loopbackTarget(iniFile.getString("grpc.port", "8554")));
 
     return *this;
 }
