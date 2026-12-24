@@ -38,20 +38,24 @@ constexpr uint64_t kPerUserUidRange = 100000;
 
 // 通过专用 adb 连接以 root 核对 /data/system/packages.list、/proc/net/unix 和
 // /proc/<pid>/fd，输出固定格式供宿主侧校验，不依赖客体额外工具（如 ss）。
+// 文件名可能含换行，不能靠 ls 的目录标题判断进程。每行单独取 PID 和 fd，
+// 再读一次链接确认它确实指向这个套接字，保留所有持有者交给宿主逐一核对。
 const QByteArray& peerVerifyService() {
     static const QByteArray kService = [] {
         const QByteArray script =
-                "ls -l /proc/[0-9]*/fd 2>/dev/null | "
+                "echo /proc/[0-9]*/fd/* | xargs ls -ld 2>/dev/null | "
                 "awk -v pkg=org.modavd.ime -v sock=@modavd_ime \""
                 "FILENAME==\\\"/data/system/packages.list\\\" { if (\\$1==pkg) print \\\"PKG \\\" \\$2; next } "
                 "FILENAME==\\\"/proc/net/unix\\\" { if (NF==8 && \\$5==\\\"0001\\\" && \\$8==sock) { print \\\"SOCK \\\" \\$6 \\\" \\\" \\$7; want[\\$7]=1 } next } "
-                "/^\\/proc\\/[0-9]+\\/fd:/ { pid=\\$0; sub(/^\\/proc\\//,\\\"\\\",pid); sub(/\\/fd:.*/,\\\"\\\",pid); next } "
                 "NF>=3 && \\$(NF-1)==\\\"->\\\" && \\$NF ~ /^socket:\\\\[[0-9]+\\\\]\\$/ { "
                 "ino=\\$NF; sub(/^socket:\\\\[/,\\\"\\\",ino); sub(/\\\\]\\$/,\\\"\\\",ino); "
-                "if (ino in want) print \\\"FD \\\" ino \\\" \\\" pid }\" "
+                "n=split(\\$(NF-2),p,\\\"/\\\"); "
+                "if (ino in want && n>2 && p[n-2] ~ /^[0-9]+\\$/ && p[n-1]==\\\"fd\\\" && p[n] ~ /^[0-9]+\\$/) "
+                "print \\\"FD \\\" ino \\\" \\\" p[n-2] \\\" \\\" p[n] }\" "
                 "/data/system/packages.list /proc/net/unix - | "
-                "while read kind a b; do "
+                "while read kind a b c; do "
                 "if [ \"$kind\" = \"FD\" ]; then "
+                "[ \"$(readlink /proc/$b/fd/$c 2>/dev/null)\" = \"socket:[$a]\" ] || continue; "
                 "uid=$(awk \"/^Uid:/{print \\$2 \\\" \\\" \\$3 \\\" \\\" \\$4 \\\" \\\" \\$5}\" /proc/$b/status 2>/dev/null); "
                 "cmd=$(tr \"\\0\" \"\\n\" < /proc/$b/cmdline 2>/dev/null | head -n 1); "
                 "printf \"OWNER %s %s %s %s\\n\" \"$a\" \"$b\" \"$uid\" \"$cmd\"; "
