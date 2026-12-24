@@ -696,7 +696,9 @@ extern void skin_winsys_set_window_cursor_resize(int which_corner) {
         D("%s: Could not get window handle", __FUNCTION__);
         return;
     }
-    window->setWindowCursorResize(which_corner, nullptr);
+    if (window->skinCursorChanged(which_corner)) {
+        window->setWindowCursorResize(which_corner, nullptr);
+    }
 }
 
 extern void skin_winsys_paint_overlay_for_resize(int mouse_x, int mouse_y) {
@@ -732,7 +734,9 @@ extern void skin_winsys_set_window_cursor_normal() {
         D("%s: Could not get window handle", __FUNCTION__);
         return;
     }
-    window->setWindowCursorNormal(nullptr);
+    if (window->skinCursorChanged(EmulatorQtWindow::kSkinCursorNormal)) {
+        window->setWindowCursorNormal(nullptr);
+    }
 }
 
 extern void skin_winsys_set_window_title(const char* title) {

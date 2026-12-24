@@ -1780,6 +1780,8 @@ void EmulatorQtWindow::keyReleaseEvent(QKeyEvent* event) {
 void EmulatorQtWindow::setRelativeMouseCoordMode(bool state) {
     D("Dual-mode Mouse: Setting mouse coordinates to %d", state);
     mRelativeMouseCoordMode = state;
+    // The normal cursor is another one now.
+    mSkinCursor = kSkinCursorUnknown;
 }
 
 const char* EmulatorQtWindow::releaseMouseShortcutName() const {
@@ -1933,12 +1935,17 @@ Qt::CursorShape EmulatorQtWindow::getCursorShape(bool mouseGrabbed) {
     }
 }
 
+void EmulatorQtWindow::setOwnCursor(Qt::CursorShape shape) {
+    mSkinCursor = kSkinCursorUnknown;
+    mContainer.setCursor(shape);
+}
+
 void EmulatorQtWindow::enterEvent(QEnterEvent* event) {
     if (android::featurecontrol::isEnabled(
                 android::featurecontrol::VirtioDualModeMouse)) {
         // If dual-mode driver is enabled, change the mouse cursor shape when
         // cursor enters the window area.
-        mContainer.setCursor(getCursorShape(/*mouseGrabbed*/ false));
+        setOwnCursor(getCursorShape(/*mouseGrabbed*/ false));
     }
 }
 
@@ -1950,7 +1957,7 @@ void EmulatorQtWindow::leaveEvent(QEvent* event) {
     // has left.
     // In case of VirtioDualModeMouse, restores the cursor
     // to host cursor.
-    mContainer.setCursor(Qt::ArrowCursor);
+    setOwnCursor(Qt::ArrowCursor);
 }
 
 void EmulatorQtWindow::mousePressEvent(QMouseEvent* event) {
@@ -2044,7 +2051,7 @@ void EmulatorQtWindow::mouseReleaseEvent(QMouseEvent* event) {
         releaseMouse();
         mMouseGrabbed = false;
         updateWindowTitle();
-        mContainer.setCursor(getCursorShape(/*mouseGrabbed*/ false));
+        setOwnCursor(getCursorShape(/*mouseGrabbed*/ false));
     }
     if (event->source() == Qt::MouseEventNotSynthesized) {
         if (mWheelFinger.inUse() && !mHeldMouseTimer.isActive() &&
@@ -2098,7 +2105,7 @@ void EmulatorQtWindow::focusInEvent(QFocusEvent* event) {
     // window.
     if (android::featurecontrol::isEnabled(
                 android::featurecontrol::VirtioDualModeMouse)) {
-        mContainer.setCursor(getCursorShape(/*mouseGrabbed*/ false));
+        setOwnCursor(getCursorShape(/*mouseGrabbed*/ false));
     }
 }
 

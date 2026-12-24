@@ -249,6 +249,15 @@ public:
                            uint32_t displayId = 0);
     void pollEvent(SkinEvent* event, bool* hasEvent);
 
+    // The skin code asks for a cursor on every move of a held mouse, from its
+    // own thread. Returns whether it is another one than last time, or the
+    // window has set one itself since then: only that is worth a call to the
+    // UI thread. |cursor| is kSkinCursorNormal or a corner to resize at.
+    static constexpr int kSkinCursorNormal = -1;
+    bool skinCursorChanged(int cursor) {
+        return mSkinCursor.exchange(cursor) != cursor;
+    }
+
     WId getWindowId();
     // Where the guest screen's area starts in the window of getWindowId(), in
     // logical pixels (see skin_winsys_get_content_offset).
@@ -708,6 +717,7 @@ private:
     void runAdbShellPowerDownAndQuit();
     void setVisibleExtent(QBitmap bitMap);
     Qt::CursorShape getCursorShape(bool mouseGrabbed);
+    void setOwnCursor(Qt::CursorShape shape);
 
     android::base::Looper* mLooper;
     QTimer mStartupTimer;
@@ -722,6 +732,9 @@ private:
 
     std::deque<SkinEvent> mSkinEventQueue;
     std::mutex mSkinEventQueueMtx;
+
+    static constexpr int kSkinCursorUnknown = -2;
+    std::atomic<int> mSkinCursor{kSkinCursorUnknown};
 
     // Snapshot state
     bool mShouldShowSnapshotModalOverlay = false;
