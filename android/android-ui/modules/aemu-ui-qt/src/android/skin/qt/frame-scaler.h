@@ -37,9 +37,11 @@ namespace skin {
 //  - Anything else (enlarging, or enlarging one side): bilinear.
 //  - Same size: a plain copy.
 //
-// The three colour planes are scaled one by one with libyuv's 8-bit plane scalers.
-// libyuv's 32-bit (ARGB) scalers blend with 7-bit weights that add up to 127, so
-// they darken every pixel by 1/128 (250 becomes 248); the plane scalers do not.
+// The filters are those of libyuv's 8-bit plane scalers. libyuv's 32-bit (ARGB)
+// scalers blend with 7-bit weights that add up to 127, so they darken every pixel
+// by 1/128 (250 becomes 248); the plane scalers do not. With AVX2 the pixels stay
+// as they are for that; otherwise, and for a few exact ratios, the three colour
+// planes are scaled one by one. The result is the same byte for byte.
 // The alpha byte of the result is always 255.
 //
 // The object keeps its scratch buffers between calls so that a window that

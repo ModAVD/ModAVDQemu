@@ -438,6 +438,24 @@ TEST_P(Helpers, GiveTheSameBytesAsOneThreadForAnySize) {
     }
 }
 
+// Processors without AVX2 take the picture apart into planes, always.
+TEST_P(Helpers, GiveTheSameBytesWithoutAvx2) {
+#if defined(__x86_64__) || defined(_M_X64)
+    struct Without {
+        Without() { libyuv::MaskCpuFlags(~libyuv::kCpuHasAVX2); }
+        ~Without() { libyuv::MaskCpuFlags(-1); }
+    } avx2;
+    ASSERT_FALSE(libyuv::TestCpuFlag(libyuv::kCpuHasAVX2));
+#endif
+    FrameScaler scaler(GetParam());
+    std::mt19937 random(5);
+    for (const SizeCase& c : std::vector<SizeCase>{
+                 {1280, 720, 1920, 1080}, {1280, 720, 1000, 562}, {1920, 1080, 960, 540},
+                 {1920, 1080, 850, 478},  {1280, 720, 427, 1300}, {1293, 1013, 1001, 700}}) {
+        EXPECT_TRUE(sameAsWhole(scaler, c, random));
+    }
+}
+
 TEST_P(Helpers, EndWithTheScaler) {
     std::mt19937 random(3);
     const Image src = makeNoise(1280, 720, 0, random);
@@ -536,6 +554,8 @@ TEST(FrameScalerTest, PrintsTheTimePerFrame) {
     };
     for (const Case c : {Case{1280, 720, 850, 480}, Case{1280, 720, 640, 360},
                          Case{1280, 720, 1000, 562}, Case{1280, 720, 1920, 1080},
+                         Case{1280, 720, 2583, 1454}, Case{1280, 720, 3840, 2160},
+                         Case{1920, 1080, 2560, 1440}, Case{1920, 1080, 1000, 562},
                          Case{1920, 1080, 1280, 720}, Case{1920, 1080, 850, 478}}) {
         const Image src = makeChart(c.srcW, c.srcH);
         Image out(c.dstW, c.dstH);
