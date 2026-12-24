@@ -145,6 +145,7 @@ private slots:
     void slot_displayPowerModeChanged(uint32_t displayId, int mode);
 
 private:
+    void refitLeanFullScreenSoon();
     void startResizeTimer();
     void updateLeanMargins();
     void adjustModalOverlayGeometry();

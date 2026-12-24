@@ -393,19 +393,7 @@ void EmulatorContainer::changeEvent(QEvent* event) {
 #ifdef _WIN32
             if (mLeanFullScreen && !(windowState() & Qt::WindowMinimized) &&
                 mLeanFrame && internalWinId()) {
-                QTimer::singleShot(0, this, [this] {
-                    if (mLeanFullScreen && mLeanFrame && internalWinId() &&
-                        !(windowState() & Qt::WindowMinimized)) {
-                        if (ToolWindow* tw = mEmulatorWindow->toolWindow()) {
-                            if (LeanTitleBar* bar = tw->leanTitleBar()) {
-                                bar->setVisible(false);
-                            }
-                        }
-                        mLeanFrame->fitFullScreenMonitor(internalWinId());
-                        updateLeanMargins();
-                        slot_resizeDone();
-                    }
-                });
+                refitLeanFullScreenSoon();
             }
 #endif
             // Strictly preventing the maximizing (called "zooming" on OS X) of
@@ -641,19 +629,7 @@ void EmulatorContainer::showEvent(QShowEvent* event) {
         applyLeanFrame();
         if (mLeanFullScreen && !(windowState() & Qt::WindowMinimized) &&
             internalWinId()) {
-            QTimer::singleShot(0, this, [this] {
-                if (mLeanFullScreen && mLeanFrame && internalWinId() &&
-                    !(windowState() & Qt::WindowMinimized)) {
-                    if (ToolWindow* tw = mEmulatorWindow->toolWindow()) {
-                        if (LeanTitleBar* bar = tw->leanTitleBar()) {
-                            bar->setVisible(false);
-                        }
-                    }
-                    mLeanFrame->fitFullScreenMonitor(internalWinId());
-                    updateLeanMargins();
-                    slot_resizeDone();
-                }
-            });
+            refitLeanFullScreenSoon();
         }
         if (!mLeanFrameThemeConnected) {
             mLeanFrameThemeConnected = true;
@@ -925,6 +901,25 @@ void EmulatorContainer::setLeanFullScreen(bool fullScreen) {
 #endif
 }
 
+// Once Qt is through with what it is told right now.
+void EmulatorContainer::refitLeanFullScreenSoon() {
+#ifdef _WIN32
+    QTimer::singleShot(0, this, [this] {
+        if (mLeanFullScreen && mLeanFrame && internalWinId() &&
+            !(windowState() & Qt::WindowMinimized)) {
+            if (ToolWindow* tw = mEmulatorWindow->toolWindow()) {
+                if (LeanTitleBar* bar = tw->leanTitleBar()) {
+                    bar->setVisible(false);
+                }
+            }
+            mLeanFrame->fitFullScreenMonitor(internalWinId());
+            updateLeanMargins();
+            slot_resizeDone();
+        }
+    });
+#endif
+}
+
 void EmulatorContainer::toggleLeanFullScreen() {
     setLeanFullScreen(!mLeanFullScreen);
 }
@@ -937,6 +932,12 @@ bool EmulatorContainer::nativeEvent(const QByteArray& eventType,
         (mEmulatorWindow->handleGameFpsMenu(message, result) ||
          mLeanFrame->handleMessage(message, result))) {
         return true;
+    }
+    if (mLeanFullScreen && eventType == "windows_generic_MSG" &&
+        static_cast<const MSG*>(message)->message == WM_DPICHANGED) {
+        // Qt has to see it, or it goes on with the old scale. It also gives
+        // the window the size Windows suggests, so fill the screen again.
+        refitLeanFullScreenSoon();
     }
 #endif
     return QScrollArea::nativeEvent(eventType, message, result);

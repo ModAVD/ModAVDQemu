@@ -236,6 +236,23 @@ void WindowsLeanFrame::toggleMaximized(WId wid) {
                  static_cast<WPARAM>(lw::maxButtonCommand(IsZoomed(hwnd))), 0);
 }
 
+// The scale of the screen that |rect| is on, 0 if Windows does not say.
+static unsigned monitorDpi(const RECT& rect) {
+    using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+    static const auto getDpi = [] {
+        const HMODULE shcore = LoadLibraryExW(L"shcore.dll", nullptr,
+                                              LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return shcore ? reinterpret_cast<GetDpiForMonitorFn>(
+                                GetProcAddress(shcore, "GetDpiForMonitor"))
+                      : nullptr;
+    }();
+    UINT x = 0;
+    UINT y = 0;
+    const HMONITOR monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+    // 0: MDT_EFFECTIVE_DPI.
+    return getDpi && SUCCEEDED(getDpi(monitor, 0, &x, &y)) ? x : 0;
+}
+
 void WindowsLeanFrame::fitFullScreenMonitor(WId wid) {
     HWND hwnd = reinterpret_cast<HWND>(wid);
     if (!hwnd || IsIconic(hwnd)) {
@@ -300,6 +317,7 @@ void WindowsLeanFrame::setFullScreen(WId wid, bool fullScreen, bool dark) {
             state->top = wp.rcNormalPosition.top;
             state->right = wp.rcNormalPosition.right;
             state->bottom = wp.rcNormalPosition.bottom;
+            state->dpi = monitorDpi(wp.rcNormalPosition);
         }
         MONITORINFO mi = {};
         mi.cbSize = sizeof(mi);
@@ -309,8 +327,10 @@ void WindowsLeanFrame::setFullScreen(WId wid, bool fullScreen, bool dark) {
 
         const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
         const LONG_PTR fsStyle =
-                (style & ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX |
-                           WS_MAXIMIZEBOX | WS_MAXIMIZE)) |
+                // Without a caption the minimize box is not drawn. It lets the
+                // taskbar button minimize the window.
+                (style & ~(WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX |
+                           WS_MAXIMIZE)) |
                 WS_POPUP;
         SetWindowLongPtrW(hwnd, GWL_STYLE, fsStyle);
 
@@ -360,6 +380,15 @@ void WindowsLeanFrame::setFullScreen(WId wid, bool fullScreen, bool dark) {
         wp.ptMaxPosition = {state->maxX, state->maxY};
         wp.rcNormalPosition = {state->left, state->top, state->right,
                                state->bottom};
+        const unsigned dpi = monitorDpi(wp.rcNormalPosition);
+        if (dpi && state->dpi && dpi != state->dpi) {
+            // The scale of that screen was changed meanwhile.
+            RECT& normal = wp.rcNormalPosition;
+            normal.right = normal.left + MulDiv(state->right - state->left,
+                                                dpi, state->dpi);
+            normal.bottom = normal.top + MulDiv(state->bottom - state->top,
+                                                dpi, state->dpi);
+        }
         SetWindowPlacement(hwnd, &wp);
         SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
@@ -568,17 +597,6 @@ bool WindowsLeanFrame::handleMessage(void* message, qintptr* result) {
                 if (mSizeMoveDone) {
                     mSizeMoveDone();
                 }
-            }
-            return false;
-
-        case WM_DPICHANGED:
-            if (mGeometry().fullScreen) {
-                fitFullScreenMonitor(reinterpret_cast<WId>(hwnd));
-                if (mSizeMoveDone) {
-                    mSizeMoveDone();
-                }
-                *result = 0;
-                return true;
             }
             return false;
 

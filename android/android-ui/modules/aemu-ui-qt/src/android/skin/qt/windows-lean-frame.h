@@ -70,6 +70,8 @@ public:
         int top = 0;
         int right = 0;
         int bottom = 0;
+        // Of the screen the window was on.
+        unsigned dpi = 0;
     };
 
     // How far the window hangs over each edge of its screen's work area, in
