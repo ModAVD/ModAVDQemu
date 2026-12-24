@@ -325,6 +325,13 @@ if(WIN32)
       src/android/skin/qt/dlss-host-presenter.h)
     if(EXISTS "${MODAVD_HOST_FRAMEGEN_DLSS_SDK_ROOT}/include/sl_dlss.h")
       target_sources(aemu-ui-qt PRIVATE src/android/skin/qt/host-dlss-sr.cpp src/android/skin/qt/host-dlss-sr.h)
+      # Production renderer input consumer shares the normal official SDK build.
+      # No independent experimental build or runtime switch.
+      target_sources(aemu-ui-qt PRIVATE
+        src/android/skin/qt/explicit-render-dlss-consumer.cpp
+        src/android/skin/qt/explicit-render-dlss-consumer.h
+        src/android/skin/qt/explicit-render-input-contract.h)
+      set_property(SOURCE src/android/skin/qt/explicit-render-dlss-consumer.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${MODAVD_HOST_FRAMEGEN_DLSS_SDK_ROOT}/include")
       set_property(SOURCE src/android/skin/qt/host-dlss-sr.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${MODAVD_HOST_FRAMEGEN_DLSS_SDK_ROOT}/include")
       set_property(SOURCE src/android/skin/qt/dlss-host-presenter.cpp APPEND PROPERTY COMPILE_DEFINITIONS MODAVD_HOST_DLSS_SR=1)
       if(MSVC)
