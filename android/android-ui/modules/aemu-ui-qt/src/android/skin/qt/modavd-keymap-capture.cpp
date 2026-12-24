@@ -137,6 +137,14 @@ class KeyCaptureDialog : public QDialog {
             return;
         }
         mBare.clear();
+#ifdef _WIN32
+        if (event->key() == Qt::Key_F11) {
+            mPrompt->setText(
+                    ui("F11 toggles full screen and cannot be bound here. Try another key.",
+                       "F11 用于切换全屏，无法绑定为游戏按键，请换一个按键。"));
+            return;
+        }
+#endif
         const bool alt = names.contains("Alt");
         const bool control = names.contains("Control");
         const bool reserved = (code == "Escape" && (alt || control)) ||

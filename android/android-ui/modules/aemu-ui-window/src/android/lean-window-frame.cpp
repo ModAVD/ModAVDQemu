@@ -321,5 +321,12 @@ void RotationMemory::clear() {
     *this = RotationMemory();
 }
 
+Point normalPositionFromWorkspace(Point workspacePos,
+                                  const Rect& monitor,
+                                  const Rect& work) {
+    return {workspacePos.x + (work.left - monitor.left),
+            workspacePos.y + (work.top - monitor.top)};
+}
+
 }  // namespace lean_window
 }  // namespace android

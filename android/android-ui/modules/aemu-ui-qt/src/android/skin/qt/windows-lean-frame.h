@@ -51,6 +51,25 @@ public:
         // The smallest guest screen, in device pixels.
         int minGuestWidth = 1;
         int minGuestHeight = 1;
+        // Whether the window is in borderless full screen (every pixel is
+        // client area; no title bar or resize bands).
+        bool fullScreen = false;
+    };
+
+    // Saved Win32 WINDOWPLACEMENT fields for restoring a window after
+    // borderless full screen without pulling <windows.h> into this header.
+    struct FullScreenState {
+        bool valid = false;
+        unsigned flags = 0;
+        unsigned showCmd = 0;
+        int minX = 0;
+        int minY = 0;
+        int maxX = 0;
+        int maxY = 0;
+        int left = 0;
+        int top = 0;
+        int right = 0;
+        int bottom = 0;
     };
 
     // How far the window hangs over each edge of its screen's work area, in
@@ -108,6 +127,20 @@ public:
     // the system command a double click on the title bar gives it.
     static void toggleMaximized(WId wid);
 
+    // Enters or leaves borderless full screen covering the nearest monitor's
+    // full rect (including the taskbar), preserving pre-full-screen placement
+    // and maximized state across enter/exit.
+    void setFullScreen(WId wid, bool fullScreen, bool dark);
+
+    // Fits |wid| to the full rect of its nearest monitor while in full screen
+    // (for display/DPI changes, monitor unplug, or restore from hide/minimize).
+    void fitFullScreenMonitor(WId wid);
+
+    // Screen coordinates (in device pixels) of the saved pre-full-screen normal
+    // window origin, accounting for any top/left taskbar offset. Returns false
+    // if no placement is saved.
+    bool savedNormalScreenPos(WId wid, int* x, int* y) const;
+
     // Handles a message (MSG*) of the window. Returns true, with the window
     // procedure's |result|, when it handled it.
     bool handleMessage(void* message, qintptr* result);
@@ -126,5 +159,6 @@ private:
     std::function<void()> mSizeMoveDone;
     MaxButtonFn mMaxButton;
     android::lean_window::MaxButtonTracker mMaxButtonTracker;
+    FullScreenState mFullScreenState;
     bool mInSizeMove = false;
 };

@@ -3249,6 +3249,12 @@ void EmulatorQtWindow::slot_getWindowPos(int* xx,
     // is NOT what we want.
 
     QSemaphoreReleaser semReleaser(semaphore);
+    if (mContainer.isLeanFullScreen() && mContainer.hasPreFullScreenPos()) {
+        const QPoint pos = mContainer.preFullScreenPos();
+        *xx = pos.x();
+        *yy = pos.y();
+        return;
+    }
     QRect geom = mContainer.geometry();
 
     *xx = geom.x();

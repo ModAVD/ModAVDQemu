@@ -196,7 +196,8 @@ private:
 class Notice final : public QWidget {
 public:
     // |window| is the title bar's; the notice sits at |top| in its middle.
-    Notice(QWidget* window, const QString& text, bool dark);
+    Notice(QWidget* window, const QString& text, bool dark,
+           const QString& icon = QStringLiteral("alert"));
     void place(int top);
 
 protected:
@@ -204,6 +205,7 @@ protected:
 
 private:
     const QString mText;
+    const QString mIcon;
     const bool mDark;
 };
 

@@ -77,6 +77,8 @@ const char* iconShapes(const QString& name) {
              R"(<path d="M4 8.25V6.5A2.5 2.5 0 0 1 6.5 4h1.75M15.75 4h1.75A2.5 2.5 0 0 1 20 6.5v1.75M20 15.75v1.75a2.5 2.5 0 0 1-2.5 2.5h-1.75M8.25 20H6.5A2.5 2.5 0 0 1 4 17.5v-1.75"/><circle cx="12" cy="12" r="3.25"/>)"},
             {"quick_settings",
              R"(<path d="M4 8h5M13 8h7M4 16h10M18 16h2"/><circle cx="11" cy="8" r="2"/><circle cx="16" cy="16" r="2"/>)"},
+            {"full_screen",
+             R"(<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>)"},
             {"frame_rate",
              R"(<path d="M5.3 17.75a8.5 8.5 0 1 1 13.4 0"/><path d="M12 13l3.6-4.1"/>)"},
             {"stop",
@@ -676,8 +678,9 @@ void Panel::paintEvent(QPaintEvent*) {
                             kPanelRadius);
 }
 
-Notice::Notice(QWidget* window, const QString& text, bool dark)
-    : QWidget(window), mText(text), mDark(dark) {
+Notice::Notice(QWidget* window, const QString& text, bool dark,
+               const QString& icon)
+    : QWidget(window), mText(text), mIcon(icon), mDark(dark) {
     setAttribute(Qt::WA_TransparentForMouseEvents);
     setAccessibleName(text);
     QTimer::singleShot(kNoticeMs, this, &QObject::deleteLater);
@@ -698,8 +701,10 @@ void Notice::paintEvent(QPaintEvent*) {
     painter.setBrush(colors.panel);
     painter.setPen(QPen(colors.line, 1));
     painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
-    drawIcon(painter, QStringLiteral("alert"), QRectF(14, (height() - 16) / 2.0, 16, 16),
-             colors.accentText, 2);
+    const QColor iconColor =
+            mIcon == QLatin1String("alert") ? colors.accentText : colors.quiet;
+    drawIcon(painter, mIcon, QRectF(14, (height() - 16) / 2.0, 16, 16),
+             iconColor, 2);
     painter.setFont(sized(font(), 13, mText));
     painter.setPen(colors.text);
     const QRect room = rect().adjusted(38, 0, -14, 0);

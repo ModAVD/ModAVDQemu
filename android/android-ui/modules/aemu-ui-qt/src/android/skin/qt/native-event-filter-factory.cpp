@@ -170,6 +170,36 @@ public:
                     return false;
                 }
                 const bool heldDown = (ev->lParam & (1 << 30)) != 0;
+                if (ev->message == WM_KEYDOWN && ev->wParam == VK_F11 &&
+                    window && !window->keymapEditing() &&
+                    window->containerWindow()->letterboxes()) {
+                    const HWND root = GetAncestor(ev->hwnd, GA_ROOT);
+                    const HWND keyWin = reinterpret_cast<HWND>(
+                            window->hostImeKeyWindow());
+                    const bool noMods =
+                            (GetKeyState(VK_CONTROL) & 0x8000) == 0 &&
+                            (GetKeyState(VK_MENU) & 0x8000) == 0 &&
+                            (GetKeyState(VK_SHIFT) & 0x8000) == 0 &&
+                            (GetKeyState(VK_LWIN) & 0x8000) == 0 &&
+                            (GetKeyState(VK_RWIN) & 0x8000) == 0;
+                    if (root == keyWin && noMods) {
+                        if (!heldDown) {
+                            mFullScreenKeyConsumed = true;
+                            EmulatorContainer* container =
+                                    window->containerWindow();
+                            QMetaObject::invokeMethod(
+                                    container,
+                                    [container] {
+                                        container->toggleLeanFullScreen();
+                                    },
+                                    Qt::QueuedConnection);
+                        }
+                        if (mFullScreenKeyConsumed) {
+                            if (result) *result = 0;
+                            return true;
+                        }
+                    }
+                }
                 if (window && window->titleBarTakesKey(nativeScancode, heldDown)) {
                     return false;
                 }
@@ -237,6 +267,11 @@ public:
                             modifier, scancode, forwarded, deferred);
                 }
             } else if (ev->message == WM_KEYUP || ev->message == WM_SYSKEYUP) {
+                if (ev->wParam == VK_F11 && mFullScreenKeyConsumed) {
+                    mFullScreenKeyConsumed = false;
+                    if (result) *result = 0;
+                    return true;
+                }
                 // A key up in any window is up. In text mode the input method
                 // may take it (VK_PROCESSKEY), and Qt drops it; a key pressed
                 // the usual way still has to be released in the guest.
@@ -262,6 +297,9 @@ public:
         }
         return false;
     }
+
+private:
+    bool mFullScreenKeyConsumed = false;
 };
 
 #endif

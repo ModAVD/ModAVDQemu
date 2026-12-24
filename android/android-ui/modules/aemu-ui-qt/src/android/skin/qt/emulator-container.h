@@ -104,6 +104,14 @@ public:
     // the window, or restores it when it is maximized. On Windows that is the
     // system command a double click on the title bar gives.
     void toggleMaximized();
+    // Borderless full screen on the Windows lean window: hides the lean title
+    // bar, covers the nearest monitor including the taskbar, and restores the
+    // previous normal/maximized placement on exit.
+    bool isLeanFullScreen() const { return mLeanFullScreen; }
+    void setLeanFullScreen(bool fullScreen);
+    void toggleLeanFullScreen();
+    bool hasPreFullScreenPos() const { return mHasPreFullScreenPos; }
+    QPoint preFullScreenPos() const { return mPreFullScreenPos; }
 
 protected:
     bool nativeEvent(const QByteArray& eventType,
@@ -165,6 +173,9 @@ private:
     std::unique_ptr<WindowsLeanFrame> mLeanFrame;
     bool mLeanFrameThemeConnected = false;
 #endif
+    bool mLeanFullScreen = false;
+    bool mHasPreFullScreenPos = false;
+    QPoint mPreFullScreenPos;
     std::unique_ptr<android::base::RaiiEventListener<
             android::DisplayPowerModeNotificationSupport,
             android::DisplayPowerModeChangeEvent>>

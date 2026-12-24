@@ -46,6 +46,7 @@ public:
     void setKeymapStopState(bool visible, bool stopped) override;
     void setRotating(bool rotating) override;
     bool showNotice(const QString& text) override;
+    void showHintNotice(const QString& text, const QString& icon);
 
     void enableAppTabs() override;
     void setAppTabs(const QList<AppTab>& tabs, const QString& activeId,
@@ -59,11 +60,16 @@ public:
     void setRotateNote(std::function<QString()> note) { mRotateNote = std::move(note); }
     void setFrameRateShown(std::function<bool()> shown) { mFrameRateShown = std::move(shown); }
     void setQuickSettingsAvailable(bool available, const QString& reason);
+    void setFullScreenQuery(std::function<bool()> fullScreen) {
+        mFullScreen = std::move(fullScreen);
+    }
+    void dismissPanel() { closePanel(); }
 
 signals:
     // Rows of the menu that are no buttons of LeanTitleBar.
     void screenshotRequested();
     void quickSettingsRequested();
+    void fullScreenToggled();
     void frameRateToggled();
 
 protected:
@@ -153,5 +159,6 @@ private:
     std::function<bool()> mFrameRateShown;
     bool mQuickSettingsAvailable = true;
     QString mQuickSettingsReason;
+    std::function<bool()> mFullScreen;
     bool mRotating = false;
 };

@@ -67,6 +67,7 @@ class QStyle;
 #include <QPushButton>
 
 #include "android/skin/qt/lean-title-bar.h"
+#include "android/skin/qt/next-title-bar.h"
 #include "android/skin/qt/windows-boot-cover.h"
 #include "android/skin/qt/windows-lean-frame.h"
 #include "android/skin/qt/windows-native-window.h"
@@ -137,6 +138,7 @@ static WindowsLeanFrame::Geometry leanFrameGeometry(
             container->minimumSize() - ToolWindow::windowChrome();
     g.minGuestWidth = std::max(1, device(minGuest.width()));
     g.minGuestHeight = std::max(1, device(minGuest.height()));
+    g.fullScreen = container->isLeanFullScreen();
     return g;
 }
 #endif
@@ -388,6 +390,24 @@ void EmulatorContainer::changeEvent(QEvent* event) {
         case QEvent::WindowStateChange:
             updateLeanMargins();
             mEmulatorWindow->updateStreamPaused();
+#ifdef _WIN32
+            if (mLeanFullScreen && !(windowState() & Qt::WindowMinimized) &&
+                mLeanFrame && internalWinId()) {
+                QTimer::singleShot(0, this, [this] {
+                    if (mLeanFullScreen && mLeanFrame && internalWinId() &&
+                        !(windowState() & Qt::WindowMinimized)) {
+                        if (ToolWindow* tw = mEmulatorWindow->toolWindow()) {
+                            if (LeanTitleBar* bar = tw->leanTitleBar()) {
+                                bar->setVisible(false);
+                            }
+                        }
+                        mLeanFrame->fitFullScreenMonitor(internalWinId());
+                        updateLeanMargins();
+                        slot_resizeDone();
+                    }
+                });
+            }
+#endif
             // Strictly preventing the maximizing (called "zooming" on OS X) of
             // a window is hard - it changes by host, and even by window manager
             // on Linux. Therefore, we counteract it by seeing if the window
@@ -565,6 +585,11 @@ void EmulatorContainer::keyReleaseEvent(QKeyEvent* event) {
 
 void EmulatorContainer::moveEvent(QMoveEvent* event) {
     QScrollArea::moveEvent(event);
+    if (!mLeanFullScreen && !isWindowMaximized() &&
+        !(windowState() & Qt::WindowMinimized)) {
+        mPreFullScreenPos = geometry().topLeft();
+        mHasPreFullScreenPos = true;
+    }
     mEmulatorWindow->simulateWindowMoved(event->pos());
     if (mEmulatorWindow->toolWindow()) {
         mEmulatorWindow->toolWindow()->dockMainWindow();
@@ -614,6 +639,22 @@ void EmulatorContainer::showEvent(QShowEvent* event) {
     updateLeanMargins();
     if (mLeanFrame) {
         applyLeanFrame();
+        if (mLeanFullScreen && !(windowState() & Qt::WindowMinimized) &&
+            internalWinId()) {
+            QTimer::singleShot(0, this, [this] {
+                if (mLeanFullScreen && mLeanFrame && internalWinId() &&
+                    !(windowState() & Qt::WindowMinimized)) {
+                    if (ToolWindow* tw = mEmulatorWindow->toolWindow()) {
+                        if (LeanTitleBar* bar = tw->leanTitleBar()) {
+                            bar->setVisible(false);
+                        }
+                    }
+                    mLeanFrame->fitFullScreenMonitor(internalWinId());
+                    updateLeanMargins();
+                    slot_resizeDone();
+                }
+            });
+        }
         if (!mLeanFrameThemeConnected) {
             mLeanFrameThemeConnected = true;
             // The border, if Windows changes it with the theme, or the title
@@ -722,7 +763,7 @@ void EmulatorContainer::stopResizeTimer() {
 
 void EmulatorContainer::applyLeanFrame() {
 #ifdef _WIN32
-    if (mLeanFrame && internalWinId()) {
+    if (mLeanFrame && internalWinId() && !mLeanFullScreen) {
         WindowsLeanFrame::apply(internalWinId(), LeanTitleBar::darkTheme());
     }
 #endif
@@ -741,8 +782,9 @@ QRect EmulatorContainer::leanTitleBarGeometry() const {
 
 void EmulatorContainer::updateLeanMargins() {
     QMargins inset;
+    const int titleHeight = mLeanFullScreen ? 0 : mLeanTitleBarHeight;
 #ifdef _WIN32
-    if (mLeanFrame && internalWinId()) {
+    if (mLeanFrame && internalWinId() && !mLeanFullScreen) {
         // A maximized window hangs over the screen by its frame, which here
         // is client area: nothing goes there.
         const WindowsLeanFrame::Overhang over =
@@ -755,12 +797,12 @@ void EmulatorContainer::updateLeanMargins() {
                          logical(over.right), logical(over.bottom));
     }
     publishBootContentTop(internalWinId(),
-                          qRound((inset.top() + mLeanTitleBarHeight) *
+                          qRound((inset.top() + titleHeight) *
                                  devicePixelRatioF()));
 #endif
     const bool changed = inset != mLeanInset;
     mLeanInset = inset;
-    setViewportMargins(inset.left(), inset.top() + mLeanTitleBarHeight,
+    setViewportMargins(inset.left(), inset.top() + titleHeight,
                        inset.right(), inset.bottom());
     if (changed) {
         // The title bar moves with it, and the guest screen has another room
@@ -788,6 +830,9 @@ bool EmulatorContainer::letterboxes() const {
 
 bool EmulatorContainer::heldBySystem() const {
 #ifdef _WIN32
+    if (mLeanFullScreen) {
+        return true;
+    }
     return mLeanFrame && internalWinId() &&
            WindowsLeanFrame::heldBySystem(internalWinId());
 #else
@@ -798,7 +843,7 @@ bool EmulatorContainer::heldBySystem() const {
 bool EmulatorContainer::isWindowMaximized() const {
 #ifdef _WIN32
     if (mLeanFrame && internalWinId()) {
-        return WindowsLeanFrame::isMaximized(internalWinId());
+        return !mLeanFullScreen && WindowsLeanFrame::isMaximized(internalWinId());
     }
 #endif
     return isMaximized();
@@ -806,6 +851,10 @@ bool EmulatorContainer::isWindowMaximized() const {
 
 void EmulatorContainer::toggleMaximized() {
 #ifdef _WIN32
+    if (mLeanFullScreen) {
+        setLeanFullScreen(false);
+        return;
+    }
     if (mLeanFrame && internalWinId()) {
         WindowsLeanFrame::toggleMaximized(internalWinId());
         return;
@@ -816,6 +865,68 @@ void EmulatorContainer::toggleMaximized() {
     } else {
         showMaximized();
     }
+}
+
+void EmulatorContainer::setLeanFullScreen(bool fullScreen) {
+#ifdef _WIN32
+    if (!mLeanFrame || !internalWinId() || mLeanFullScreen == fullScreen) {
+        return;
+    }
+    if (fullScreen && windowsBootCoverActive(internalWinId())) {
+        return;
+    }
+    ToolWindow* tw = mEmulatorWindow->toolWindow();
+    LeanTitleBar* bar = tw ? tw->leanTitleBar() : nullptr;
+    if (auto* next = qobject_cast<NextTitleBar*>(bar)) {
+        next->dismissPanel();
+    }
+    if (fullScreen && !isWindowMaximized() &&
+        !(windowState() & Qt::WindowMinimized)) {
+        mPreFullScreenPos = geometry().topLeft();
+        mHasPreFullScreenPos = true;
+    }
+    mLeanFullScreen = fullScreen;
+    if (bar) {
+        bar->setVisible(!fullScreen);
+    }
+    mLeanFrame->setFullScreen(internalWinId(), fullScreen,
+                              LeanTitleBar::darkTheme());
+    if (fullScreen && !mHasPreFullScreenPos) {
+        int devX = 0;
+        int devY = 0;
+        if (mLeanFrame->savedNormalScreenPos(internalWinId(), &devX, &devY)) {
+            const double dpr = std::max(1.0, devicePixelRatioF());
+            mPreFullScreenPos = QPoint(static_cast<int>(std::lround(devX / dpr)),
+                                       static_cast<int>(std::lround(devY / dpr)));
+            mHasPreFullScreenPos = true;
+        }
+    }
+    updateLeanMargins();
+    if (tw && !fullScreen) {
+        tw->dockMainWindow();
+    }
+    QTimer::singleShot(0, this, [this] { slot_resizeDone(); });
+    if (fullScreen) {
+        const QString hint =
+                mEmulatorWindow->hasKeymap()
+                        ? leanText("Press F11 to exit full screen (exit first "
+                                   "for emergency stop)",
+                                   "按 F11 退出全屏（急停请先按 F11 退出）")
+                        : leanText("Press F11 to exit full screen",
+                                   "按 F11 退出全屏");
+        if (auto* next = qobject_cast<NextTitleBar*>(bar)) {
+            next->showHintNotice(hint, QStringLiteral("full_screen"));
+        } else {
+            mEmulatorWindow->showLeanNotice(hint);
+        }
+    }
+#else
+    (void)fullScreen;
+#endif
+}
+
+void EmulatorContainer::toggleLeanFullScreen() {
+    setLeanFullScreen(!mLeanFullScreen);
 }
 
 bool EmulatorContainer::nativeEvent(const QByteArray& eventType,

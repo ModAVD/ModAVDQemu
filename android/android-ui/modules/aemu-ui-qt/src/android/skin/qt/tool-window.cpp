@@ -271,7 +271,15 @@ static int leanTitleBarHeight() {
 
 // static
 QSize ToolWindow::windowChrome() {
-    return inWindowNav() ? QSize(0, leanTitleBarHeight()) : QSize(0, 0);
+    if (!inWindowNav()) {
+        return QSize(0, 0);
+    }
+    if (auto* window = EmulatorQtWindow::getInstance()) {
+        if (window->containerWindow()->isLeanFullScreen()) {
+            return QSize(0, 0);
+        }
+    }
+    return QSize(0, leanTitleBarHeight());
 }
 
 template <typename T>
@@ -1028,8 +1036,12 @@ void ToolWindow::setVisible(bool visible) {
         // The title bar stands in for this window.
         QFrame::setVisible(false);
         if (mLeanTitleBar) {
-            mLeanTitleBar->setVisible(true);
-            positionLeanTitleBar();
+            const bool fullScreen =
+                    mEmulatorWindow->containerWindow()->isLeanFullScreen();
+            mLeanTitleBar->setVisible(!fullScreen);
+            if (!fullScreen) {
+                positionLeanTitleBar();
+            }
         }
         return;
     }
@@ -1163,6 +1175,7 @@ void ToolWindow::createNextTitleBar(bool volumeShown) {
                                  modavd::keymap::hasEditorContext());
     mLeanTitleBar = bar;
     EmulatorQtWindow* window = mEmulatorWindow;
+    EmulatorContainer* container = mEmulatorWindow->containerWindow();
     connect(bar, &NextTitleBar::screenshotRequested, window,
             [window] { window->screenshot(); });
     connect(bar, &NextTitleBar::quickSettingsRequested, window, [window] {
@@ -1201,6 +1214,10 @@ void ToolWindow::createNextTitleBar(bool volumeShown) {
                     false, leanText("adb was not found", "没找到 adb"));
         }
     });
+    connect(bar, &NextTitleBar::fullScreenToggled, container,
+            [container] { container->toggleLeanFullScreen(); });
+    bar->setFullScreenQuery(
+            [container] { return container->isLeanFullScreen(); });
     connect(bar, &NextTitleBar::frameRateToggled, window,
             [window] { window->toggleGameFps(); });
     bar->setFrameRateShown([window] { return window->gameFpsShown(); });

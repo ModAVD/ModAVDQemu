@@ -498,9 +498,16 @@ void NextTitleBar::setQuickSettingsAvailable(bool available,
     refreshPanel();
 }
 
+void NextTitleBar::showHintNotice(const QString& text, const QString& icon) {
+    delete mNotice;
+    mNotice = new next_ui::Notice(mWindow, text, mDark, icon);
+    placeNotice();
+    mNotice->show();
+}
+
 void NextTitleBar::placeNotice() {
     if (mNotice) {
-        mNotice->place(geometry().bottom() + 1 + 8);
+        mNotice->place(isVisible() ? geometry().bottom() + 1 + 8 : 12);
     }
 }
 
@@ -1014,6 +1021,12 @@ void NextTitleBar::fillMenu(next_ui::Panel* menu) {
     if (!qsEnabled) {
         qs->setNote(guestReady() ? mQuickSettingsReason : starting);
     }
+    next_ui::Row* fs = menu->addRow(leanText("Full screen", "全屏"),
+                                    [this] { emit fullScreenToggled(); });
+    fs->setIconName(QStringLiteral("full_screen"));
+    fs->setEnabled(mButtonsEnabled && !mBootCovered);
+    fs->setNote(QStringLiteral("F11"));
+    fs->setTicked(mFullScreen && mFullScreen());
     menu->addLine();
     next_ui::Row* rate = menu->addRow(leanText("Show Android FPS", "显示安卓帧率"),
                                       [this] { emit frameRateToggled(); });

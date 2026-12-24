@@ -149,6 +149,14 @@ Rect sizingRect(const Rect& proposed,
 // |work| of its screen by the width of that frame on every side.
 Rect visiblePart(const Rect& window, const Rect& work);
 
+// Converts a Win32 WINDOWPLACEMENT::rcNormalPosition origin (which is in
+// workspace coordinates, offset by any top/left taskbar) back to virtual
+// screen coordinates on the monitor whose full rectangle is |monitor| and
+// whose work area is |work|.
+Point normalPositionFromWorkspace(Point workspacePos,
+                                  const Rect& monitor,
+                                  const Rect& work);
+
 struct Size {
     int width;
     int height;

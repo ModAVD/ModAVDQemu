@@ -236,6 +236,140 @@ void WindowsLeanFrame::toggleMaximized(WId wid) {
                  static_cast<WPARAM>(lw::maxButtonCommand(IsZoomed(hwnd))), 0);
 }
 
+void WindowsLeanFrame::fitFullScreenMonitor(WId wid) {
+    HWND hwnd = reinterpret_cast<HWND>(wid);
+    if (!hwnd || IsIconic(hwnd)) {
+        return;
+    }
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                         &mi)) {
+        return;
+    }
+    SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                 mi.rcMonitor.right - mi.rcMonitor.left,
+                 mi.rcMonitor.bottom - mi.rcMonitor.top,
+                 SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+bool WindowsLeanFrame::savedNormalScreenPos(WId wid, int* x, int* y) const {
+    if (!mFullScreenState.valid || !x || !y) {
+        return false;
+    }
+    RECT normalRect = {mFullScreenState.left, mFullScreenState.top,
+                       mFullScreenState.right, mFullScreenState.bottom};
+    HMONITOR mon = MonitorFromRect(&normalRect, MONITOR_DEFAULTTONEAREST);
+    if (!mon && wid) {
+        mon = MonitorFromWindow(reinterpret_cast<HWND>(wid),
+                                MONITOR_DEFAULTTONEAREST);
+    }
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+        const lw::Point p = lw::normalPositionFromWorkspace(
+                {mFullScreenState.left, mFullScreenState.top},
+                toRect(mi.rcMonitor), toRect(mi.rcWork));
+        *x = p.x;
+        *y = p.y;
+        return true;
+    }
+    *x = mFullScreenState.left;
+    *y = mFullScreenState.top;
+    return true;
+}
+
+void WindowsLeanFrame::setFullScreen(WId wid, bool fullScreen, bool dark) {
+    FullScreenState* state = &mFullScreenState;
+    HWND hwnd = reinterpret_cast<HWND>(wid);
+    if (!hwnd) {
+        return;
+    }
+    if (fullScreen) {
+        WINDOWPLACEMENT wp = {};
+        wp.length = sizeof(wp);
+        if (GetWindowPlacement(hwnd, &wp)) {
+            state->valid = true;
+            state->flags = wp.flags;
+            state->showCmd = wp.showCmd;
+            state->minX = wp.ptMinPosition.x;
+            state->minY = wp.ptMinPosition.y;
+            state->maxX = wp.ptMaxPosition.x;
+            state->maxY = wp.ptMaxPosition.y;
+            state->left = wp.rcNormalPosition.left;
+            state->top = wp.rcNormalPosition.top;
+            state->right = wp.rcNormalPosition.right;
+            state->bottom = wp.rcNormalPosition.bottom;
+        }
+        MONITORINFO mi = {};
+        mi.cbSize = sizeof(mi);
+        const bool haveMonitor =
+                GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                                &mi) != FALSE;
+
+        const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        const LONG_PTR fsStyle =
+                (style & ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX |
+                           WS_MAXIMIZEBOX | WS_MAXIMIZE)) |
+                WS_POPUP;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, fsStyle);
+
+        if (HMODULE dwm = LoadLibraryW(L"dwmapi.dll")) {
+            struct Margins {
+                int left, right, top, bottom;
+            };
+            using ExtendFrameFn = HRESULT(WINAPI*)(HWND, const Margins*);
+            using SetAttributeFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+            const auto extendFrame = reinterpret_cast<ExtendFrameFn>(
+                    GetProcAddress(dwm, "DwmExtendFrameIntoClientArea"));
+            const auto setAttribute = reinterpret_cast<SetAttributeFn>(
+                    GetProcAddress(dwm, "DwmSetWindowAttribute"));
+            if (extendFrame) {
+                const Margins margins = {0, 0, 0, 0};
+                extendFrame(hwnd, &margins);
+            }
+            if (setAttribute) {
+                // DWMWCP_DONOTROUND (1): sharp corners filling the monitor.
+                const DWORD square = 1;
+                setAttribute(hwnd, 33, &square, sizeof(square));
+            }
+            FreeLibrary(dwm);
+        }
+
+        if (haveMonitor) {
+            SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                         mi.rcMonitor.right - mi.rcMonitor.left,
+                         mi.rcMonitor.bottom - mi.rcMonitor.top,
+                         SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        } else {
+            SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER |
+                                 SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        }
+        return;
+    }
+
+    // Restore the lean frame styles, shadow, and rounded corners first.
+    apply(wid, dark);
+    if (state->valid) {
+        WINDOWPLACEMENT wp = {};
+        wp.length = sizeof(wp);
+        wp.flags = state->flags;
+        wp.showCmd = state->showCmd;
+        wp.ptMinPosition = {state->minX, state->minY};
+        wp.ptMaxPosition = {state->maxX, state->maxY};
+        wp.rcNormalPosition = {state->left, state->top, state->right,
+                               state->bottom};
+        SetWindowPlacement(hwnd, &wp);
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                             SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        state->valid = false;
+    } else {
+        ShowWindow(hwnd, SW_SHOWNORMAL);
+    }
+}
+
 void WindowsLeanFrame::reportMaxButton(const lw::MaxButtonTracker& before,
                                        bool clicked) {
     if (mMaxButton && (clicked || before.hot != mMaxButtonTracker.hot ||
@@ -282,6 +416,10 @@ bool WindowsLeanFrame::handleMessage(void* message, qintptr* result) {
                 return false;
             }
             const Geometry g = mGeometry();
+            if (g.fullScreen) {
+                *result = HTCLIENT;
+                return true;
+            }
             // A maximized window has no resize bands, and its title bar
             // starts where the screen does.
             const bool maximized = IsZoomed(hwnd);
@@ -413,6 +551,36 @@ bool WindowsLeanFrame::handleMessage(void* message, qintptr* result) {
             *result = TRUE;
             return true;
         }
+
+        case WM_SYSCOMMAND: {
+            const UINT cmd = static_cast<UINT>(msg->wParam & 0xFFF0u);
+            if (mGeometry().fullScreen &&
+                (cmd == SC_MAXIMIZE || cmd == SC_MOVE || cmd == SC_SIZE)) {
+                *result = 0;
+                return true;
+            }
+            return false;
+        }
+
+        case WM_DISPLAYCHANGE:
+            if (mGeometry().fullScreen) {
+                fitFullScreenMonitor(reinterpret_cast<WId>(hwnd));
+                if (mSizeMoveDone) {
+                    mSizeMoveDone();
+                }
+            }
+            return false;
+
+        case WM_DPICHANGED:
+            if (mGeometry().fullScreen) {
+                fitFullScreenMonitor(reinterpret_cast<WId>(hwnd));
+                if (mSizeMoveDone) {
+                    mSizeMoveDone();
+                }
+                *result = 0;
+                return true;
+            }
+            return false;
 
         case WM_ENTERSIZEMOVE:
             mInSizeMove = true;

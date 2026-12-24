@@ -816,3 +816,36 @@ TEST(LeanWindowFrame, RotationMemoryClearResetsState) {
     EXPECT_EQ(backFrame.left, centered.left);
     EXPECT_EQ(backFrame.top, centered.top);
 }
+
+TEST(LeanWindowFrame, FullScreenLayoutHasNoResizeBandsOrCaption) {
+    // When full screen hides the title bar and disables resize bands, every
+    // coordinate (including y=0 for pulling down Android's status bar and all
+    // four corners) must hit Client.
+    const lw::Layout fullScreen = {2560, 1440, 0, 2560, 0, 0, 0, 0, 0, {}};
+    EXPECT_EQ(lw::hitTest(fullScreen, 0, 0), Hit::Client);
+    EXPECT_EQ(lw::hitTest(fullScreen, 1280, 0), Hit::Client);
+    EXPECT_EQ(lw::hitTest(fullScreen, 2559, 0), Hit::Client);
+    EXPECT_EQ(lw::hitTest(fullScreen, 0, 1439), Hit::Client);
+    EXPECT_EQ(lw::hitTest(fullScreen, 2559, 1439), Hit::Client);
+    EXPECT_EQ(lw::hitTest(fullScreen, 1280, 720), Hit::Client);
+}
+
+TEST(LeanWindowFrame, NormalPositionFromWorkspaceAccountsForTaskbarOffset) {
+    // Bottom taskbar: work.left == monitor.left and work.top == monitor.top.
+    const lw::Point bottom = lw::normalPositionFromWorkspace(
+            {320, 180}, {0, 0, 2560, 1440}, {0, 0, 2560, 1380});
+    EXPECT_EQ(bottom.x, 320);
+    EXPECT_EQ(bottom.y, 180);
+
+    // Top taskbar (60px tall) and left taskbar (80px wide) on primary monitor.
+    const lw::Point topLeft = lw::normalPositionFromWorkspace(
+            {100, 50}, {0, 0, 2560, 1440}, {80, 60, 2560, 1440});
+    EXPECT_EQ(topLeft.x, 180);
+    EXPECT_EQ(topLeft.y, 110);
+
+    // Secondary monitor placed to the right with a top taskbar.
+    const lw::Point secondary = lw::normalPositionFromWorkspace(
+            {2660, 40}, {2560, 0, 4480, 1080}, {2560, 48, 4480, 1080});
+    EXPECT_EQ(secondary.x, 2660);
+    EXPECT_EQ(secondary.y, 88);
+}
