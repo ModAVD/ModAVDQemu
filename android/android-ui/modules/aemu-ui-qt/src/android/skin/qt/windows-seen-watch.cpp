@@ -35,12 +35,25 @@ constexpr GUID kDisplayStatus = {
         0x2b84c20e, 0xad23, 0x4ddf,
         {0x93, 0xdb, 0x05, 0xff, 0xbd, 0x7e, 0xfc, 0xa5}};
 
+WindowsSeenWatch* sWatch = nullptr;
+
 template <typename Fn>
 Fn systemFunction(const wchar_t* dll, const char* name) {
     const HMODULE module =
             LoadLibraryExW(dll, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     return module ? reinterpret_cast<Fn>(GetProcAddress(module, name))
                   : nullptr;
+}
+
+bool isCloaked(HWND hwnd) {
+    using Fn = HRESULT(WINAPI*)(HWND, DWORD, PVOID, DWORD);
+    static const auto getAttribute =
+            systemFunction<Fn>(L"dwmapi.dll", "DwmGetWindowAttribute");
+    constexpr DWORD kCloaked = 14;  // DWMWA_CLOAKED
+    DWORD cloaked = 0;
+    return getAttribute &&
+           SUCCEEDED(getAttribute(hwnd, kCloaked, &cloaked, sizeof(cloaked))) &&
+           cloaked != 0;
 }
 
 void notifySession(HWND hwnd, bool on) {
@@ -103,17 +116,37 @@ WindowsSeenWatch::WindowsSeenWatch(QWidget* window,
 }
 
 WindowsSeenWatch::~WindowsSeenWatch() {
+    if (mCloakHook) {
+        UnhookWinEvent(mCloakHook);
+    }
+    sWatch = nullptr;
     detach();
 }
 
 void WindowsSeenWatch::start() {
+    sWatch = this;
     qApp->installNativeEventFilter(this);
     // The last one installed comes first. The main loop installs its own filter
     // when it starts, and that keeps the mapped keys: go in front of it.
     QTimer::singleShot(0, this,
                        [this] { qApp->installNativeEventFilter(this); });
     mWindow->installEventFilter(this);
+    // The shell cloaks the window when the virtual desktop changes. The hook
+    // is for all processes, as the event may count as the shell's own; it is
+    // a rare one.
+    mCloakHook = SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED,
+                                 nullptr, &WindowsSeenWatch::cloakChanged, 0, 0,
+                                 WINEVENT_OUTOFCONTEXT);
     attach();
+}
+
+// static
+void CALLBACK WindowsSeenWatch::cloakChanged(HWINEVENTHOOK, DWORD, HWND hwnd,
+                                             LONG object, LONG, DWORD, DWORD) {
+    if (sWatch && hwnd && hwnd == sWatch->mHwnd && object == OBJID_WINDOW) {
+        sWatch->readWindow();
+        sWatch->report();
+    }
 }
 
 bool WindowsSeenWatch::eventFilter(QObject*, QEvent* event) {
@@ -152,7 +185,7 @@ void WindowsSeenWatch::detach() {
 }
 
 void WindowsSeenWatch::readWindow() {
-    mSeen.windowIs(IsWindowVisible(mHwnd));
+    mSeen.windowIs(IsWindowVisible(mHwnd), isCloaked(mHwnd));
 }
 
 void WindowsSeenWatch::askAgain() {

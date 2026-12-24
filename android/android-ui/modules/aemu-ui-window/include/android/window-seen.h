@@ -40,9 +40,10 @@ public:
 
     // The present state of the window. It counts from when the window was
     // visible for the first time: until then nobody has hidden it.
-    void windowIs(bool visible) {
+    void windowIs(bool visible, bool cloaked) {
         mShown = mShown || visible;
         mHidden = mShown && !visible;
+        mCloaked = mShown && cloaked;
     }
 
     // WM_WTSSESSION_CHANGE, with its WTS_* code.
@@ -105,12 +106,13 @@ public:
     // Nobody is there, so that used() would change something.
     bool nobodyThere() const { return sessionAway() || mDisplayOff; }
     bool seen() const {
-        return !mHidden && !nobodyThere();
+        return !mHidden && !mCloaked && !nobodyThere();
     }
 
 private:
     bool mShown = false;
     bool mHidden = false;
+    bool mCloaked = false;
     bool mLocked = false;
     bool mDisconnected = false;
     bool mDisplayOff = false;

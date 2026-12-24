@@ -39,7 +39,7 @@ const WindowSeen::Session kLocked = {Answer::Yes, Answer::No};
 WindowSeen shownWindow() {
     WindowSeen w;
     w.newWindow(kInUse);
-    w.windowIs(true);
+    w.windowIs(true, false);
     return w;
 }
 
@@ -50,20 +50,30 @@ TEST(WindowSeen, CountsAsSeenUntilItIsShown) {
     EXPECT_TRUE(w.seen());
     w.newWindow(kUnknown);
     EXPECT_TRUE(w.seen());
-    w.windowIs(false);
+    w.windowIs(false, false);
     EXPECT_TRUE(w.seen());
-    w.windowIs(true);
+    w.windowIs(false, true);
+    EXPECT_TRUE(w.seen());
+    w.windowIs(true, false);
     EXPECT_TRUE(w.seen());
 }
 
 TEST(WindowSeen, HiddenFromOutside) {
     WindowSeen w = shownWindow();
-    w.windowIs(false);
+    w.windowIs(false, false);
     EXPECT_FALSE(w.seen());
     // Input can only come from other windows of the program.
     w.used();
     EXPECT_FALSE(w.seen());
-    w.windowIs(true);
+    w.windowIs(true, false);
+    EXPECT_TRUE(w.seen());
+}
+
+TEST(WindowSeen, OnAnotherVirtualDesktop) {
+    WindowSeen w = shownWindow();
+    w.windowIs(true, true);
+    EXPECT_FALSE(w.seen());
+    w.windowIs(true, false);
     EXPECT_TRUE(w.seen());
 }
 
@@ -117,7 +127,7 @@ TEST(WindowSeen, FirstStateOfTheSession) {
     WindowSeen w;
     w.newWindow(kLocked);
     EXPECT_FALSE(w.seen());
-    w.windowIs(true);
+    w.windowIs(true, false);
     EXPECT_FALSE(w.seen());
     w.sessionChanged(kUnlock);
     EXPECT_TRUE(w.seen());
@@ -150,7 +160,7 @@ TEST(WindowSeen, WindowsActivatesItOnALockedPc) {
     // the foreground. Input may have gone to the lock screen.
     WindowSeen w;
     w.newWindow(kLocked);
-    w.windowIs(true);
+    w.windowIs(true, false);
     w.activated(false, false);
     EXPECT_FALSE(w.seen());
     w.activated(false, true);
@@ -162,7 +172,7 @@ TEST(WindowSeen, WindowsActivatesItOnALockedPc) {
 
     // The same after a disconnected remote desktop.
     w.newWindow({Answer::Unknown, Answer::Yes});
-    w.windowIs(true);
+    w.windowIs(true, false);
     w.activated(false, false);
     EXPECT_FALSE(w.seen());
 
@@ -213,22 +223,24 @@ TEST(WindowSeen, EveryReasonCountsOnItsOwn) {
     WindowSeen w = shownWindow();
     w.sessionChanged(kLock);
     w.displayChanged(kOff);
-    w.windowIs(false);
+    w.windowIs(false, true);
     w.sessionChanged(kUnlock);
     EXPECT_FALSE(w.seen());
     w.displayChanged(kOn);
     EXPECT_FALSE(w.seen());
-    w.windowIs(true);
+    w.windowIs(true, true);
+    EXPECT_FALSE(w.seen());
+    w.windowIs(true, false);
     EXPECT_TRUE(w.seen());
 }
 
 TEST(WindowSeen, ANewNativeWindowStartsOver) {
     WindowSeen w = shownWindow();
-    w.windowIs(false);
+    w.windowIs(false, true);
     w.displayChanged(kOff);
     EXPECT_FALSE(w.seen());
     w.newWindow(kInUse);
     EXPECT_TRUE(w.seen());
-    w.windowIs(false);
+    w.windowIs(false, false);
     EXPECT_TRUE(w.seen());
 }
