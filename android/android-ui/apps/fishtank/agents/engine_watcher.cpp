@@ -39,6 +39,23 @@ public:
 
     ~Win32EngineExitWatcher() override { stop(); }
 
+    uint64_t duplicateReceiverProcess(uint32_t enginePid) override {
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!mProcessHandle || GetProcessId(mProcessHandle) != enginePid ||
+            WaitForSingleObject(mProcessHandle, 0) != WAIT_TIMEOUT) return 0;
+        // Holding mProcessHandle pins process identity, so PID cannot be
+        // reused between discovery and the additional access open.
+        HANDLE target = OpenProcess(PROCESS_DUP_HANDLE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, enginePid);
+        if (!target) return 0;
+        HANDLE remote = nullptr;
+        if (GetProcessId(target) != enginePid || WaitForSingleObject(target, 0) != WAIT_TIMEOUT ||
+            !DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), target,
+                &remote, PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+                FALSE, 0)) remote = nullptr;
+        CloseHandle(target);
+        return reinterpret_cast<uintptr_t>(remote);
+    }
+
     void start(std::function<void()> onExit) override {
         std::lock_guard<std::mutex> lock(mMutex);
         if (mStarted || mStopped || !mProcessHandle || !mStopEvent) {
@@ -193,7 +210,7 @@ std::unique_ptr<EngineExitWatcher> EngineExitWatcher::openPid(uint32_t pid) {
     }
 #ifdef _WIN32
     HANDLE processHandle =
-            OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+            OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
     if (!processHandle) {
         return nullptr;
     }

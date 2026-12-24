@@ -57,6 +57,12 @@
 #include "android/utils/string.h"  // for str_reset
 #include "android/utils/system.h"
 #include "agents/engine_watcher.h"
+#ifdef _WIN32
+#include "agents/explicit-present-receiver.h"
+#pragma section(".mdpr", read)
+extern "C" __declspec(allocate(".mdpr")) const char modavd_fishtank_present_protocol[8] = "MAVDPR1";
+#pragma comment(linker, "/include:modavd_fishtank_present_protocol")
+#endif
 #include "agents/ime_agent.h"
 #include "agents/user_event_signal.h"
 #include "fishtank_agents.h"
@@ -558,6 +564,9 @@ extern "C" int modavdHostFgCapabilitiesJson();
 int main(int argc, char* argv[]) {
 #ifdef _WIN32
     if(argc==2&&strcmp(argv[1],"--host-fg-capabilities-json")==0)return modavdHostFgCapabilitiesJson();
+    // Consume inherited ends before Qt/other child processes can inherit them.
+    std::shared_ptr<android::fishtank::ExplicitPresentReceiver> presentReceiver =
+            android::fishtank::ExplicitPresentReceiver::open();
 #endif
     base_configure_logs(kLogDefaultOptions);
     injectFishtankConsoleAgents();
@@ -758,13 +767,46 @@ int main(int argc, char* argv[]) {
     LOG(INFO) << "Spawn winsys loop";
     skin_winsys_spawn_thread(false, &messagePump, 0, nullptr);
     skin_winsys_report_entering_main_loop();
+#ifdef _WIN32
+    // Private pipe ends were inherited only on the manager's paired launch.
+    // The ordinary RGB stream is independent, even if no lease ever arrives.
+    auto nativeReady = std::make_shared<std::atomic<bool>>(false);
+    if (presentReceiver && window && engineWatcher && !opts->qt_hide_window) {
+        // Wait for the real configured native DLSS presenter to accept a
+        // normal frame. Never advertise renderer-input support on request alone.
+        auto* timer = new QTimer(window);
+        QObject::connect(timer, &QTimer::timeout, window, [window, timer, nativeReady] {
+            if (window->canReceiveExplicitRendererFrame()) {
+                nativeReady->store(true, std::memory_order_release);
+                timer->stop();
+            }
+        });
+        timer->start(10);
+        presentReceiver->start(*engineWatcher, [nativeReady] {
+            return nativeReady->load(std::memory_order_acquire);
+        }, [window](auto frame) {
+            window->postExplicitRendererFrame(std::move(frame));
+        });
+    }
+#endif
     if (window && engineWatcher) {
-        window->setEngineExitCleanup([watcher = engineWatcher.get()] {
+        window->setEngineExitCleanup([watcher = engineWatcher.get()
+#ifdef _WIN32
+                , receiver = presentReceiver
+#endif
+        ] {
+#ifdef _WIN32
+            if (receiver) receiver->stop();
+#endif
             watcher->stop();
         });
         engineWatcher->start([window] { window->notifyEngineExited(); });
     }
     skin_winsys_enter_main_loop(false);
+#ifdef _WIN32
+    if (presentReceiver) presentReceiver->stop();
+    presentReceiver.reset();
+#endif
     engineWatcher.reset();
 
     LOG(INFO) << "Completed main loop";

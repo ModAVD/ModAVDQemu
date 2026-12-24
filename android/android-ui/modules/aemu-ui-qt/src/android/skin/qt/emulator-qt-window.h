@@ -32,6 +32,7 @@
 #include "android/skin/qt/guest-screen-image.h"
 #ifdef _WIN32
 #include "android/skin/qt/host-native-frame-window.h"
+namespace modavd::frame_inputs { class PendingRendererFrame; }
 #endif
 #include "android/skin/qt/modavd-keymap.h"
 #include "android/skin/qt/error-dialog.h"
@@ -291,6 +292,12 @@ public:
     // Registers a callback invoked before the window is destroyed (on quit) to
     // stop and join any external engine watcher thread.
     void setEngineExitCleanup(std::function<void()> cleanup);
+#ifdef _WIN32
+    // Bounded trusted frame pipe callback. Never pair it to a QImage or
+    // shared-memory timestamp; a dropped queued lease retires by ownership.
+    void postExplicitRendererFrame(std::shared_ptr<modavd::frame_inputs::PendingRendererFrame> frame);
+    bool canReceiveExplicitRendererFrame() const;
+#endif
     // Windows ending the session: WM_QUERYENDSESSION (returns whether to
     // refuse it) and WM_ENDSESSION (|ending| is its wParam).
     bool queryEndSession(bool critical);

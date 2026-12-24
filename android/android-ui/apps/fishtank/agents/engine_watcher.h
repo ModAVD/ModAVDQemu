@@ -40,6 +40,12 @@ public:
     // Stops watching and joins the background thread. Safe to call multiple
     // times or without start().
     virtual void stop() = 0;
+#ifdef _WIN32
+    // Only for the manager-owned private pipe, after authenticated discovery.
+    // Return a limited receiver process handle duplicated into the exact
+    // still-held engine process; never resolve from an arbitrary caller PID.
+    virtual uint64_t duplicateReceiverProcess(uint32_t enginePid) = 0;
+#endif
 };
 
 }  // namespace android::fishtank

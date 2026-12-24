@@ -6226,6 +6226,21 @@ void EmulatorQtWindow::pollEngineExit() {
     }
 }
 
+#ifdef _WIN32
+bool EmulatorQtWindow::canReceiveExplicitRendererFrame() const {
+    return mHostNative && !mClearedForQuit && !mClosed &&
+           mHostNative->canReceiveExplicitRendererFrame();
+}
+void EmulatorQtWindow::postExplicitRendererFrame(
+        std::shared_ptr<modavd::frame_inputs::PendingRendererFrame> frame) {
+    QMetaObject::invokeMethod(this, [this, frame = std::move(frame)]() mutable {
+        if (mHostNative && !mClearedForQuit && !mClosed) {
+            mHostNative->enqueueExplicitRendererFrame(std::move(frame));
+        }
+    }, Qt::QueuedConnection);
+}
+#endif
+
 void EmulatorQtWindow::setEngineExitCleanup(std::function<void()> cleanup) {
     mEngineExitCleanup = std::move(cleanup);
 }
