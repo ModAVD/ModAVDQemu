@@ -9,6 +9,7 @@
 #include <memory>
 #include <utility>
 class QWidget;
+namespace modavd::frame_inputs {class PendingRendererFrame;}
 namespace android::skin {
 class HostNativeFrameWindow final : public QObject {
 public:
@@ -23,6 +24,8 @@ public:
     void enqueueBorrowedFrame(const QImage& frame);
     void notifyDisplay(uint32_t display);
     bool presenting() const noexcept;
+    bool canReceiveExplicitRendererFrame() const noexcept;
+    void enqueueExplicitRendererFrame(std::shared_ptr<modavd::frame_inputs::PendingRendererFrame>);
 protected:
     bool eventFilter(QObject*, QEvent*) override;
 private:

@@ -30,6 +30,7 @@
 #include "dlss-host-presenter.h"
 #endif
 #include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <optional>
 #include <atomic>
@@ -93,6 +94,7 @@ struct Presenter {
     using Observer=std::function<void()>;
     virtual ~Presenter()=default;
     virtual bool submit(const QImage&,float,bool)=0; // false is measured overload, not failure
+    virtual bool submitRenderer(const std::shared_ptr<modavd::frame_inputs::PendingRendererFrame>&){return false;}
     virtual PresenterStats snapshot()=0;
     virtual bool asynchronous() const noexcept {return false;}
 };
@@ -168,6 +170,13 @@ struct DlssPresenter final : Presenter {
         if(r.status)throw std::runtime_error("DLSS frame generation status: "+std::to_string(r.status));
         ++counts.accepted;counts.output+=r.presented;return true;
     }
+    bool submitRenderer(const std::shared_ptr<modavd::frame_inputs::PendingRendererFrame>& frame) override {
+        const auto r=context.presentRenderer(frame);
+        if(!r)return false;
+        if(r->status)throw std::runtime_error("DLSS renderer generation status: "+std::to_string(r->status));
+        ++counts.accepted;counts.output+=r->presented;return true;
+    }
+
     PresenterStats snapshot() override {return counts;}
 };
 #endif
@@ -199,7 +208,10 @@ LRESULT CALLBACK surfaceProc(HWND hwnd,UINT message,WPARAM w,LPARAM l) {
 }
 }
 struct HostNativeFrameWindow::Impl {
-    struct Job {QImage image; QSize size; uint64_t epoch, sequence; NativeClock::time_point arrival;};
+    struct Job {QImage image; QSize size; uint64_t epoch, sequence; NativeClock::time_point arrival;
+        std::shared_ptr<modavd::frame_inputs::PendingRendererFrame> rendererFrame{};};
+    // Only three explicit leases may be outstanding on the authenticated pipe.
+    static constexpr size_t kRendererQueueLimit=3;
     HostNativeFrameWindow* self;
     QWidget* owner;
     Fallback fallback;
@@ -224,9 +236,15 @@ struct HostNativeFrameWindow::Impl {
     bool active=false,stopping=false,providerUpdate=false;
     bool nativeShown=false,fallbackPosted=false;
     QImage latestReal; // owned, immutable source frame, guarded by mutex
-    uint64_t epoch=1,received=0,dropped=0,sequence=0;
+    uint64_t epoch=1,received=0,dropped=0,sequence=0,visibilityGeneration=0;
     uint32_t display=std::numeric_limits<uint32_t>::max();
     std::optional<Job> job;
+    std::deque<Job> rendererJobs;
+    NativeClock::time_point lastRendererIngress{};
+    void clearQueuedLocked(){
+        if(job){++dropped;job.reset();}
+        dropped+=rendererJobs.size();rendererJobs.clear();lastRendererIngress={};
+    }
     std::thread worker;
     explicit Impl(HostNativeFrameWindow* q,QWidget* view,Fallback cb,Telemetry readTelemetry)
         :self(q),owner(view),fallback(std::move(cb)),telemetry(std::move(readTelemetry)) {
@@ -251,7 +269,7 @@ struct HostNativeFrameWindow::Impl {
     }
     ~Impl(){
         hudTimer.stop();
-        {std::lock_guard<std::mutex> lock(mutex);stopping=true;job.reset();}
+        {std::lock_guard<std::mutex> lock(mutex);stopping=true;clearQueuedLocked();}
         cv.notify_one();if(worker.joinable())worker.join();
         if(hudWindow)DestroyWindow(hudWindow);
         if(hwnd)DestroyWindow(hwnd);
@@ -373,7 +391,7 @@ struct HostNativeFrameWindow::Impl {
     void suspend(){
         {std::lock_guard<std::mutex> lock(mutex);
          if(!active&&!nativeShown)return;
-         active=false;nativeShown=false;++epoch;if(job){++dropped;job.reset();}}
+         active=false;nativeShown=false;++epoch;clearQueuedLocked();}
         ready=false;exposeOriginal();cv.notify_one();
     }
     void postFallback(){
@@ -403,7 +421,7 @@ struct HostNativeFrameWindow::Impl {
         {std::lock_guard<std::mutex> lock(mutex);
          size=physical;
          if(active!=visible){
-             active=visible;nativeShown=false;++epoch;if(job){++dropped;job.reset();}
+             active=visible;nativeShown=false;++epoch;clearQueuedLocked();
              changed=true;
          }}
         if(changed){ready=false;exposeOriginal();cv.notify_one();}
@@ -419,19 +437,26 @@ struct HostNativeFrameWindow::Impl {
          // Do not post a GUI callback for every native frame merely to retain it.
          latestReal=image;
          const auto inputExtent=image.size();
-         if(sourceExtent!=inputExtent){
-             sourceExtent=inputExtent;nativeShown=false;hideEpoch=++epoch;
-             if(job){++dropped;job.reset();}
-         }
-         const bool orientationMismatch=(size.width()>size.height()&&inputExtent.width()<inputExtent.height()) ||
-             (size.width()<size.height()&&inputExtent.width()>inputExtent.height());
-         if(active&&orientationMismatch){
-             active=false;nativeShown=false;hideEpoch=++epoch;if(job){++dropped;job.reset();}
-         }
-         if(active){
-             ++received;if(job)++dropped;
-             // SDK uses the guest extent; native DXGI/DWM scales to the viewport.
-             job=Job{std::move(image),inputExtent,epoch,++sequence,arrival};queued=true;
+         // Keep the newest owned RGB and its coalesced GUI fallback even when
+         // a frame-owned GPU submission has priority on the presentation worker.
+         const bool rendererOwnsQueue=kind==Backend::Dlss&&(!rendererJobs.empty()||
+             (lastRendererIngress!=NativeClock::time_point{}&&
+              arrival-lastRendererIngress<std::chrono::milliseconds(250)));
+         if(!rendererOwnsQueue){
+             if(sourceExtent!=inputExtent){
+                 sourceExtent=inputExtent;nativeShown=false;hideEpoch=++epoch;
+                 clearQueuedLocked();
+             }
+             const bool orientationMismatch=(size.width()>size.height()&&inputExtent.width()<inputExtent.height()) ||
+                 (size.width()<size.height()&&inputExtent.width()>inputExtent.height());
+             if(active&&orientationMismatch){
+                 active=false;nativeShown=false;hideEpoch=++epoch;clearQueuedLocked();
+             }
+             if(active){
+                 ++received;if(job)++dropped;
+                 // SDK uses the guest extent; native DXGI/DWM scales to the viewport.
+                 job=Job{std::move(image),inputExtent,epoch,++sequence,arrival};queued=true;
+             }
          }
          if(!nativeShown&&!fallbackPosted){fallbackPosted=true;post=true;}
         }
@@ -439,11 +464,40 @@ struct HostNativeFrameWindow::Impl {
         if(post)postFallback();
         if(queued||hideEpoch)cv.notify_one();
     }
+    void enqueueRenderer(std::shared_ptr<modavd::frame_inputs::PendingRendererFrame> frame,
+                         NativeClock::time_point arrival){
+#ifdef MODAVD_HOST_FRAMEGEN_DLSS
+        if(!frame||kind!=Backend::Dlss)return;
+        const auto extent=modavd::rendererFrameExtent(frame);
+        if(!extent.width||!extent.height)return;
+        const QSize inputExtent(int(extent.width),int(extent.height));
+        uint64_t hideEpoch=0;bool queued=false;
+        {std::lock_guard<std::mutex> lock(mutex);
+         if(stopping||!active)return;
+         // Orientation transitions must keep Qt's original view available.
+         if((size.width()>size.height()&&inputExtent.width()<inputExtent.height())||
+            (size.width()<size.height()&&inputExtent.width()>inputExtent.height()))return;
+         if(sourceExtent!=inputExtent){
+             sourceExtent=inputExtent;nativeShown=false;hideEpoch=++epoch;clearQueuedLocked();
+         }
+         ++received;
+         if(rendererJobs.size()<kRendererQueueLimit){
+             if(job){++dropped;job.reset();}
+             rendererJobs.push_back(Job{QImage{},inputExtent,epoch,++sequence,arrival,std::move(frame)});
+             lastRendererIngress=arrival;queued=true;
+         }else ++dropped; // lease destruction certifies NeverConsumed, not a GPU fence
+        }
+        if(hideEpoch)postHide(hideEpoch);
+        if(queued||hideEpoch)cv.notify_one();
+#else
+        (void)frame;(void)arrival;
+#endif
+    }
     void displayChanged(uint32_t id) {
         uint64_t e=0;
         {std::lock_guard<std::mutex> lock(mutex);
          if(display==id)return;
-         display=id;nativeShown=false;e=++epoch;if(job){++dropped;job.reset();}
+         display=id;nativeShown=false;e=++epoch;clearQueuedLocked();
         }
         cv.notify_one();postHide(e);
     }
@@ -455,9 +509,11 @@ struct HostNativeFrameWindow::Impl {
         },Qt::QueuedConnection);
     }
     void reportReady(uint64_t e) {
-        QMetaObject::invokeMethod(self,[this,e]{
+        uint64_t generation=0;
+        {std::lock_guard<std::mutex> lock(mutex);generation=visibilityGeneration;}
+        QMetaObject::invokeMethod(self,[this,e,generation]{
             bool show=false;
-            {std::lock_guard<std::mutex> lock(mutex);if(!failed&&active&&epoch==e){ready=true;nativeShown=true;show=true;}}
+            {std::lock_guard<std::mutex> lock(mutex);if(!failed&&active&&epoch==e&&visibilityGeneration==generation){ready=true;nativeShown=true;show=true;}}
             if(show){
                 visibility(true);rate.reset();hudTimer.start(100);refreshHud();
             }
@@ -467,7 +523,7 @@ struct HostNativeFrameWindow::Impl {
         QMetaObject::invokeMethod(self,[this,e,reason=std::move(reason)]{
             {std::lock_guard<std::mutex> lock(mutex);
              if(epoch!=e)return;
-             failed=true;ready=false;active=false;nativeShown=false;++epoch;job.reset();
+             failed=true;ready=false;active=false;nativeShown=false;++epoch;clearQueuedLocked();
             }
             exposeOriginal();cv.notify_one();
             qWarning()<<label(kind)<<"host display fallback:"<<QString::fromStdString(reason);
@@ -479,6 +535,8 @@ struct HostNativeFrameWindow::Impl {
         auto last=NativeClock::time_point{},report=NativeClock::now();
         double ageSumMs=0,ageMaxMs=0,prepareSumMs=0,presentSumMs=0;
         bool notifiedReady=false;
+        unsigned consecutiveDlssFailures=0;
+        auto retryAt=NativeClock::time_point{};
         float expectedPeriod=0.f;
         PresenterStats observed{},interval{};
         modavd::DlssAcceptedCadence dlssCadence;
@@ -551,16 +609,19 @@ struct HostNativeFrameWindow::Impl {
         while(true){
             std::optional<Job> next;
             {std::unique_lock<std::mutex> lock(mutex);
-             const auto wake=[this,currentEpoch]{return stopping||job.has_value()||epoch!=currentEpoch||providerUpdate;};
+             const auto wake=[this,currentEpoch]{return stopping||job.has_value()||!rendererJobs.empty()||epoch!=currentEpoch||providerUpdate;};
              if(ctx&&ctx->asynchronous())cv.wait_for(lock,std::chrono::milliseconds(100),wake);
              else cv.wait(lock,wake);
              if(stopping)break;
              providerUpdate=false;
-             if(!job&&epoch!=currentEpoch){currentEpoch=epoch;lock.unlock();ctx.reset();last={};continue;}
-             if(job){next=std::move(*job);job.reset();if(next->epoch!=epoch)continue;}
+             if(!job&&rendererJobs.empty()&&epoch!=currentEpoch){currentEpoch=epoch;lock.unlock();ctx.reset();last={};continue;}
+             if(!rendererJobs.empty()){next=std::move(rendererJobs.front());rendererJobs.pop_front();}
+             else if(job){next=std::move(*job);job.reset();}
+             if(next&&next->epoch!=epoch)continue;
             }
             try {
                 if(!next){sample();continue;}
+                if(kind==Backend::Dlss&&NativeClock::now()<retryAt)continue;
                 if(!ctx||currentEpoch!=next->epoch){
                     ctx.reset();currentEpoch=next->epoch;last={};lastSequence=0;expectedPeriod=0.f;
                     dlssCadence.clear();dlssLastReturned={};clearDlssSamples();
@@ -578,7 +639,8 @@ struct HostNativeFrameWindow::Impl {
                       {
                           std::lock_guard<std::mutex> lock(mutex);
                           if(stopping||epoch!=e)cancelled=true;
-                          else if(job&&job->epoch==e){
+                          else if(!next->rendererFrame&&!rendererJobs.empty())cancelled=true;
+                          else if(!next->rendererFrame&&job&&job->epoch==e){
                               if(job->size!=next->size)cancelled=true;
                               else{next=std::move(*job);job.reset();}
                           }
@@ -593,7 +655,7 @@ struct HostNativeFrameWindow::Impl {
                 // Public screencap SHM remains RGB888; upload directly to GPU staging.
                 const QImage image=(format==QImage::Format_RGB888||format==QImage::Format_RGBA8888)
                     ?next->image:next->image.convertToFormat(QImage::Format_RGBA8888);
-                if(image.isNull())continue;
+                if(image.isNull()&&!next->rendererFrame)continue;
                 bool reset=last==NativeClock::time_point{};
                 float ms=reset?16.667f:std::chrono::duration<float,std::milli>(next->arrival-last).count();
                 const bool coalesced=lastSequence&&next->sequence!=lastSequence+1;
@@ -618,10 +680,22 @@ struct HostNativeFrameWindow::Impl {
                 }
                 const auto presentStart=NativeClock::now();
                 const double age=std::chrono::duration<double,std::milli>(presentStart-next->arrival).count();
-                const bool accepted=ctx->submit(image,ms,reset);
+                bool accepted=false;
+                if(next->rendererFrame){
+                    accepted=ctx->submitRenderer(next->rendererFrame);
+                    if(!accepted){
+                        // 0.59 Qt owns the current authoritative RGB frame.
+                        // Reveal it; do not feed an unrelated screenshot to this lease.
+                        {std::lock_guard<std::mutex> lock(mutex);
+                         if(epoch==next->epoch){nativeShown=false;lastRendererIngress={};++visibilityGeneration;}}
+                        notifiedReady=false;postHide(next->epoch);
+                        last={};lastSequence=0;
+                        continue;
+                    }
+                }else accepted=ctx->submit(image,ms,reset);
                 const auto presentEnd=NativeClock::now();
                 if(accepted){
-                    if(kind==Backend::Dlss){
+                    if(kind==Backend::Dlss){consecutiveDlssFailures=0;
                         if(last!=NativeClock::time_point{})
                             appendDlssSample(dlssAnchors,std::chrono::duration<double,std::milli>(next->arrival-last).count());
                         if(dlssLastReturned!=NativeClock::time_point{})
@@ -644,8 +718,19 @@ struct HostNativeFrameWindow::Impl {
                 sample();
             }catch(const std::exception& e){
                 const auto failedEpoch=currentEpoch;
+                if(kind==Backend::Dlss&&++consecutiveDlssFailures<=2){
+                    // Never resubmit the failed lease. Keeping failed GPU input
+                    // pins remains the context destructor's responsibility.
+                    {std::lock_guard<std::mutex> lock(mutex);
+                     if(epoch==failedEpoch){nativeShown=false;++visibilityGeneration;clearQueuedLocked();}}
+                    fprintf(stderr,"HOST_DLSS renderer_rebuild=%u reason=%s\n",consecutiveDlssFailures,e.what());
+                    notifiedReady=false;postHide(failedEpoch);ctx.reset();
+                    last={};lastSequence=0;expectedPeriod=0.f;
+                    retryAt=NativeClock::now()+std::chrono::milliseconds(250*consecutiveDlssFailures);
+                    continue;
+                }
                 {std::lock_guard<std::mutex> lock(mutex);
-                 if(epoch==failedEpoch){active=false;nativeShown=false;job.reset();}}
+                 if(epoch==failedEpoch){active=false;nativeShown=false;clearQueuedLocked();}}
                 reportFailure(failedEpoch,e.what());
                 ctx.reset();last={};lastSequence=0;expectedPeriod=0.f;
             }
@@ -688,6 +773,16 @@ bool HostNativeFrameWindow::requested(){return backend()!=Backend::None;}
 void HostNativeFrameWindow::setViewport(const QRect& r,const QSize& size,bool visible,double dpr,int guest,bool hud){m->configure(r,size,visible,dpr,guest,hud);}
 void HostNativeFrameWindow::enqueueOwnedFrame(const QImage& frame){m->enqueue(frame,NativeClock::now());}
 void HostNativeFrameWindow::enqueueBorrowedFrame(const QImage& frame){const auto arrival=NativeClock::now();m->enqueue(frame.copy(),arrival);}
+void HostNativeFrameWindow::enqueueExplicitRendererFrame(std::shared_ptr<modavd::frame_inputs::PendingRendererFrame> frame){m->enqueueRenderer(std::move(frame),NativeClock::now());}
+bool HostNativeFrameWindow::canReceiveExplicitRendererFrame() const noexcept {
+#ifdef MODAVD_HOST_FRAMEGEN_DLSS
+    if(!m||m->kind!=Backend::Dlss||!modavd::rendererMetadataConsumerBuilt())return false;
+    std::lock_guard<std::mutex> lock(m->mutex);
+    return m->active&&!m->failed&&!m->stopping;
+#else
+    return false;
+#endif
+}
 void HostNativeFrameWindow::notifyDisplay(uint32_t id){m->displayChanged(id);}
 bool HostNativeFrameWindow::presenting() const noexcept {return m&&m->ready&&!m->failed;}
 }
@@ -701,6 +796,8 @@ void HostNativeFrameWindow::setViewport(const QRect&,const QSize&,bool,double,in
 bool HostNativeFrameWindow::eventFilter(QObject*,QEvent*){return false;}
 void HostNativeFrameWindow::enqueueOwnedFrame(const QImage&){}
 void HostNativeFrameWindow::enqueueBorrowedFrame(const QImage&){}
+void HostNativeFrameWindow::enqueueExplicitRendererFrame(std::shared_ptr<modavd::frame_inputs::PendingRendererFrame>){}
+bool HostNativeFrameWindow::canReceiveExplicitRendererFrame() const noexcept{return false;}
 void HostNativeFrameWindow::notifyDisplay(uint32_t){}
 bool HostNativeFrameWindow::presenting() const noexcept{return false;}
 }

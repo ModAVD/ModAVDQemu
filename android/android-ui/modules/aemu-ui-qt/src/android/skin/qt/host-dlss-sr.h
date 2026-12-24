@@ -15,6 +15,7 @@ public:
  ~HostDlssSrPass();
  void open(ID3D12Device*,unsigned iw,unsigned ih,unsigned ow,unsigned oh);
  void bind(unsigned slot,ID3D12Resource* source);
+ bool prepareRendererInput(unsigned renderWidth,unsigned renderHeight,unsigned outputWidth,unsigned outputHeight,float preExposure);
  // Render a fixed host plane; issue the actual DLSS evaluation for viewport 1.
  // Caller owns the Streamline session, frame token and same direct queue.
  void record(ID3D12GraphicsCommandList*,const sl::FrameToken&,unsigned slot,

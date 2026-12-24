@@ -121,6 +121,7 @@ struct HostDlssSrPass::Impl {
  std::array<ComPtr<ID3D12Resource>,2> sources;
  unsigned rw{},rh{},ow{},oh{},iw{},ih{},stride{};bool configured=false, evaluationAttempted=false;
  bool planeSubmitted=false, planeRecorded=false;
+ sl::DLSSOptions ordinaryOptions{};bool rendererOptions=false;
  sl::ViewportHandle viewport{1};
  HostSrSourceConsistency consistency;
  // SDK inline SR helpers cache plugin code addresses in static variables.
@@ -173,6 +174,7 @@ struct HostDlssSrPass::Impl {
   if(best==1e300||!rw||!rh||rw>ow||rh>oh)throw std::runtime_error("no valid DLSS SR render extent");
   // Explicit official Transformer presets; requested does not imply the
   // driver resolved the same preset. Runtime provenance remains separate.
+  ordinaryOptions=selected;
   ck(setOptions(viewport,selected),"DLSS SR options");configured=true;
   const char* preset=selected.mode==sl::DLSSMode::eMaxPerformance?"M":selected.mode==sl::DLSSMode::eUltraPerformance?"L":"K";
   fprintf(stderr,"HOST_SR_INIT backend=NVIDIA_DLSS_SR mode=%u requestedTransformerPreset=%s resolvedPreset=unverified raw=%ux%u renderPlane=%ux%u output=%ux%u sdkOptimal=%ux%u sdkRange=%ux%u..%ux%u sourceFilter=%s correction=source-consistency-box-v2-gamut history=scene-change-and-local-bias\n",
@@ -217,7 +219,20 @@ struct HostDlssSrPass::Impl {
   sources[slot]=source;D3D12_SHADER_RESOURCE_VIEW_DESC v{};v.Format=d.Format;v.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;v.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;v.Texture2D.MipLevels=1;
   dev->CreateShaderResourceView(source,&v,cpu(slot*6));dev->CreateShaderResourceView(source,&v,cpu((1-slot)*6+1));
  }
+ bool prepareRendererInput(unsigned rW,unsigned rH,unsigned oW,unsigned oH,float preExposure){
+  // Genuine game-native metadata is never silently resampled to satisfy a
+  // model. Use the existing official SDK mode only at exact accepted input.
+  if(!configured||rw!=iw||rh!=ih||rW!=rw||rH!=rh||oW!=ow||oH!=oh)return false;
+  auto options=ordinaryOptions;options.useAutoExposure=sl::eFalse;options.preExposure=preExposure;
+  if(setOptions(viewport,options)!=sl::Result::eOk)return false;
+  rendererOptions=true;evaluationAttempted=true;return true;
+ }
  void record(ID3D12GraphicsCommandList* list,const sl::FrameToken& token,unsigned slot,ID3D12Resource* output,unsigned frame,bool reset,bool retainHistory){
+  if(rendererOptions){
+   ck(setOptions(viewport,ordinaryOptions),"DLSS SR restore host-plane options");
+   rendererOptions=false;reset=true;retainHistory=false;
+  }
+
   if(slot>=sources.size()||!sources[slot]||!output)throw std::runtime_error("DLSS SR unbound slot");
   auto d=output->GetDesc();if(d.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||d.Width!=ow||d.Height!=oh||!(d.Flags&D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))throw std::runtime_error("DLSS SR target mismatch");
   // BiasCurrentColor is actual per-pixel image change, not guest motion.
@@ -283,6 +298,7 @@ HostDlssSrPass::HostDlssSrPass()=default;
 HostDlssSrPass::~HostDlssSrPass()=default;
 void HostDlssSrPass::open(ID3D12Device* d,unsigned iw,unsigned ih,unsigned ow,unsigned oh){impl=std::make_unique<Impl>();try{impl->open(d,iw,ih,ow,oh);}catch(...){try{impl->close();}catch(...){}throw;}}
 void HostDlssSrPass::bind(unsigned i,ID3D12Resource* s){impl->bind(i,s);}
+bool HostDlssSrPass::prepareRendererInput(unsigned rw,unsigned rh,unsigned ow,unsigned oh,float pre){return impl&&impl->prepareRendererInput(rw,rh,ow,oh,pre);}
 void HostDlssSrPass::record(ID3D12GraphicsCommandList* l,const sl::FrameToken& t,unsigned i,ID3D12Resource* o,unsigned f,bool reset,bool retain){impl->record(l,t,i,o,f,reset,retain);}
 void HostDlssSrPass::markSubmitted(){if(impl)impl->markSubmitted();}
 void HostDlssSrPass::close(){if(impl){impl->close();impl.reset();}}

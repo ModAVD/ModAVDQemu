@@ -10,6 +10,7 @@
 #include "host-frame-upload.h"
 #ifdef MODAVD_HOST_DLSS_SR
 #include "host-dlss-sr.h"
+#include "explicit-render-input-frame.h"
 #include "host-sr-scene-change.h"
 #include "sl_dlss.h"
 #endif
@@ -126,6 +127,15 @@ struct modavd::DlssHostPresenter::Impl{
   ComPtr<ID3D12Fence> inputsFence;
   UINT64 inputsValue=0;
   bool inputsUnknown=false,presentSucceeded=false;
+#ifdef MODAVD_HOST_DLSS_SR
+  std::shared_ptr<frame_inputs::PendingRendererFrame> rendererFrame;
+  std::shared_ptr<frame_inputs::FrameSession> rendererSession;
+  std::optional<frame_inputs::RendererGpuLease> rendererLease;
+  ComPtr<ID3D12CommandAllocator> retireAllocator;
+  ComPtr<ID3D12GraphicsCommandList> retireList;
+  bool rendererReadState=false,rendererRetireScheduled=false,rendererEvaluated=false,rendererPresented=false;
+#endif
+
  };
  std::array<FrameSlot,2> slots;
  DWORD presentOwner=0;
@@ -153,6 +163,11 @@ struct modavd::DlssHostPresenter::Impl{
 #ifdef MODAVD_HOST_DLSS_SR
  std::unique_ptr<HostDlssSrPass> dlssSr;
  HostSrSceneChange srScene;
+ std::shared_ptr<frame_inputs::FrameSession> explicitSession;
+ frame_inputs::Producer explicitProducer{};
+ std::unique_ptr<frame_inputs::RendererInputSanitizer> explicitSanitizer;
+ bool lastExplicit=false,explicitReported=false;
+
 #endif
  sl::ViewportHandle viewport{0};
  template<class T> void feature(sl::Feature id,const char* name,T*& out){void* f{};ck(slGetFeatureFunction(id,name,f),name);if(!f)throw std::runtime_error(name);out=reinterpret_cast<T*>(f);}
@@ -214,10 +229,60 @@ struct modavd::DlssHostPresenter::Impl{
      if(now>=deadline||WaitForSingleObject(event,DWORD(deadline-now))!=WAIT_OBJECT_0)throw std::runtime_error("fence timeout");}
    }
  }
+#ifdef MODAVD_HOST_DLSS_SR
+ void scheduleRendererRetirement(FrameSlot& slot){
+  if(!slot.rendererLease||slot.rendererRetireScheduled)return;
+  auto& lease=*slot.rendererLease;const auto& m=lease.submission.metadata;
+  if(slot.inputsUnknown)throw std::runtime_error("renderer SDK input lifetime unknown");
+  if(slot.rendererReadState){
+   if(slot.inputsFence&&slot.inputsValue)
+      hr(queue->Wait(slot.inputsFence.Get(),slot.inputsValue),"wait genuine renderer FG use");
+   hr(slot.retireAllocator->Reset(),"renderer retirement allocator");
+   hr(slot.retireList->Reset(slot.retireAllocator.Get(),nullptr),"renderer retirement list");
+   for(const auto& image:lease.resources){
+    D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition={image.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,readState,D3D12_RESOURCE_STATE_COMMON};
+    slot.retireList->ResourceBarrier(1,&b);
+   }
+   hr(slot.retireList->Close(),"renderer retirement close");
+   ID3D12CommandList* lists[]={slot.retireList.Get()};queue->ExecuteCommandLists(1,lists);
+  }
+  // This is ordered AFTER real SR work and SDK FG input-consumption fence,
+  // not an estimate from a frame counter or successful Present alone.
+  hr(queue->Signal(lease.retired.Get(),lease.submission.retired.value),"renderer retirement signal");
+  slot.rendererFrame->markGpuUsed();
+  if(slot.rendererSession->submitted(m.epoch,m.frame,slot.rendererEvaluated&&slot.rendererPresented)!=frame_inputs::Result::Ok)
+      throw std::runtime_error("renderer retirement session order");
+  slot.rendererRetireScheduled=true;
+ }
+ void finishRendererRetirement(FrameSlot& slot){
+  if(!slot.rendererLease)return;
+  scheduleRendererRetirement(slot);
+  auto& lease=*slot.rendererLease;const auto& m=lease.submission.metadata;
+  waitFence(lease.retired.Get(),lease.submission.retired.value);
+  auto observed=lease.submission.retired;observed.value=lease.retired->GetCompletedValue();
+  if(slot.rendererSession->retire(m.epoch,m.frame,observed)!=frame_inputs::Result::Ok)
+      throw std::runtime_error("renderer retirement not completed");
+  if(!slot.rendererFrame->finishGpu(lease,slot.rendererPresented?
+        frame_inputs::ipc::Disposition::Presented:frame_inputs::ipc::Disposition::Rejected))
+      throw std::runtime_error("renderer retirement acknowledgement rejected");
+  if(slot.rendererPresented&&!explicitReported){
+   fprintf(stderr,"HOST_DLSS_EXPLICIT status=gpu_retired real_depth=1 real_motion=1 jitter=(%.4f,%.4f) raw=%ux%u output=%ux%u
+",
+          m.jitterX,m.jitterY,m.renderWidth,m.renderHeight,m.outputWidth,m.outputHeight);
+   explicitReported=true;
+  }
+  slot.rendererLease.reset();slot.rendererFrame.reset();slot.rendererSession.reset();
+  slot.rendererReadState=slot.rendererRetireScheduled=slot.rendererEvaluated=slot.rendererPresented=false;
+ }
+#endif
  void waitSlot(FrameSlot& slot){
    if(slot.inputsUnknown&&dev&&SUCCEEDED(dev->GetDeviceRemovedReason()))throw std::runtime_error("DLSS input lifetime unknown");
    waitFence(fence.Get(),slot.clientValue);
    waitFence(slot.inputsFence.Get(),slot.inputsValue);
+#ifdef MODAVD_HOST_DLSS_SR
+   finishRendererRetirement(slot);
+#endif
    slot.clientValue=slot.inputsValue=0;
    slot.inputsFence.Reset();
  }
@@ -350,8 +415,120 @@ struct modavd::DlssHostPresenter::Impl{
   timings=Timings{};
 
  }
+#ifdef MODAVD_HOST_DLSS_SR
+ std::optional<sl::DLSSGState> frameRenderer(const std::shared_ptr<frame_inputs::PendingRendererFrame>& inputFrame){
+  if(!inputFrame)return {};
+  const auto& packet=inputFrame->packet();const auto& m=packet.metadata;
+  frame_inputs::RendererGpuLease lease;
+  auto reject=[&](){lease={};inputFrame->dropUnused();return std::optional<sl::DLSSGState>{};};
+  if(m.renderWidth!=inW||m.renderHeight!=inH||m.outputWidth!=W||m.outputHeight!=H||
+     !packet.producer.valid())return reject();
+  if((W!=inW||H!=inH) && (!dlssSr||!dlssSr->prepareRendererInput(inW,inH,W,H,m.preExposure)))return reject();
+  if(!fgEnabled&&!dlssSr)return reject();
+  if(!presentOwner)presentOwner=GetCurrentThreadId();
+  if(presentOwner!=GetCurrentThreadId())throw std::runtime_error("renderer present thread changed");
+  // The normal presenter owns this device. Transfer handles are imported here
+  // only after authenticated IPC and exact same-post token validation.
+  if(!inputFrame->import(dev.Get(),lease))return reject();
+  // No FrameSession admission or SDK side effects before producer completion.
+  // This is the existing bounded fence wait, only on the dedicated worker.
+  try{waitFence(lease.ready.Get(),lease.submission.ready.value);}
+  catch(const std::exception& e){
+   fprintf(stderr,"HOST_DLSS_EXPLICIT status=producer_not_ready reason=%s\n",e.what());
+   lastExplicit=false;if(explicitSession)explicitSession->breakHistory();
+   return reject(); // no GPU use, exact NeverConsumed proof only
+  }
+  if(!frame_inputs::validRendererGpuLease(lease,dev.Get()))return reject();
+  const bool restart=!lastExplicit||!explicitSession||!(packet.producer==explicitProducer)||
+      explicitSession->needsHistoryRestart(m);
+  if(restart){
+   for(auto& pending:slots)waitSlot(pending);
+   lease.submission.metadata.flags|=frame_inputs::Reset; // host history reset; never invent camera/velocity
+  }
+  if(!explicitSession||!(packet.producer==explicitProducer)){
+   if(explicitSession&&!explicitSession->drained())return reject();
+   frame_inputs::Negotiation negotiated{frame_inputs::kVersion,true,true,true,true,true,true};
+   explicitSession=std::make_shared<frame_inputs::FrameSession>(packet.producer,negotiated);
+   explicitProducer=packet.producer;
+  }
+  if(!explicitSanitizer){
+   auto candidate=std::make_unique<frame_inputs::RendererInputSanitizer>();
+   if(!candidate->open(dev.Get(),inW,inH))return reject();
+   explicitSanitizer=std::move(candidate);
+  }
+  auto i=frameId++;auto& slot=slots[i%slots.size()];
+  waitSlot(slot);
+  if(!slot.retireAllocator){
+   hr(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&slot.retireAllocator)),"renderer retire allocator");
+   hr(dev->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,slot.retireAllocator.Get(),nullptr,IID_PPV_ARGS(&slot.retireList)),"renderer retire list");
+   hr(slot.retireList->Close(),"renderer retire list init");
+  }
+  auto ready=lease.submission.ready;ready.value=lease.ready->GetCompletedValue();
+  if(ready.value==UINT64_MAX||ready.value<lease.submission.ready.value)return reject();
+  if(explicitSession->submit(packet.producer,lease.submission,restart)!=frame_inputs::Result::Ok)return reject();
+  auto acquired=explicitSession->acquire(m.epoch,m.frame,ready,true);
+  if(acquired!=frame_inputs::Result::Ok){
+   // Explicitly drain the rejected lease with no SDK use; do not falsely
+   // mark it evaluated or break ordering by deleting its resource pin.
+   if(explicitSession->acquire(m.epoch,m.frame,ready,false)!=frame_inputs::Result::Ok)
+       throw std::runtime_error("renderer rejection acquisition order");
+   slot.rendererFrame=inputFrame;slot.rendererSession=explicitSession;slot.rendererLease=std::move(lease);
+   scheduleRendererRetirement(slot);return {};
+  }
+  slot.rendererFrame=inputFrame;slot.rendererSession=explicitSession;slot.rendererLease=std::move(lease);
+  // SDK may retain tagged resources on any failure. Never acknowledge this lease as unused.
+  inputFrame->markGpuUsed();
+  auto& real=*slot.rendererLease;
+  sl::FrameToken* token{};ck(slGetNewFrameToken(token,&i),"renderer frame token");
+  if(fgEnabled){ck(sleepReflex(*token),"renderer reflex sleep");ck(markPCL(sl::PCLMarker::eSimulationStart,*token),"renderer sim start");
+                ck(markPCL(sl::PCLMarker::eSimulationEnd,*token),"renderer sim end");
+                ck(markPCL(sl::PCLMarker::eRenderSubmitStart,*token),"renderer start");}
+  ComPtr<ID3D12Resource> back;hr(swap->GetBuffer(swap->GetCurrentBackBufferIndex(),IID_PPV_ARGS(&back)),"renderer back buffer");
+  hr(queue->Wait(real.ready.Get(),real.submission.ready.value),"renderer actual producer timeline");
+  begin(slot.allocator.Get());
+  for(const auto& resource:real.resources)barrier(resource.Get(),D3D12_RESOURCE_STATE_COMMON,readState);
+  frame_inputs::RendererSdkResources sdk{};
+  if(!explicitSanitizer->record(list.Get(),unsigned(i%slots.size()),real,sdk))
+      throw std::runtime_error("renderer validity sanitizer failed");
+  sdk.output=slot.color.image.Get();
+  if(dlssSr){
+   barrier(sdk.output,readState,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+   ck(frame_inputs::recordRendererDlssSr(list.Get(),*token,sl::ViewportHandle{1},*explicitSession,real,sdk),"true renderer DLSS SR");
+   D3D12_RESOURCE_BARRIER u{};u.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;u.UAV.pResource=sdk.output;list->ResourceBarrier(1,&u);
+   barrier(sdk.output,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,readState);
+  }else{
+   // No SR (equal render/output extents): directly preserve GPU source
+   // color, never upload an unrelated Android screenshot.
+   auto* source=real.resources[size_t(frame_inputs::Role::PreHudColor)].Get();
+   barrier(source,readState,D3D12_RESOURCE_STATE_COPY_SOURCE);
+   barrier(sdk.output,readState,D3D12_RESOURCE_STATE_COPY_DEST);list->CopyResource(sdk.output,source);
+   barrier(sdk.output,D3D12_RESOURCE_STATE_COPY_DEST,readState);barrier(source,D3D12_RESOURCE_STATE_COPY_SOURCE,readState);
+  }
+  barrier(sdk.output,readState,D3D12_RESOURCE_STATE_COPY_SOURCE);
+  barrier(back.Get(),D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_COPY_DEST);list->CopyResource(back.Get(),sdk.output);
+  barrier(back.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PRESENT);barrier(sdk.output,D3D12_RESOURCE_STATE_COPY_SOURCE,readState);
+  if(fgEnabled)slot.inputsUnknown=true;
+  if(fgEnabled)ck(frame_inputs::tagRendererDlssG(list.Get(),*token,viewport,*explicitSession,real,sdk.sanitizedMotion,sdk.output),"true renderer DLSS-G");
+  inputFrame->markGpuUsed();execute();slot.rendererReadState=true;slot.rendererEvaluated=true;
+  slot.clientValue=++fenceId;hr(queue->Signal(fence.Get(),slot.clientValue),"renderer client slot signal");
+  if(fgEnabled){ck(markPCL(sl::PCLMarker::eRenderSubmitEnd,*token),"renderer end");ck(markPCL(sl::PCLMarker::ePresentStart,*token),"renderer present start");}
+  slot.inputsUnknown=fgEnabled;slot.presentSucceeded=false;
+  auto result=swap->Present(tearing?0:1,tearing?DXGI_PRESENT_ALLOW_TEARING:0);hr(result,"renderer proxy present");
+  slot.presentSucceeded=true;
+  if(fgEnabled)ck(markPCL(sl::PCLMarker::ePresentEnd,*token),"renderer present end");
+  sl::DLSSGState state{};
+  if(fgEnabled){ck(getState(viewport,state,nullptr),"renderer DLSS present state");rememberInputs(slot,state);}
+  else{state.numFramesActuallyPresented=1;state.status=sl::DLSSGStatus::eOk;}
+  slot.rendererPresented=state.status==sl::DLSSGStatus::eOk;
+  scheduleRendererRetirement(slot);lastExplicit=slot.rendererPresented;return state;
+ }
+#endif
  sl::DLSSGState frame(const uint8_t* pixels,size_t stride,bool reset,bool rgb888){
   if(!pixels||stride<size_t(inW)*(rgb888?3:4))throw std::runtime_error("invalid host frame");uint32_t i=frameId++;
+#ifdef MODAVD_HOST_DLSS_SR
+  if(lastExplicit){reset=true;lastExplicit=false;if(explicitSession)explicitSession->breakHistory();}
+#endif
+
   if(!presentOwner)presentOwner=GetCurrentThreadId();
   if(presentOwner!=GetCurrentThreadId())throw std::runtime_error("DLSS present thread changed");
   auto& slot=slots[i%slots.size()];
@@ -441,6 +618,31 @@ void DlssHostPresenter::open(HWND hwnd,unsigned w,unsigned h,const std::wstring&
     impl=std::make_unique<Impl>();
     try {impl->init(hwnd,w,h,dir,multiplier,targetShortEdge);}
     catch(...){if(!impl->shutdown())(void)impl.release();else impl.reset();throw;}
+}
+bool rendererMetadataConsumerBuilt() noexcept {
+#ifdef MODAVD_HOST_DLSS_SR
+    return true;
+#else
+    return false;
+#endif
+}
+RendererFrameExtent rendererFrameExtent(const std::shared_ptr<frame_inputs::PendingRendererFrame>& frame) noexcept {
+#ifdef MODAVD_HOST_DLSS_SR
+    if(frame)return {frame->packet().metadata.renderWidth,frame->packet().metadata.renderHeight};
+#else
+    (void)frame;
+#endif
+    return {};
+}
+std::optional<DlssHostPresenter::Result> DlssHostPresenter::presentRenderer(
+    const std::shared_ptr<frame_inputs::PendingRendererFrame>& frame){
+#ifdef MODAVD_HOST_DLSS_SR
+    if(!impl)return {};
+    auto value=impl->frameRenderer(frame);if(!value)return {};
+    return Result{value->numFramesActuallyPresented,uint32_t(value->status)};
+#else
+    (void)frame;return {};
+#endif
 }
 DlssHostPresenter::Result DlssHostPresenter::present(const uint8_t* pixels,size_t stride,bool reset,bool rgb888){
     if(!impl)throw std::runtime_error("DLSS not open");

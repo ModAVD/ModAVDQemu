@@ -272,7 +272,12 @@ public:
     FrameSession& operator=(const FrameSession&)=delete;
     bool drained()const{return empty();}
     void revoke(){revoked_=true;historyGood_=false;}
-    Result submit(const Producer& ingress,const Submission& frame){
+    void breakHistory(){historyGood_=false;}
+    bool needsHistoryRestart(const FrameMetadata& m)const noexcept {
+        return !historyGood_||m.epoch!=epoch_||lastFrame_==UINT64_MAX||
+               m.frame!=lastFrame_+1||m.previous!=lastFrame_;
+    }
+    Result submit(const Producer& ingress,const Submission& frame,bool hostRestart=false){
         if(revoked_||!negotiated_.valid()||!producer_.valid()||!(ingress==producer_))return Result::Unauthorized;
         const auto& m=frame.metadata;
         if(!validMetadata(m,limits_))return Result::InvalidMetadata;
@@ -281,7 +286,15 @@ public:
            display.presentSerial<=lastDisplaySerial_||!display.matchedExplicitPresent||
            display.protectedContent)return Result::InvalidDisplay;
         const bool newEpoch=m.epoch!=epoch_;
-        if(newEpoch){
+        if(hostRestart){
+            // Only the presentation worker supplies this flag after draining old
+            // GPU uses and setting the SDK history reset on the genuine current
+            // packet. Never rewrite guest epoch, frame, previous or timestamps.
+            if(!(m.flags&Reset)||m.epoch<epoch_||!m.frame||
+               (m.frame==1?m.previous!=0:m.previous!=m.frame-1)||
+               (!newEpoch&&(m.frame<=lastFrame_||m.timestampNs<=lastTimestamp_)))return Result::Sequence;
+            if(!empty()||inConsume_)return Result::Busy;
+        }else if(newEpoch){
             if(m.epoch<=epoch_||m.frame!=1||m.previous!=0||!(m.flags&Reset))return Result::Sequence;
             if(!empty()||inConsume_)return Result::Busy;
         }else{
@@ -313,7 +326,7 @@ public:
         auto free=std::find_if(slots_.begin(),slots_.end(),[](const Slot& s){return s.state==State::Free;});
         if(free==slots_.end())return Result::Busy;
         // Commit only after every check; reject does not mutate temporal state.
-        if(newEpoch){epoch_=m.epoch;nextConsume_=1;historyGood_=false;}
+        if(newEpoch||hostRestart){epoch_=m.epoch;nextConsume_=m.frame;historyGood_=false;}
         lastFrame_=m.frame;lastTimestamp_=m.timestampNs;lastDisplaySerial_=frame.display.presentSerial;lastMetadata_=m;lastDepthFormat_=frame.resources[size_t(Role::Depth)].format;lastReady_=frame.ready.value;lastRetired_=frame.retired.value;
         readyId_=frame.ready.object;retireId_=frame.retired.object;
         free->data=frame;free->state=State::Pending;
