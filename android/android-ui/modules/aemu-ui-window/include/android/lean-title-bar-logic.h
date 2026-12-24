@@ -14,6 +14,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 // What the lean window's title bar shows and what its volume and rotate
@@ -151,6 +152,10 @@ const Palette& palette(bool dark);
 // white cross (the ":/dark/" close icon), as Windows 11 draws it.
 extern const char kCloseHover[];
 extern const char kClosePressed[];
+
+// Whether |path| ends with ".apk" (ASCII case-insensitive), for drag-and-drop
+// classification in EmulatorQtWindow.
+bool isApkFileName(std::string_view path);
 
 }  // namespace lean_title_bar
 }  // namespace android

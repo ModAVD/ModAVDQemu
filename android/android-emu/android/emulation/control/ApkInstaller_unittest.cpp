@@ -17,10 +17,13 @@
 #include "aemu/base/Compiler.h"
 
 #include "android/base/system/System.h"
+#include "android/base/testing/TestLooper.h"
 #include "android/base/testing/TestSystem.h"
+#include "android/emulation/control/TestAdbInterface.h"
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <fstream>
 #include <istream>
 #include <ostream>
@@ -116,4 +119,61 @@ TEST(ApkInstaller, parseOutputForFailureInstallSuccess) {
     string errorString;
     std::ifstream f(outputFile.c_str());
     EXPECT_TRUE(ApkInstaller::parseOutputForFailure(f, &errorString));
+}
+
+TEST(ApkInstaller, installPassesPrivateAdbServerPort) {
+    TestSystem system(PATH_SEP "progdir", System::kProgramBitness,
+                      PATH_SEP "homedir", PATH_SEP "appdir");
+    TestTempDir* dir = system.getTempRoot();
+    const string apkPath = dir->makeSubPath("test.APK");
+    ASSERT_TRUE(dir->makeSubFile("test.APK"));
+
+    android::base::TestLooper looper;
+    auto adb = android::emulation::AdbInterface::Builder()
+                       .setLooper(&looper)
+                       .setAdbLocator(new android::emulation::StaticAdbLocator(
+                               {{"adb", 40}}))
+                       .build();
+    adb->setSerialNumberPort(20070);
+
+    std::vector<std::string> seenCommand;
+    std::atomic_bool done{false};
+    struct State {
+        std::vector<std::string>* command;
+    } state{&seenCommand};
+
+    system.setShellCommand(
+            [](void* opaque, const std::vector<std::string>& command,
+               System::Duration, System::ProcessExitCode* outExitCode,
+               System::Pid*, const std::string& outputFile) -> bool {
+                *static_cast<State*>(opaque)->command = command;
+                if (!outputFile.empty()) {
+                    ofstream out(outputFile);
+                    out << "Success\n";
+                }
+                if (outExitCode) {
+                    *outExitCode = 0;
+                }
+                return true;
+            },
+            &state);
+
+    ApkInstaller installer(adb.get(), "20050");
+    ApkInstaller::Result gotResult = ApkInstaller::Result::kUnknownError;
+    installer.install(apkPath, [&](ApkInstaller::Result result, std::string) {
+        gotResult = result;
+        done = true;
+    });
+
+    while (!done) {
+        auto now = system.getHighResTimeUs() + 1000;
+        looper.runOneIterationWithDeadlineMs(now / 1000);
+        system.setUnixTimeUs(now);
+    }
+
+    EXPECT_EQ(gotResult, ApkInstaller::Result::kSuccess);
+    EXPECT_EQ(seenCommand,
+              (std::vector<std::string>{"adb", "-s", "emulator-20070", "-P",
+                                        "20050", "install", "-r", "-t",
+                                        apkPath}));
 }

@@ -246,3 +246,15 @@ TEST(LeanTitleBarLogic, MagicSkinKeepsConfiguredOrientation) {
     EXPECT_FALSE(magic_skin_keeps_configured_orientation(1920, 1080, 1280,
                                                          720, true));
 }
+
+TEST(LeanTitleBarLogic, IsApkFileName) {
+    EXPECT_TRUE(tb::isApkFileName("app.apk"));
+    EXPECT_TRUE(tb::isApkFileName("C:\\Downloads\\APP.APK"));
+    EXPECT_TRUE(tb::isApkFileName("/tmp/MyApp.Apk"));
+    EXPECT_TRUE(tb::isApkFileName("game.aPk"));
+    EXPECT_FALSE(tb::isApkFileName("app.xapk"));
+    EXPECT_FALSE(tb::isApkFileName("app.apks"));
+    EXPECT_FALSE(tb::isApkFileName("app.apk.txt"));
+    EXPECT_FALSE(tb::isApkFileName("apk"));
+    EXPECT_FALSE(tb::isApkFileName(""));
+}

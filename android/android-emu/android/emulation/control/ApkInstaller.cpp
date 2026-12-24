@@ -24,6 +24,7 @@
 #include <istream>
 #include <sstream>
 #include <string_view>
+#include <utility>
 
 namespace android {
 namespace emulation {
@@ -45,7 +46,8 @@ using std::vector;
 const System::Duration ApkInstaller::kInstallTimeoutMs = System::kInfinite;
 const char ApkInstaller::kDefaultErrorString[] = "Could not parse error string";
 
-ApkInstaller::ApkInstaller(AdbInterface* adb) : mAdb(adb) {}
+ApkInstaller::ApkInstaller(AdbInterface* adb, std::string adbServerPort)
+    : mAdb(adb), mAdbServerPort(std::move(adbServerPort)) {}
 ApkInstaller::~ApkInstaller() {
     if (mInstallCommand) {
         mInstallCommand->cancel();
@@ -113,7 +115,15 @@ AdbCommandPtr ApkInstaller::install(
         resultCallback(Result::kApkPermissionsError, "");
         return nullptr;
     }
-    std::vector<std::string> installCommand{"install", "-r", "-t", apkFilePath.data()};
+    std::vector<std::string> installCommand;
+    if (!mAdbServerPort.empty()) {
+        installCommand.push_back("-P");
+        installCommand.push_back(mAdbServerPort);
+    }
+    installCommand.push_back("install");
+    installCommand.push_back("-r");
+    installCommand.push_back("-t");
+    installCommand.emplace_back(apkFilePath);
     mInstallCommand = mAdb->runAdbCommand(
             installCommand,
             [resultCallback, this](const OptionalAdbCommandResult& result) {

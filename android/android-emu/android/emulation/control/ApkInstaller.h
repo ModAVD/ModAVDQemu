@@ -44,7 +44,7 @@ public:
             std::function<void(Result result,
                                std::string errorString)>;
 
-    explicit ApkInstaller(AdbInterface* adb);
+    explicit ApkInstaller(AdbInterface* adb, std::string adbServerPort = {});
     ~ApkInstaller();
 
     // Asynchronously installs the apk at |apkFilePath| on the device
@@ -69,6 +69,7 @@ private:
 private:
     AdbCommandPtr mInstallCommand;
     AdbInterface* mAdb;
+    std::string mAdbServerPort;
 
     DISALLOW_COPY_AND_ASSIGN(ApkInstaller);
 };

@@ -211,5 +211,17 @@ const Palette& palette(bool dark) {
 const char kCloseHover[] = "#C42B1C";
 const char kClosePressed[] = "rgba(196, 43, 28, 0.9)";
 
+bool isApkFileName(std::string_view path) {
+    if (path.size() < 4) {
+        return false;
+    }
+    const char* suffix = path.data() + (path.size() - 4);
+    const auto lower = [](char c) {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    };
+    return suffix[0] == '.' && lower(suffix[1]) == 'a' &&
+           lower(suffix[2]) == 'p' && lower(suffix[3]) == 'k';
+}
+
 }  // namespace lean_title_bar
 }  // namespace android

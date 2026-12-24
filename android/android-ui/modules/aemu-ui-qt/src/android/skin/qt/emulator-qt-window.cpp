@@ -793,20 +793,24 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
       mAdbInterface([this] {
           return android::emulation::AdbInterface::createGlobalOwnThread();
       }),
-      mApkInstaller([this] { return (*mAdbInterface); }),
+      mApkInstaller([this] {
+          return std::make_tuple((*mAdbInterface), adbServerPort());
+      }),
       mFilePusher([this] {
           return std::make_tuple(
                   (*mAdbInterface),
                   [this](std::string_view filePath, FilePusher::Result result) {
-                      runOnUiThread([this, filePath, result] {
-                          adbPushDone(filePath, result);
+                      std::string path(filePath);
+                      runOnUiThread([this, path = std::move(path), result] {
+                          adbPushDone(path, result);
                       });
                   },
                   [this](double progress, bool done) {
                       runOnUiThread([this, progress, done] {
                           adbPushProgress(progress, done);
                       });
-                  });
+                  },
+                  adbServerPort());
       }),
       mInstallDialog(this,
                      [this](QProgressDialog* dialog) {
@@ -1666,12 +1670,18 @@ void EmulatorQtWindow::dragMoveEvent(QDragMoveEvent* event) {
 void EmulatorQtWindow::dropEvent(QDropEvent* event) {
     // Modal dialogs don't prevent drag-and-drop! Manually check for a modal
     // dialog, and if so, reject the event.
-    if (QApplication::activeModalWidget() != nullptr) {
+    if (QApplication::activeModalWidget() != nullptr ||
+        safeShutdownInProgress()) {
         event->ignore();
         return;
     }
 
-    QList<QUrl> urls = event->mimeData()->urls();
+    QList<QUrl> urls;
+    for (const QUrl& candidate : event->mimeData()->urls()) {
+        if (!candidate.toLocalFile().isEmpty()) {
+            urls.append(candidate);
+        }
+    }
     if (urls.length() == 0) {
         showErrorDialog(
                 tr("Dropped content didn't have any files. Emulator only "
@@ -1682,15 +1692,17 @@ void EmulatorQtWindow::dropEvent(QDropEvent* event) {
     }
 
     // Get the first url - if it's an APK and the only file, attempt to install
-    // it
+    // it (case-insensitive so .APK is handled the same as .apk).
     QString url = urls[0].toLocalFile();
-    if (url.endsWith(".apk") && urls.length() == 1) {
+    if (android::lean_title_bar::isApkFileName(url.toStdString()) &&
+        urls.length() == 1) {
         runAdbInstall(url);
         return;
     } else {
         // If any of the files is an APK, intent was ambiguous
         for (int i = 0; i < urls.length(); i++) {
-            if (urls[i].path().endsWith(".apk")) {
+            const std::string local = urls[i].toLocalFile().toStdString();
+            if (android::lean_title_bar::isApkFileName(local)) {
                 showErrorDialog(
                         tr("Drag-and-drop can either install a single APK"
                            " file or copy one or more non-APK files to the"
@@ -2556,12 +2568,17 @@ void EmulatorQtWindow::showMinimized() {
     mWindowIsMinimized = true;
 
     if (mPauseAvdWhenMinimized) {
-        (*mAdbInterface)
-                ->runAdbCommand(
-                        {"emu", "avd", "pause"},
-                        [this](const android::emulation::
-                                       OptionalAdbCommandResult&) { ; },
-                        5000);
+        const std::string port = adbServerPort();
+        if ((!isDecoupledClient() && !ToolWindow::inWindowNav()) ||
+            !port.empty()) {
+            (*mAdbInterface)
+                    ->runAdbCommand(
+                            android::lean_title_bar::withAdbServerPort(
+                                    port, {"emu", "avd", "pause"}),
+                            [this](const android::emulation::
+                                           OptionalAdbCommandResult&) { ; },
+                            5000);
+        }
     }
 }
 
@@ -2682,18 +2699,25 @@ bool EmulatorQtWindow::event(QEvent* ev) {
         // note: this is intentional, as user could pause the avd throu console
         // and we want to make the avd usable.
         if (true) {
-            (*mAdbInterface)
-                    ->runAdbCommand(
-                            {"emu", "avd", "resume"},
-                            [this](const android::emulation::
-                                           OptionalAdbCommandResult&) { ; },
-                            5000);
-            (*mAdbInterface)
-                    ->runAdbCommand(
-                            {"shell", "input", "keyevent", "KEYCODE_WAKEUP"},
-                            [this](const android::emulation::
-                                           OptionalAdbCommandResult&) { ; },
-                            5000);
+            const std::string port = adbServerPort();
+            if ((!isDecoupledClient() && !ToolWindow::inWindowNav()) ||
+                !port.empty()) {
+                (*mAdbInterface)
+                        ->runAdbCommand(
+                                android::lean_title_bar::withAdbServerPort(
+                                        port, {"emu", "avd", "resume"}),
+                                [this](const android::emulation::
+                                               OptionalAdbCommandResult&) { ; },
+                                5000);
+                (*mAdbInterface)
+                        ->runAdbCommand(
+                                android::lean_title_bar::withAdbServerPort(
+                                        port, {"shell", "input", "keyevent",
+                                               "KEYCODE_WAKEUP"}),
+                                [this](const android::emulation::
+                                               OptionalAdbCommandResult&) { ; },
+                                5000);
+            }
             TelephonyController::get()->updateTimeAsync();
         }
 #ifndef _WIN32
@@ -3664,6 +3688,17 @@ void EmulatorQtWindow::runAdbInstall(const QString& path) {
         // Modal dialogs should prevent this.
         return;
     }
+    if ((isDecoupledClient() || ToolWindow::inWindowNav()) &&
+        adbServerPort().empty()) {
+        if (mToolWindow && mToolWindow->isLeanToolbar()) {
+            showLeanNotice(leanText("No private adb server available",
+                                    "没有可用的私有 adb 服务"));
+        } else {
+            showErrorDialog(tr("No usable private adb server port is configured."),
+                            tr("APK Installer"));
+        }
+        return;
+    }
 
     // Show a dialog so the user knows something is happening
     mInstallDialog->show();
@@ -3718,6 +3753,17 @@ void EmulatorQtWindow::installDone(ApkInstaller::Result result,
 }
 
 void EmulatorQtWindow::runAdbPush(const QList<QUrl>& urls) {
+    if ((isDecoupledClient() || ToolWindow::inWindowNav()) &&
+        adbServerPort().empty()) {
+        if (mToolWindow && mToolWindow->isLeanToolbar()) {
+            showLeanNotice(leanText("No private adb server available",
+                                    "没有可用的私有 adb 服务"));
+        } else {
+            showErrorDialog(tr("No usable private adb server port is configured."),
+                            tr("File Copy"));
+        }
+        return;
+    }
     std::vector<std::pair<std::string, std::string>> file_paths;
     std::string_view remoteDownloadsDir =
             avdInfo_getApiLevel(getConsoleAgents()->settings->avdInfo()) > 10

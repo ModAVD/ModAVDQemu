@@ -53,7 +53,8 @@ public:
 
     FilePusher(AdbInterface* adb,
                ResultCallback resultCallback,
-               ProgressCallback progressCallback);
+               ProgressCallback progressCallback,
+               std::string adbServerPort = {});
     ~FilePusher();
 
     void pushFiles(const std::vector<PushItem>& files);
@@ -68,6 +69,7 @@ private:
     void resetProgress();
 
     AdbInterface* mAdb;
+    std::string mAdbServerPort;
     AdbCommandPtr mCurrentPushCommand;
     ProgressCallback mProgressCallback;
     ResultCallback mResultCallback;

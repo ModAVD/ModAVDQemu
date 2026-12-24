@@ -229,3 +229,47 @@ TEST_F(FilePusherTest, DISABLED_cancelWhilePushing) {
     EXPECT_EQ(kExpectedProgress, mProgresses);
     EXPECT_EQ(kExpectedResults, mResults);
 }
+
+TEST_F(FilePusherTest, passesPrivateAdbServerPort) {
+    vector<string> seenCommand;
+    struct PortState {
+        vector<string>* command;
+        std::atomic_int* atomicNumCommands;
+    } state{&seenCommand, &mAtomicNumCommands};
+
+    mFilePusher.reset(new FilePusher(
+            mAdb.get(),
+            [this](std::string_view filePath, FilePusher::Result result) {
+                mResults.push_back({string(filePath), result});
+                mAtomicNumCommands--;
+            },
+            [this](double progress, bool done) {
+                mProgresses.push_back({progress, done});
+            },
+            "20050"));
+
+    mTestSystem->setShellCommand(
+            [](void* opaque, const vector<string>& command, System::Duration,
+               System::ProcessExitCode* outExitCode, System::Pid*,
+               const string&) -> bool {
+                auto* st = static_cast<PortState*>(opaque);
+                *st->command = command;
+                while (*st->atomicNumCommands <= 0) {
+                    System::get()->sleepMs(2);
+                }
+                if (outExitCode) {
+                    *outExitCode = 0;
+                }
+                return true;
+            },
+            &state);
+
+    createAndPushFiles({{PATH_SEP "file1", true}});
+    looperAdvance(1);
+
+    EXPECT_EQ(seenCommand,
+              (vector<string>{"adb", "-s", "emulator-0", "-P", "20050", "push",
+                              PATH_SEP "file1", PATH_SEP "tmp"}));
+    ASSERT_EQ(mResults.size(), 1u);
+    EXPECT_EQ(mResults[0].second, FilePusher::Result::Success);
+}

@@ -845,13 +845,15 @@ private:
             mAdbInterface;
     android::emulation::AdbCommandPtr mApkInstallCommand;
     android::base::MemberOnDemandT<android::emulation::ApkInstaller,
-                                   android::emulation::AdbInterface*>
+                                   android::emulation::AdbInterface*,
+                                   std::string>
             mApkInstaller;
     android::base::MemberOnDemandT<
             android::emulation::FilePusher,
             android::emulation::AdbInterface*,
             android::emulation::FilePusher::ResultCallback,
-            android::emulation::FilePusher::ProgressCallback>
+            android::emulation::FilePusher::ProgressCallback,
+            std::string>
             mFilePusher;
 
     using OnDemandProgressDialog =

@@ -19,6 +19,7 @@
 #include "android/base/system/System.h"
 
 #include <string_view>
+#include <utility>
 
 namespace android {
 namespace emulation {
@@ -31,8 +32,10 @@ using std::vector;
 
 FilePusher::FilePusher(AdbInterface* adb,
                        FilePusher::ResultCallback resultCallback,
-                       FilePusher::ProgressCallback progressCallback)
+                       FilePusher::ProgressCallback progressCallback,
+                       std::string adbServerPort)
     : mAdb(adb),
+      mAdbServerPort(std::move(adbServerPort)),
       mProgressCallback(progressCallback
                                 ? std::move(progressCallback)
                                 : ProgressCallback([](double, bool) {})),
@@ -75,8 +78,16 @@ void FilePusher::pushNextItem() {
         pushDone(Result::FileReadError);
         return;
     }
+    std::vector<std::string> pushCommand;
+    if (!mAdbServerPort.empty()) {
+        pushCommand.push_back("-P");
+        pushCommand.push_back(mAdbServerPort);
+    }
+    pushCommand.push_back("push");
+    pushCommand.push_back(mCurrentItem.first);
+    pushCommand.push_back(mCurrentItem.second);
     mCurrentPushCommand = mAdb->runAdbCommand(
-        {"push", mCurrentItem.first, mCurrentItem.second},
+        pushCommand,
         [this](const OptionalAdbCommandResult& result) {
             if (!result) {
                 pushDone(Result::UnknownError);
