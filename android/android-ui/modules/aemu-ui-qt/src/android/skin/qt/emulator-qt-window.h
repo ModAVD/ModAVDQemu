@@ -20,6 +20,7 @@
 #include "android/emulation/control/FilePusher.h"
 #include "android/emulation/control/ScreenCapturer.h"
 #include "android/lean-window-frame.h"
+#include "android/wheel-finger.h"
 #include "android/metrics/PeriodicReporter.h"
 #include "android/settings-agent.h"
 #include "android/skin/event.h"
@@ -39,6 +40,7 @@
 
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QElapsedTimer>
 #include <QFrame>
 #include <QGuiApplication>
 #include <QImage>
@@ -69,7 +71,6 @@ class EmulatorWindow;
 
 typedef struct SkinSurface SkinSurface;
 class SkinSurfaceBitmap;
-class SwipeGesture;
 class HostImeTransport;
 
 class CarClusterWindow;
@@ -332,6 +333,13 @@ public:
                         const QTabletEvent* event,
                         bool skipSync = false);
     void handleMouseWheelEvent(int delta, Qt::Orientation orientation);
+    // For a guest without a wheel: scrolls with a finger instead.
+    void turnWheelFinger(const QWheelEvent& event);
+    void moveWheelFinger(const android::WheelFinger::Events& events);
+    void liftWheelFinger();
+    void sendMouseEvent(SkinEventType type, SkinMouseButtonType button,
+                        const QPointF& pos, const QPointF& globalPos);
+    void releaseHeldMouse(bool all);
     void handleKeyEvent(SkinEventType type, const QKeyEvent& event);
 
     void setHostImeTransport(std::unique_ptr<HostImeTransport> transport);
@@ -555,7 +563,6 @@ public slots:
     void showMinimized();
     // To be called whenever the window may have become visible or invisible.
     void updateStreamPaused();
-    void wheelScrollTimeout();
     void trackpadAggregateTimeout();
 
     void onScreenConfigChanged();
@@ -884,9 +891,21 @@ private:
     bool mIgnoreWheelEvent = false;
     bool mDisablePinchToZoom = true;
     bool mPauseAvdWhenMinimized = false;
-    QTimer mWheelScrollTimer;
+    android::WheelFinger mWheelFinger;
+    QRect mWheelPicture;
+    double mWheelPointerX = 0;
+    double mWheelFingerX = 0;
+    QElapsedTimer mWheelClock;
+    QTimer mWheelFingerTimer;
+    struct HeldMouse {
+        SkinEventType type;
+        SkinMouseButtonType button;
+        QPointF pos;
+        QPointF globalPos;
+    };
+    std::vector<HeldMouse> mHeldMouse;
+    QTimer mHeldMouseTimer;
     QTimer mTrackpadAggregateTimer;
-    std::unique_ptr<SwipeGesture> mSwipeGesture;
     bool mStartedAdbStopProcess;
 
     // The safe shutdown (android/safe-shutdown.h) and what it needs from the

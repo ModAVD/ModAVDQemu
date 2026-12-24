@@ -16,6 +16,7 @@ android_add_test(
       android/instance-window-title_unittest.cpp
       android/lean-title-bar-logic_unittest.cpp
       android/lean-window-frame_unittest.cpp
+      android/wheel-finger_unittest.cpp
   DEPS aemu-ui-lean-window gmock_main)
 
 # ModAVD#64: the safe shutdown, without a windowing system either: the lean

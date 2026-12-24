@@ -1105,9 +1105,26 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
 
     setFrameAlways(mFrameAlways);
 
-    mWheelScrollTimer.setInterval(15);
-    connect(&mWheelScrollTimer, SIGNAL(timeout()), this,
-            SLOT(wheelScrollTimeout()));
+    mWheelFingerTimer.setTimerType(Qt::PreciseTimer);
+    mWheelFingerTimer.setInterval(android::WheelFinger::kStepMs);
+    connect(&mWheelFingerTimer, &QTimer::timeout, this, [this] {
+        moveWheelFinger(mWheelFinger.step(mWheelClock.nsecsElapsed() / 1e6));
+    });
+    mHeldMouseTimer.setTimerType(Qt::PreciseTimer);
+    mHeldMouseTimer.setSingleShot(true);
+    connect(&mHeldMouseTimer, &QTimer::timeout, this, [this] {
+        if (mWheelFinger.inUse()) {
+            // If the window was busy the finger may not have moved or rested yet.
+            const double now = mWheelClock.nsecsElapsed() / 1e6;
+            moveWheelFinger(mWheelFinger.step(now));
+            const double rest = mWheelFinger.halt(now);
+            if (rest > android::WheelFinger::kStepMs) {
+                mHeldMouseTimer.start(int(std::ceil(rest)));
+                return;
+            }
+        }
+        releaseHeldMouse(false);
+    });
 
     mTrackpadAggregateTimer.setInterval(15);
     connect(&mTrackpadAggregateTimer, SIGNAL(timeout()), this,
@@ -1832,9 +1849,10 @@ void EmulatorQtWindow::releaseMouse() {
 #endif  // __APPLE__
 
 void EmulatorQtWindow::mouseMoveEvent(QMouseEvent* event) {
-    // The motion event will interfere with the swipe gesture being synthesized.
-    if (mWheelScrollTimer.isActive())
+    // Without a button this would lift the finger that scrolls for the wheel.
+    if (mWheelFinger.inUse() && !mHeldMouseTimer.isActive()) {
         return;
+    }
 
     if (android::featurecontrol::isEnabled(
                 android::featurecontrol::VirtioMouse) &&
@@ -1882,8 +1900,8 @@ void EmulatorQtWindow::mouseMoveEvent(QMouseEvent* event) {
         if (event->source() == Qt::MouseEventNotSynthesized) {
             SkinEventType eventType = translateMouseEventType(
                     kEventMouseMotion, event->button(), event->buttons());
-            handleMouseEvent(eventType, getSkinMouseButton(event), event->pos(),
-                             event->globalPos());
+            sendMouseEvent(eventType, getSkinMouseButton(event), event->pos(),
+                           event->globalPos());
         }
     }
 }
@@ -1997,10 +2015,18 @@ void EmulatorQtWindow::mousePressEvent(QMouseEvent* event) {
     // Pen long press generates synthesized mouse events,
     // which need to be filtered out
     if (event->source() == Qt::MouseEventNotSynthesized) {
+        if (mWheelFinger.inUse() && !mHeldMouseTimer.isActive()) {
+            const double rest = mWheelFinger.halt(mWheelClock.nsecsElapsed() / 1e6);
+            if (rest > 0) {
+                mHeldMouseTimer.start(int(std::ceil(rest)));
+            } else {
+                liftWheelFinger();
+            }
+        }
         SkinEventType eventType = translateMouseEventType(
                 kEventMouseButtonDown, event->button(), event->buttons());
-        handleMouseEvent(eventType, getSkinMouseButton(event), event->pos(),
-                         event->globalPos());
+        sendMouseEvent(eventType, getSkinMouseButton(event), event->pos(),
+                       event->globalPos());
     }
 }
 
@@ -2017,10 +2043,46 @@ void EmulatorQtWindow::mouseReleaseEvent(QMouseEvent* event) {
         mContainer.setCursor(getCursorShape(/*mouseGrabbed*/ false));
     }
     if (event->source() == Qt::MouseEventNotSynthesized) {
+        if (mWheelFinger.inUse() && !mHeldMouseTimer.isActive() &&
+            event->button() != Qt::RightButton) {
+            // Of a press that was not for the guest. The finger is not the mouse's.
+            // The right button has none, it stands for the Back key.
+            mMouseTouchState = TouchState::NOT_TOUCHING;
+            return;
+        }
         SkinEventType eventType = translateMouseEventType(
                 kEventMouseButtonUp, event->button(), event->buttons());
-        handleMouseEvent(eventType, getSkinMouseButton(event), event->pos(),
-                         event->globalPos());
+        sendMouseEvent(eventType, getSkinMouseButton(event), event->pos(),
+                       event->globalPos());
+    }
+}
+
+// A click right after the wheel waits for the wheel's finger, and what the mouse
+// does after that waits behind it.
+void EmulatorQtWindow::sendMouseEvent(SkinEventType type,
+                                      SkinMouseButtonType button,
+                                      const QPointF& pos,
+                                      const QPointF& globalPos) {
+    if (mHeldMouseTimer.isActive()) {
+        mHeldMouse.push_back({type, button, pos, globalPos});
+    } else {
+        handleMouseEvent(type, button, pos, globalPos);
+    }
+}
+
+void EmulatorQtWindow::releaseHeldMouse(bool all) {
+    liftWheelFinger();
+    mHeldMouseTimer.stop();
+    while (!mHeldMouse.empty()) {
+        const HeldMouse held = mHeldMouse.front();
+        mHeldMouse.erase(mHeldMouse.begin());
+        handleMouseEvent(held.type, held.button, held.pos, held.globalPos);
+        if (!all && held.type == kEventMouseButtonDown) {
+            // What follows a moment later: a click has to last, and a drag has to
+            // begin where it was pressed.
+            mHeldMouseTimer.start(2 * android::WheelFinger::kStepMs);
+            break;
+        }
     }
 }
 
@@ -2043,6 +2105,7 @@ void EmulatorQtWindow::tabletEvent(QTabletEvent* event) {
 
     switch (event->type()) {
         case QEvent::TabletPress: {
+            liftWheelFinger();
             button_pressed =
                     ((event->buttons() & Qt::RightButton) == Qt::RightButton);
             eventType = translatePenEventType(kEventPenPress, event->button(),
@@ -2740,6 +2803,8 @@ void EmulatorQtWindow::handleTouchPoints(const QTouchEvent& touch,
         auto phase = ModavdKeymap::Touch::Move;
         switch (elem.state()) {
             case QEventPoint::Pressed:
+                // Together with the wheel's finger it would be a pinch.
+                liftWheelFinger();
                 type = kEventTouchBegin;
                 phase = ModavdKeymap::Touch::Down;
                 break;
@@ -2986,6 +3051,8 @@ void EmulatorQtWindow::slot_clearInstance() {
     mClearedForQuit = true;
     mDecoupledExitPolicy->markClosed();
     mEngineExitTimer.stop();
+    mWheelFingerTimer.stop();
+    mHeldMouseTimer.stop();
     if (mEngineExitCleanup) {
         auto cleanup = std::move(mEngineExitCleanup);
         cleanup();
@@ -5551,80 +5618,6 @@ bool EmulatorQtWindow::mouseInside() {
            widget_cursor_coords.y() >= 0 && widget_cursor_coords.y() < height();
 }
 
-template <typename N>
-struct QuadraticMotion {
-    int length;
-    N a;
-    N b;
-    N c;
-
-    N get(int x) const { return (a * x * x + b * x + c) / (length * length); }
-
-    // Fits f(x) = ax^2 + bx + c, so that it satisfies the following boundary
-    // conditions.
-    // f(0) = y0
-    // f(length) = y1
-    // df/dx(length) = 2x + b = 0
-    static QuadraticMotion smoothEnd(int length, N y0, N y1) {
-        return {
-                length,
-                y0 - y1,
-                -2 * length * y0 + 2 * length * y1,
-                length * length * y0,
-        };
-    }
-};
-
-class SwipeGesture {
-    constexpr static int kWheelCount = 20;
-    typedef QPointF P;
-    typedef decltype(P().y()) N;
-
-    QuadraticMotion<N> mMotion;
-    P mTouchDownPoint;
-    int mTick{0};
-
-public:
-    SwipeGesture(const P& touchDownPoint, int delta) {
-        mTouchDownPoint = touchDownPoint;
-        mMotion = QuadraticMotion<N>::smoothEnd(kWheelCount, 0, delta);
-    }
-
-    void tick() {
-        if (!atEnd()) {
-            mTick++;
-        }
-    }
-
-    // Starts the motion from the current touch point to the previous
-    // destination point shifted by delta.
-    void moveMore(int delta) {
-        auto newStartPoint = mMotion.get(mTick);
-        mTick = 0;
-        mMotion = QuadraticMotion<N>::smoothEnd(
-                kWheelCount, newStartPoint,
-                mMotion.get(mMotion.length) + delta);
-    }
-
-    // Starts the motion from the new touch down point with restoring the
-    // previous remaining delta + adding new delta.
-    void reposition(const P& touchDownPoint, int delta) {
-        auto newDelta =
-                mMotion.get(mMotion.length) - mMotion.get(mTick) + delta;
-        mTick = 0;
-        mTouchDownPoint = touchDownPoint;
-        mMotion = QuadraticMotion<N>::smoothEnd(kWheelCount, 0, newDelta);
-    }
-
-    P point() const {
-        return {mTouchDownPoint.x(), mTouchDownPoint.y() + swiped()};
-    }
-
-    bool atEnd() const { return mTick == mMotion.length; }
-
-    N swiped() const { return mMotion.get(mTick); }
-};
-
 #ifdef _WIN32
 void EmulatorQtWindow::releaseNativeTouch(int id, QPointF position) {
     auto event = createSkinEvent(kEventTouchEnd);
@@ -5663,11 +5656,9 @@ void EmulatorQtWindow::invalidateFishtankInput() {
         cancelUnmappedTouches({});
         if (mFishtankView->unmapped.pen(ModavdNativeContacts::Touch::Up, false)) releaseNativePen();
     }
-    if (mSwipeGesture) {
-        mWheelScrollTimer.stop();
-        auto gesture = std::move(mSwipeGesture);
-        handleMouseEvent(kEventMouseButtonUp, kMouseButtonLeft, gesture->point(), {});
-    }
+    liftWheelFinger();
+    mHeldMouseTimer.stop();
+    mHeldMouse.clear();
     mPenTouchState = TouchState::NOT_TOUCHING;
     mMouseTouchState = TouchState::NOT_TOUCHING;
     for (auto button : {kMouseButtonLeft, kMouseButtonMiddle, kMouseButtonRight}) {
@@ -5698,7 +5689,8 @@ bool EmulatorQtWindow::filterFishtankInput(QEvent* event) {
         case QEvent::MouseMove: {
             const auto* e = static_cast<QMouseEvent*>(event);
             if (!outside(e->position())) return false;
-            if (view.ready() && (view.mouseButtons || mMouseGrabbed) &&
+            if (view.ready() &&
+                (view.mouseButtons || mMouseGrabbed || mHeldMouseTimer.isActive()) &&
                 (event->type() == QEvent::MouseMove || event->type() == QEvent::MouseButtonRelease)) {
                 return false;
             }
@@ -5812,47 +5804,66 @@ void EmulatorQtWindow::wheelEvent(QWheelEvent* event) {
         SkinEvent skin_event = createSkinEvent(kEventRotaryInput);
         skin_event.u.rotary_input.delta = event->angleDelta().y() / 8;
         queueSkinEvent(std::move(skin_event));
-    } else {
-        // For most mice, 1 wheel click = 15 degrees
-        const int delta = event->angleDelta().y() * 120 / 15;
-        const auto pos = event->position();
-        // Scroll 1/9 of window height per a wheel click.
-        const int scaledDelta = mBackingSurface->h * delta / 120 / 9;
-
-        if (!mSwipeGesture) {
-            // Start the gesture if it's not yet.
-            mSwipeGesture = std::make_unique<SwipeGesture>(pos, scaledDelta);
-            mWheelScrollTimer.start();
-            handleMouseEvent(kEventMouseButtonDown, kMouseButtonLeft,
-                             mSwipeGesture->point(), {0, 0});
-        } else if (abs(mSwipeGesture->swiped()) >= mBackingSurface->h / 16) {
-            // Reposition the gesture to avoid the fake touch point from going
-            // outside of the window.
-            auto lastGesturePoint = mSwipeGesture->point();
-            mSwipeGesture->reposition(pos, scaledDelta);
-            handleMouseEvent(kEventMouseButtonUp, kMouseButtonLeft,
-                             lastGesturePoint, {0, 0});
-            handleMouseEvent(kEventMouseButtonDown, kMouseButtonLeft,
-                             mSwipeGesture->point(), {0, 0});
-        } else {
-            mSwipeGesture->moveMore(scaledDelta);
+    } else if (mMouseTouchState == TouchState::NOT_TOUCHING ||
+               event->buttons() == Qt::NoButton) {
+        // With a button held the mouse is a finger already.
+        if (!mHeldMouseTimer.isActive()) {
+            turnWheelFinger(*event);
         }
     }
 }
 
-void EmulatorQtWindow::wheelScrollTimeout() {
-    mSwipeGesture->tick();
-
-    handleMouseEvent(kEventMouseMotion, kMouseButtonLeft,
-                     mSwipeGesture->point(), {0, 0});
-    if (!mSwipeGesture->atEnd()) {
+void EmulatorQtWindow::turnWheelFinger(const QWheelEvent& event) {
+    const QRect picture = keymapContentRect();
+    const QSize guest = keymapGuestSize();
+    if (picture.isEmpty() || guest.isEmpty()) {
         return;
     }
+    // A click of the wheel is 120. A fifth of the screen's short side is about
+    // as far as browsers on a computer scroll for it.
+    const double click = std::min(picture.width(), picture.height()) / 5.0;
+    const int density = getConsoleAgents()->settings->hw()->hw_lcd_density;
+    const double dot = double(picture.height()) / guest.height();
+    // Android ignores 8 dp. The finger goes by whole pixels, here and there.
+    const double slop = 9 * (density > 0 ? density : 160) / 160.0 * dot + dot + 1;
+    if (mWheelPicture != picture) {
+        liftWheelFinger();
+        mWheelPicture = picture;
+    }
+    if (!mWheelFinger.inUse()) {
+        mWheelClock.start();
+    }
+    mWheelPointerX = std::clamp<double>(event.position().x(), picture.left(),
+                                        picture.right());
+    mWheelFinger.turn(event.angleDelta().y() / 120.0 * click, event.position().y(),
+                      {double(picture.top()), double(picture.bottom()), slop},
+                      mWheelClock.nsecsElapsed() / 1e6);
+    if (mWheelFinger.inUse() && !mWheelFingerTimer.isActive()) {
+        mWheelFingerTimer.start();
+        moveWheelFinger(mWheelFinger.step(mWheelClock.nsecsElapsed() / 1e6));
+    }
+}
 
-    mWheelScrollTimer.stop();
-    std::unique_ptr<SwipeGesture> gesture(std::move(mSwipeGesture));
-    handleMouseEvent(kEventMouseButtonUp, kMouseButtonLeft, gesture->point(),
-                     {0, 0});
+void EmulatorQtWindow::liftWheelFinger() {
+    if (mWheelFinger.inUse()) {
+        moveWheelFinger(mWheelFinger.lift(mWheelClock.nsecsElapsed() / 1e6));
+    }
+}
+
+void EmulatorQtWindow::moveWheelFinger(const android::WheelFinger::Events& events) {
+    using Do = android::WheelFinger::Do;
+    for (const auto& event : events) {
+        if (event.what == Do::Down) {
+            mWheelFingerX = mWheelPointerX;  // Straight up and down from here.
+        }
+        handleMouseEvent(event.what == Do::Down ? kEventMouseButtonDown
+                         : event.what == Do::Up ? kEventMouseButtonUp
+                                                : kEventMouseMotion,
+                         kMouseButtonLeft, QPointF(mWheelFingerX, event.y), {0, 0});
+    }
+    if (!mWheelFinger.inUse()) {
+        mWheelFingerTimer.stop();
+    }
 }
 
 void EmulatorQtWindow::trackpadAggregateTimeout() {
@@ -6290,6 +6301,7 @@ void EmulatorQtWindow::rotateSkin(SkinRotation rot) {
 }
 
 void EmulatorQtWindow::applySkinRotation(SkinRotation rot) {
+    releaseHeldMouse(true);
     // The Windows lean frame already fits the guest to its actual area.
     // A half turn or a maximized turn need not resize the container at all.
     // Suppressing its next resize would swallow the user's next resize.
