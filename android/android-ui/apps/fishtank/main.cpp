@@ -44,7 +44,6 @@
 #include "android/main-common.h"
 #include "android/hw-sensors.h"
 #include "android/opengl/gpuinfo.h"
-#include "OpenGLESDispatch/OpenGLDispatchLoader.h"
 #include "android/process_setup.h"
 #include "android/qt/qt_path.h"
 #include "android/skin/qt/QtLogger.h"
@@ -79,7 +78,7 @@ using android::emulation::control::EmulatorAdvertisement;
 namespace fc = android::featurecontrol;
 
 extern void injectFishtankConsoleAgents();
-extern "C" void injectFishtankOpenglesFuncs();
+extern "C" void injectFishtankOpenglesFuncs(bool eglOnEgl);
 
 // HACK ATTACK
 extern "C" void emulator_window_setup(EmulatorWindow* emulator);
@@ -374,11 +373,11 @@ static void setupLauncherDirectory(System* system) {
 }
 
 /**
- * @brief Configures and starts the external renderer.
+ * @brief Configures the external renderer.
  *
  * This function disables Vulkan (as it's not currently used by Fishtank),
  * sets SwiftShader as the default GPU mode if none is specified, and
- * initializes the external renderer.
+ * prepares the external renderer, which starts when something draws with it.
  *
  * @param hw Pointer to the hardware configuration.
  * @param program_dir Path to the directory containing the main executable.
@@ -392,9 +391,6 @@ static void setupRenderer(AndroidHwConfig* hw, const std::string& program_dir) {
         !strcmp(hw->hw_gpu_mode, "auto")) {
         str_reset(&hw->hw_gpu_mode, "swiftshader_indirect");
     }
-
-    // Override default OpenGLES behavior with fishtank-specific functions.
-    injectFishtankOpenglesFuncs();
 
     bool isSwiftshader = false;
     if (!strcmp(hw->hw_gpu_mode, "swiftshader_indirect") ||
@@ -417,11 +413,8 @@ static void setupRenderer(AndroidHwConfig* hw, const std::string& program_dir) {
 #endif
     }
 
-    auto egl = gfxstream::host::gl::LazyLoadedEGLDispatch::get();
-    if (egl && egl->eglUseOsEglApi) {
-        LOG(INFO) << "Configuring EGL-on-EGL: " << (isSwiftshader ? "on" : "off");
-        egl->eglUseOsEglApi(isSwiftshader ? EGL_TRUE : EGL_FALSE, EGL_FALSE);
-    }
+    // Override default OpenGLES behavior with fishtank-specific functions.
+    injectFishtankOpenglesFuncs(isSwiftshader);
 }
 
 /**

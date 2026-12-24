@@ -54,8 +54,8 @@ static int nearestPOT(int value) {
 
 GLWidget::GLWidget(QWidget* parent) :
         QWidget(parent),
-        mEGL((const EGLDispatch*)android_getEGLDispatch()),
-        mGLES2((const GLESv2Dispatch*)android_getGLESv2Dispatch()),
+        mEGL(nullptr),
+        mGLES2(nullptr),
         mEGLState(nullptr),
         mValid(false),
         mEnableAA(false) {
@@ -80,11 +80,6 @@ void GLWidget::handleScreenChange(QScreen*) {
 }
 
 bool GLWidget::ensureInit() {
-    // If an error occured when loading the EGL/GLESv2 libraries, return false.
-    if (!mEGL || !mGLES2) {
-        return false;
-    }
-
     // If already initialized, return mValid to indicate if an error occured.
     if (mEGLState) {
         return mValid;
@@ -93,6 +88,18 @@ bool GLWidget::ensureInit() {
     // On macOS, creating a surface for a hidden widget often succeeds but
     // never actually renders to the screen. Force visibility check here.
     if (!isVisible() || visibleRegion().isNull()) {
+        return false;
+    }
+
+    // Asking for the tables can load the host's graphics driver. The extended
+    // controls create these widgets long before anybody looks at them.
+    if (!mEGL || !mGLES2) {
+        mEGL = (const EGLDispatch*)android_getEGLDispatch();
+        mGLES2 = (const GLESv2Dispatch*)android_getGLESv2Dispatch();
+    }
+
+    // If an error occured when loading the EGL/GLESv2 libraries, return false.
+    if (!mEGL || !mGLES2) {
         return false;
     }
 

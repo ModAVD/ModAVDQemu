@@ -31,10 +31,12 @@ using namespace android::emulation;
 
 namespace {
 
+static int sDispatchRequests = 0;
+
 static struct AndroidOpenglesFuncs sTestFuncs = {
     .getVirtioGpuOps = []() -> struct AndroidVirtioGpuOps* { return nullptr; },
-    .getEGLDispatch = []() -> const void* { return (const void*)LazyLoadedEGLDispatch::get(); },
-    .getGLESv2Dispatch = []() -> const void* { return (const void*)LazyLoadedGLESv2Dispatch::get(); },
+    .getEGLDispatch = []() -> const void* { ++sDispatchRequests; return (const void*)LazyLoadedEGLDispatch::get(); },
+    .getGLESv2Dispatch = []() -> const void* { ++sDispatchRequests; return (const void*)LazyLoadedGLESv2Dispatch::get(); },
 };
 
 class MockConsoleFactory : public AndroidConsoleFactory {
@@ -98,6 +100,27 @@ TEST_F(GLWidgetTest, AlwaysUsePbufferInitialization) {
     fprintf(stderr, "ensureInit returned %d\n", success);
     EXPECT_TRUE(success);
     EXPECT_TRUE(widget->mInitCalled);
+}
+
+// Getting the tables can load the host's graphics driver, so a widget that is
+// never looked at must not ask for them.
+TEST_F(GLWidgetTest, AsksForTheTablesWhenItRenders) {
+    sDispatchRequests = 0;
+    {
+        TestGLWidget unseen;
+        unseen.resize(100, 100);
+        EXPECT_FALSE(unseen.ensureInit());
+        EXPECT_FALSE(unseen.makeContextCurrent());
+    }
+    EXPECT_EQ(0, sDispatchRequests);
+
+    TestGLWidget seen;
+    seen.resize(100, 100);
+    seen.show();
+    EXPECT_TRUE(seen.ensureInit());
+    EXPECT_EQ(2, sDispatchRequests);
+    seen.renderFrame();
+    EXPECT_EQ(2, sDispatchRequests);
 }
 
 TEST_F(GLWidgetTest, PbufferRendering) {

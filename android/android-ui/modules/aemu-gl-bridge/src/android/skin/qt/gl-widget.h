@@ -62,7 +62,8 @@ private slots:
 
 protected:
     // Dispatch tables for EGL and GLESv2 APIs. Note that these will be nullptr
-    // if there was a problem when loading the host libraries.
+    // until the widget first renders, and stay nullptr if there was a problem
+    // when loading the host libraries.
     const gfxstream::host::gl::EGLDispatch* mEGL;
     const gfxstream::host::gl::GLESv2Dispatch* mGLES2;
 

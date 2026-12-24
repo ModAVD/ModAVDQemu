@@ -64,8 +64,30 @@ static void onGuestGraphicsProcessCreate(uint64_t puid) {}
 static void cleanupProcGLObjects(uint64_t puid) {}
 static void waitForOpenglesProcessCleanup(void) {}
 static struct AndroidVirtioGpuOps* getVirtioGpuOps(void) { return nullptr; }
-static const void* getEGLDispatch(void) { return (const void*)LazyLoadedEGLDispatch::get(); }
-static const void* getGLESv2Dispatch(void) { return (const void*)LazyLoadedGLESv2Dispatch::get(); }
+
+static bool sEglOnEgl = false;
+
+// The EGL table, ready for use. eglUseOsEglApi() loads the host's graphics
+// driver and makes a first context, which takes 0.1 to 0.2 s, and only the 3D
+// widgets and the windows of extra displays draw with it. So it waits for the
+// first of them to ask; they are widgets, so that is on the UI thread.
+static const EGLDispatch* configuredEGLDispatch() {
+    static const EGLDispatch* const sEgl = [] {
+        const EGLDispatch* egl = LazyLoadedEGLDispatch::get();
+        if (egl && egl->eglUseOsEglApi) {
+            LOG(INFO) << "Configuring EGL-on-EGL: " << (sEglOnEgl ? "on" : "off");
+            egl->eglUseOsEglApi(sEglOnEgl ? EGL_TRUE : EGL_FALSE, EGL_FALSE);
+        }
+        return egl;
+    }();
+    return sEgl;
+}
+
+static const void* getEGLDispatch(void) { return (const void*)configuredEGLDispatch(); }
+static const void* getGLESv2Dispatch(void) {
+    configuredEGLDispatch();
+    return (const void*)LazyLoadedGLESv2Dispatch::get();
+}
 static void setVsyncHz(int vsyncHz) {}
 static void setOpenglesDisplayConfigs(int configId, int w, int h, int dpiX, int dpiY) {}
 static void setOpenglesDisplayActiveConfig(int configId) {}
@@ -116,7 +138,8 @@ static struct AndroidOpenglesFuncs sFishtankFuncs = {
 };
 
 extern "C" {
-void injectFishtankOpenglesFuncs() {
+void injectFishtankOpenglesFuncs(bool eglOnEgl) {
+    sEglOnEgl = eglOnEgl;
     android_setOpenglesFuncs(&sFishtankFuncs);
 }
 }

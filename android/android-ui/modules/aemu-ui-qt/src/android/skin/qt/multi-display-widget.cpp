@@ -228,6 +228,10 @@ bool MultiDisplayWidget::initGL() {
 }
 
 void MultiDisplayWidget::clearGL() {
+    // Never rendered.
+    if (!mGLES2) {
+        return;
+    }
     mGLES2->glUseProgram(0);
     mGLES2->glDeleteProgram(mProgram);
     mProgram = 0;
