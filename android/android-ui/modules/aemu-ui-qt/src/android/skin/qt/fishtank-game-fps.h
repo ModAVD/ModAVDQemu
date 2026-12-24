@@ -38,6 +38,12 @@ public:
 
     bool enabled() const { return mEnabled; }
 
+    // No rate comes in while the picture stream is paused.
+    void setPaused(bool paused) {
+        mPaused = paused;
+        reconcile();
+    }
+
     void toggle() {
         mEnabled = !mEnabled;
         if (mEnabled) {
@@ -97,7 +103,8 @@ protected:
 
 private:
     void reconcile() {
-        setRunning(mEnabled && mScreen->isVisible() && !mScreen->window()->isMinimized());
+        setRunning(mEnabled && !mPaused && mScreen->isVisible() &&
+                   !mScreen->window()->isMinimized());
     }
 
     void setRunning(bool value) {
@@ -150,6 +157,7 @@ private:
     QRect mBadgeRect;
     int mRate = guest_present_fps_wire::kUnknownRate;
     bool mEnabled = false;
+    bool mPaused = false;
     bool mRunning = false;
     const bool mChinese = QLocale().language() == QLocale::Chinese;
 };

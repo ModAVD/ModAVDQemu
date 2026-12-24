@@ -3889,6 +3889,9 @@ void EmulatorQtWindow::updateStreamPaused() {
 #endif
         mStreamer->setPaused(unseen);
     }
+    if (mGameFps) {
+        mGameFps->setPaused(unseen);
+    }
 }
 
 void EmulatorQtWindow::slot_horizontalScrollChanged(int value) {
