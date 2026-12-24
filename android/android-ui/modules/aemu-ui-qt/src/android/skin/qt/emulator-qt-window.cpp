@@ -11,6 +11,11 @@
  */
 
 #include "android/skin/qt/emulator-qt-window.h"
+#ifdef _WIN32
+#include "android/skin/qt/fishtank-presentation.h"
+#include "android/skin/qt/lean-display-rotation.h"
+#include "android/skin/qt/lean-title-bar.h"
+#endif
 
 #include "aemu/base/Optional.h"
 #include "aemu/base/async/ThreadLooper.h"
@@ -108,6 +113,7 @@
 #include <QCursor>
 #include <QElapsedTimer>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFontMetrics>
 #include <QGuiApplication>
 #include <QIcon>
@@ -977,9 +983,14 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
                     const int adbPort = decoupledAdbServerPort();
                     actions.adbServerPort = [adbPort] { return adbPort; };
                 }
-                // The display rotation the rotate button set would be the
-                // next boot's start (ModAVD#225): put it back first.
+                // Managed Next windows save the user's new preference. Only
+                // restore a rotation that was meant for this boot (#225).
                 actions.beforeSync = [this] {
+#ifdef _WIN32
+                    if (mFishtankView && !qEnvironmentVariableIsEmpty("MODAVD_CLI")) {
+                        return std::vector<std::string>{};
+                    }
+#endif
                     return android::lean_title_bar::resetUserRotationWords(
                             mLeanGuestUserRotation, mInitialOrientation);
                 };
@@ -1246,28 +1257,9 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
             queueSkinEvent(std::move(event));
         };
         output.nativeUp = [this](int id, QPointF position) {
-            auto event = createSkinEvent(kEventTouchEnd);
-            auto& point = event.u.multi_touch_point;
-            point.id = id;
-            point.x = qRound(position.x());
-            point.y = qRound(position.y());
-            const auto global = mapToGlobal(position.toPoint());
-            point.x_global = global.x();
-            point.y_global = global.y();
-            point.display_id = 0;
-            point.pressure = 0;
-            point.skip_sync = false;
-            queueSkinEvent(std::move(event));
+            releaseNativeTouch(id, position);
         };
-        output.nativePenUp = [this] {
-            auto event = mLastKeymapPen;
-            event.type = kEventPenRelease;
-            event.u.pen.pressure = 0;
-            event.u.pen.button_pressed = false;
-            event.u.pen.skip_sync = false;
-            mPenTouchState = TouchState::NOT_TOUCHING;
-            queueSkinEvent(std::move(event));
-        };
+        output.nativePenUp = [this] { releaseNativePen(); };
         if (paired) output.snapshot = modavd::keymap::requestSnapshot;
         output.changed = [this, paired] {
             if (paired) reportKeymapCapabilities();
@@ -2254,8 +2246,16 @@ void EmulatorQtWindow::maskWindowFrame() {
 }
 
 void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
+#ifdef _WIN32
+    const int turns = mFishtankView ? mFishtankView->turns : 0;
+#endif
     QPainter painter(this);
-    const auto r = (mBackingSurface && mDeviceGeometry.isValid()) ? mDeviceGeometry : contentsRect();
+    auto r = (mBackingSurface && mDeviceGeometry.isValid()) ? mDeviceGeometry : contentsRect();
+#ifdef _WIN32
+    if (attachedToRunningGuest() && hasPortraitBootFrame() && !mFishtankView->fresh) {
+        r = contentsRect();
+    }
+#endif
     // The guest screen is placed in pixels of the device that is painted. With 125 % scaling the
     // painter's own units are 1.25 pixels, and Qt then draws an image pixel by pixel, which takes
     // much longer than copying its rows, even if nothing is left to scale.
@@ -2274,20 +2274,23 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
         QPointF topLeft = target.topLeft();
 #ifdef _WIN32
         if (mStreamer && !pixelSize.isEmpty()) {
-            // The guest's rotation notification can resize the window before
-            // the screenshot stream delivers a frame in the new orientation.
-            // Keep the old frame proportional until the stream catches up.
-            const QSize frame = mGuestScreen.frameSize();
-            if ((frame.width() > frame.height() && pixelSize.width() < pixelSize.height()) ||
-                (frame.width() < frame.height() && pixelSize.width() > pixelSize.height())) {
-                drawSize = frame.scaled(pixelSize, Qt::KeepAspectRatio);
+            const QSize frame = fishtank::turned(mGuestScreen.frameSize(), turns);
+            const QSize fit = frame.scaled(pixelSize, Qt::KeepAspectRatio);
+            if (pixelSize.width() - fit.width() > 1 ||
+                pixelSize.height() - fit.height() > 1) {
+                drawSize = fit;
                 topLeft += QPointF((pixelSize.width() - drawSize.width()) / 2.0,
                                    (pixelSize.height() - drawSize.height()) / 2.0);
             }
+            drawSize = fishtank::turned(drawSize, turns);
         }
 #endif
         guestScreen = &mGuestScreen.scaledTo(drawSize, 1.0);
-        guestPixels = QRect(QPoint(qRound(topLeft.x()), qRound(topLeft.y())), guestScreen->size());
+        QSize shownSize = guestScreen->size();
+#ifdef _WIN32
+        shownSize = fishtank::turned(shownSize, turns);
+#endif
+        guestPixels = QRect(QPoint(qRound(topLeft.x()), qRound(topLeft.y())), shownSize);
     }
 
     // Nothing shows through the guest screen, so the rest is only painted around it. That is
@@ -2322,8 +2325,23 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
     }
     if (guestScreen) {
         painter.save();
-        painter.setWorldTransform(inPixels);
-        painter.drawImage(guestPixels.topLeft(), *guestScreen);
+#ifdef _WIN32
+        if (mFishtankView) {
+            painter.setWorldTransform(fishtank::toDisplay(guestPixels, turns) * inPixels);
+            painter.drawImage(QPoint(), *guestScreen);
+            auto& view = *mFishtankView;
+            // The skin already maps guest coordinates. Do not apply the
+            // painter's rotation a second time, or hit bars around old frames.
+            const QRect area = view.hitArea(inPixels.mapRect(guestPixels), r,
+                    android::lean_title_bar::guestUserRotation(mOrientation));
+            if (area != view.content && view.content.isValid()) invalidateFishtankInput();
+            view.content = area;
+        } else
+#endif
+        {
+            painter.setWorldTransform(inPixels);
+            painter.drawImage(guestPixels.topLeft(), *guestScreen);
+        }
         painter.restore();
         if (mScreenMaskChanged) {
             updateScreenMask();
@@ -2411,6 +2429,27 @@ void EmulatorQtWindow::initializeStreamer(std::string_view shm_handle,
             ? std::make_shared<std::atomic<int>>(guest_present_fps_wire::kUnknownRate)
             : nullptr;
     if (fps) mGameFps = std::make_unique<FishtankGameFps>(this, fps);
+#ifdef _WIN32
+    // Without a private adb observer use the original inline stream and
+    // skin input path. No observer would ever enable a guarded viewport.
+    auto* observer = isDecoupledClient() && transport_type == StreamTransport::Standard
+            ? getAdbInterface() : nullptr;
+    const auto adb = observer ? QString::fromStdString(observer->adbPath()) : QString();
+    if (observer && QFileInfo(adb).isExecutable() && !observer->serialString().empty() &&
+        !adbServerPort().empty()) {
+        mFishtankView = std::make_unique<FishtankView>();
+        mFishtankView->attached = attachedLeanDisplay(adb, QString::fromStdString(adbServerPort()),
+                QString::fromStdString(observer->serialString()));
+        mFishtankView->refresh.setSingleShot(true);
+        connect(&mFishtankView->refresh, &QTimer::timeout,
+                this, &EmulatorQtWindow::sampleFishtankLayout);
+        // The lean title bar starts observation after boot sync. With the
+        // full toolbar we have the same stream, but no rotate control.
+        if (!ToolWindow::inWindowNav()) {
+            QTimer::singleShot(0, mToolWindow, &ToolWindow::watchGuestRotation);
+        }
+    }
+#endif
     mStreamer = std::make_unique<SharedStreamEmulator>(
             shm_handle,
             [this, transport_type, fps](const Image* image) {
@@ -2422,6 +2461,14 @@ void EmulatorQtWindow::initializeStreamer(std::string_view shm_handle,
                         fps->store(*rate, std::memory_order_relaxed);
                     }
                 }
+#ifdef _WIN32
+                if (!image && mFishtankView) {
+                    mFishtankView->pending.disconnect();
+                    QMetaObject::invokeMethod(this, [this] {
+                        if (mFishtankView && !mFishtankView->connected()) resetFishtankLayout();
+                    }, Qt::QueuedConnection);
+                }
+#endif
                 if (!image || !image->has_format()) {
                     return;
                 }
@@ -2468,8 +2515,110 @@ void EmulatorQtWindow::initializeStreamer(std::string_view shm_handle,
             },
             // 0 × 0 取当前方向的原图，窗口缩放只在客户端做。
             0, 0, transport_type, nullptr, 0, bool(fps));
+#ifdef _WIN32
+    if (mFishtankView) {
+        const auto* hw = getConsoleAgents()->settings->hw();
+        const auto capacity = SharedStreamEmulator::rgb888BufferSize(
+                hw->hw_lcd_width, hw->hw_lcd_height);
+        mStreamer->enableRgbSlots(capacity, [this](Image* image, std::shared_ptr<fishtank::RgbSlots> mapping) {
+            const auto& f = image->format();
+            if (f.display() == 0 && f.has_rotation() && f.format() == ImageFormat::RGB888 &&
+                mFishtankView->pending.push(f.width(), f.height(),
+                        static_cast<int>(f.rotation().rotation()), image->timestampus(),
+                        image->mutable_image(), std::move(mapping))) {
+                QMetaObject::invokeMethod(this, &EmulatorQtWindow::updateFishtankFrame,
+                                          Qt::QueuedConnection);
+            }
+        });
+    }
+#endif
     mStreamer->startStream();
 }
+
+#ifdef _WIN32
+void EmulatorQtWindow::updateFishtankFrame() {
+    auto& view = *mFishtankView;
+    const uint64_t previous = view.current.stream;
+    if (!view.pending.take(&view.current) || !view.connected()) return;
+    if (view.current.stream != previous) resetFishtankLayout();
+    if (view.display == kDisplayTurning) return;
+    if (view.display >= 0 && !view.accepts(view.current.captured)) {
+        if (view.needsNewClockSample(fishtank::captureTime())) resetFishtankLayout();
+        return;
+    }
+    if (!view.current.install(mGuestScreen)) return;
+    // During adb reconnect, keep presenting at the last applied angle.
+    // Coordinates stay disabled until a new snapshot confirms the viewport.
+    const int target = view.display >= 0 ? view.display :
+            mFollowGuestRotation ? android::lean_title_bar::guestUserRotation(mOrientation)
+                                 : view.attached;
+    presentFishtankFrame(target < 0 ? 0 : fishtank::correction(target, view.current.rotation));
+}
+
+void EmulatorQtWindow::presentFishtankFrame(int turns) {
+    auto& view = *mFishtankView;
+    view.turns = turns;
+    if (view.display >= 0 && !view.fresh) {
+        // Change the window only once we own pixels for the new layout.
+        // A still screen and a live stream follow exactly the same path.
+        view.refresh.stop();
+        view.fresh = true;
+        applyGuestRotation(static_cast<SkinRotation>((4 - view.display) % 4));
+    }
+    update();
+}
+
+void EmulatorQtWindow::lostGuestRotation(int reason) {
+    if (!mFishtankView || mFishtankView->display == reason) return;
+    mFishtankView->display = reason;
+    resetFishtankLayout();
+}
+
+void EmulatorQtWindow::resetFishtankLayout() {
+    auto& view = *mFishtankView;
+    invalidateFishtankInput();
+    view.invalidate();
+    if (view.connected() && view.display >= 0) view.refresh.start(0);
+}
+
+void EmulatorQtWindow::sampleFishtankLayout() {
+    auto& view = *mFishtankView;
+    if (!view.connected() || view.display < 0 || view.fresh || view.sampling) return;
+    auto* adb = getAdbInterface();
+    const auto port = adbServerPort();
+    if (!adb || adb->serialString().empty() || port.empty()) return;
+    view.sampling = true;
+    const bool capture = view.after != 0;
+    sampleLeanDisplay(this, QString::fromStdString(adb->adbPath()),
+                      QString::fromStdString(port), QString::fromStdString(adb->serialString()),
+                      capture, [this, revision = view.revision, capture](int display, const QImage& shot) {
+        auto& view = *mFishtankView;
+        view.sampling = false;
+        if (!view.connected() || view.display < 0 || view.fresh) return;
+        if (revision != view.revision) {
+            view.refresh.start(0);
+        } else if (display < 0 || (capture && shot.isNull())) {
+            if (++view.failures == 4) {
+                showLeanNotice(leanText("Waiting for the Android display", "正在等待安卓画面"));
+            }
+            view.refresh.start(std::min(view.failures, 10) * 200);
+        } else if (display != view.display) {
+            followGuestRotation(static_cast<SkinRotation>((4 - display) % 4));
+        } else if (!capture) {
+            // A cached frame can be redelivered with a different rotation
+            // and the same capture time. Wait for a post-viewport capture.
+            view.after = fishtank::captureTime();
+            view.refresh.start(150);
+        } else {
+            // No new frame (e.g. a still desktop on attach). screencap is
+            // already in display coordinates. Discard earlier stream frames.
+            view.after = fishtank::captureTime();
+            mGuestScreen.setFrame(shot);
+            presentFishtankFrame(0);
+        }
+    });
+}
+#endif
 
 void EmulatorQtWindow::slot_updateGuestScreen(const QImage& frame) {
     // This code runs safely on the UI thread.
@@ -2602,18 +2751,35 @@ void EmulatorQtWindow::handleTouchPoints(const QTouchEvent& touch,
             default: continue;
         }
         int id = elem.id();
+        QPointF position = elem.position();
+        QPointF global = elem.globalPosition();
+#ifdef _WIN32
+        if (displayId == 0 && mFishtankView) {
+            auto& view = *mFishtankView;
+            if (!view.ready()) continue;
+            if (phase == ModavdKeymap::Touch::Down && !view.contains(position.toPoint())) continue;
+            const QPointF clipped = view.clipped(position);
+            global += clipped - position;
+            position = clipped;
+            if (!mKeymap) {
+                const auto owned = view.unmapped.touch(device, id, phase, position);
+                if (!owned) continue;
+                id = *owned;
+            }
+        }
+#endif
         if (mKeymap && displayId == 0) {
-            auto owned = mKeymap->nativeTouch(device, id, phase, elem.position());
+            auto owned = mKeymap->nativeTouch(device, id, phase, position);
             if (!owned) continue;
             id = *owned;
         }
 
         auto event = createSkinEvent(type);
         auto& p = event.u.multi_touch_point;
-        p.x = elem.position().x();
-        p.y = elem.position().y();
-        p.x_global = elem.globalPosition().x();
-        p.y_global = elem.globalPosition().y();
+        p.x = position.x();
+        p.y = position.y();
+        p.x_global = global.x();
+        p.y_global = global.y();
         p.id = id;
         p.pressure = int(elem.pressure() * MTS_PRESSURE_RANGE_MAX);
         p.touch_minor = std::min(elem.ellipseDiameters().height(), elem.ellipseDiameters().width());
@@ -2632,6 +2798,9 @@ bool EmulatorQtWindow::event(QEvent* ev) {
         switch (ev->type()) {
             case QEvent::Hide:
             case QEvent::WindowDeactivate:
+#ifdef _WIN32
+                if (mFishtankView) break;  // The viewport cancels all sources together below.
+#endif
                 mKeymap->inputLost();
                 break;
             case QEvent::ContextMenu:
@@ -2659,9 +2828,15 @@ bool EmulatorQtWindow::event(QEvent* ev) {
                 int mods = (qtMods.testFlag(Qt::ShiftModifier) ? ModavdKeymap::Shift : 0) |
                            (qtMods.testFlag(Qt::ControlModifier) ? ModavdKeymap::Control : 0) |
                            (qtMods.testFlag(Qt::AltModifier) ? ModavdKeymap::Alt : 0);
+                // Only start a binding over the painted picture. An existing
+                // owner must see its release even after dragging into a bar.
+                const QPoint pos = mouse->position().toPoint();
+                bool inside = keymapContentRect().contains(pos);
+#ifdef _WIN32
+                if (mFishtankView) inside = inside && mFishtankView->contains(pos);
+#endif
                 const bool used = mKeymap->input(-int(mouse->button()), code, mods, down,
-                    false, keymapContentRect().contains(mouse->position().toPoint()),
-                    qtMods.testFlag(Qt::MetaModifier));
+                    false, inside, qtMods.testFlag(Qt::MetaModifier));
                 if (down && mouse->button() == Qt::RightButton) mKeymapSuppressMenu = used;
                 if (used) return true;
                 break;
@@ -2675,6 +2850,9 @@ bool EmulatorQtWindow::event(QEvent* ev) {
             default: break;
         }
     }
+#ifdef _WIN32
+    if (mFishtankView && filterFishtankInput(ev)) return true;
+#endif
     if (ev->type() == QEvent::TouchBegin || ev->type() == QEvent::TouchUpdate ||
         ev->type() == QEvent::TouchEnd || ev->type() == QEvent::TouchCancel) {
         QTouchEvent* touchEvent = static_cast<QTouchEvent*>(ev);
@@ -2688,6 +2866,12 @@ bool EmulatorQtWindow::event(QEvent* ev) {
                             reinterpret_cast<quintptr>(touchEvent->pointingDevice()));
                     return true;
                 }
+#ifdef _WIN32
+                if (mFishtankView) {
+                    cancelUnmappedTouches(reinterpret_cast<quintptr>(touchEvent->pointingDevice()));
+                    return true;
+                }
+#endif
                 return QFrame::event(ev);
             }
             handleTouchPoints(*touchEvent);
@@ -3173,6 +3357,12 @@ void EmulatorQtWindow::slot_setDeviceGeometry(QRect rect,
                                               QSemaphore* semaphore) {
     QSemaphoreReleaser semReleaser(semaphore);
     if (rect == mDeviceGeometry) return;
+#ifdef _WIN32
+    if (mFishtankView) {
+        invalidateFishtankInput();
+        update();
+    }
+#endif
     mDeviceGeometry = rect;
     if (mKeymap) emit keymapStatusChanged();
 }
@@ -3336,6 +3526,14 @@ void EmulatorQtWindow::slot_showWindow(SkinSurface* surface,
         recenterFocusPoint();
     } else if (!mNextIsZoom) {
         resizeContainerForGuest(rect.size(), guestBefore);
+#ifdef _WIN32
+        // On attach the skin can still be wide for one event-loop turn.
+        // Paint into the reserved portrait viewport, not the clipped left
+        // edge of a landscape widget. Input still waits for the skin.
+        if (attachedToRunningGuest() && hasPortraitBootFrame() && !mFishtankView->fresh) {
+            setFixedSize(mContainer.guestAreaSize());
+        }
+#endif
     }
     mNextIsZoom = false;
 
@@ -3381,9 +3579,19 @@ void EmulatorQtWindow::resizeContainerForGuest(const QSize& guest,
     // the final portrait frame from the very first show (#421).
     // A Fishtank window may instead be attaching to an already running guest.
     // Only a guest that is still booting should reserve the saved portrait size.
-    if (guest.width() > guest.height() && startsInPortrait() &&
-        (!getConsoleAgents()->settings->android_cmdLineOptions()->grpc_ui ||
-         fishtankBootInProgress())) {
+    bool portrait = false;
+#ifdef _WIN32
+    if (attachedToRunningGuest()) {
+        portrait = mFirstShowWindowCall && mContainer.letterboxes() &&
+                   (mFishtankView->attached & 1);
+    } else
+#endif
+    {
+        portrait = startsInPortrait() &&
+                   (!getConsoleAgents()->settings->android_cmdLineOptions()->grpc_ui ||
+                    fishtankBootInProgress());
+    }
+    if (guest.width() > guest.height() && portrait) {
         // The skin restores x/y after showing the window. Fit to that
         // screen before the first show too, so the frame need not jump.
         const QPoint origin = savedWindowPosition();
@@ -3589,7 +3797,14 @@ void EmulatorQtWindow::hideEvent(QHideEvent*) {
 // changes lead here, too.
 void EmulatorQtWindow::updateStreamPaused() {
     if (mStreamer) {
-        mStreamer->setPaused(mGuestHidden || window()->isMinimized());
+        const bool pause = mGuestHidden || window()->isMinimized();
+#ifdef _WIN32
+        if (mFishtankView && pause != mFishtankView->paused) {
+            mFishtankView->paused = pause;
+            resetFishtankLayout();
+        }
+#endif
+        mStreamer->setPaused(pause);
     }
 }
 
@@ -4050,6 +4265,15 @@ void EmulatorQtWindow::handleMouseEvent(SkinEventType type,
                                         const QPointF& gPosF,
                                         bool skipSync,
                                         bool sendRelativeMouseCoordinates) {
+#ifdef _WIN32
+    // VirtioMouse bypasses the touch translation state. Keep track of the
+    // buttons actually sent so a reset releases the right button(s) once.
+    if (mFishtankView) {
+        const unsigned mask = 1u << button;
+        if (type == kEventMouseButtonDown) mFishtankView->mouseButtons |= mask;
+        if (type == kEventMouseButtonUp) mFishtankView->mouseButtons &= ~mask;
+    }
+#endif
     if (button == kMouseButtonRight) {
         const bool shouldTranslateMouseClickToTouch =
                 (!feature_is_enabled(kFeature_VirtioMouse) &&
@@ -4067,6 +4291,14 @@ void EmulatorQtWindow::handleMouseEvent(SkinEventType type,
 
     QPoint pos((int)posF.x(), (int)posF.y());
     QPoint gPos((int)gPosF.x(), (int)gPosF.y());
+#ifdef _WIN32
+    if (mFishtankView && mFishtankView->ready() && !sendRelativeMouseCoordinates &&
+        (type == kEventMouseMotion || type == kEventMouseButtonUp)) {
+        const auto clipped = mFishtankView->clipped(pos).toPoint();
+        gPos += clipped - pos;
+        pos = clipped;
+    }
+#endif
     if (type == kEventMouseButtonDown) {
         mToolWindow->reportMouseButtonDown();
     }
@@ -4093,11 +4325,13 @@ void EmulatorQtWindow::handleMouseEvent(SkinEventType type,
 void EmulatorQtWindow::handlePenEvent(SkinEventType type,
                                       const QTabletEvent* event,
                                       bool skipSync) {
-    if (mKeymap) {
-        const auto phase = type == kEventPenPress ? ModavdKeymap::Touch::Down :
-                type == kEventPenRelease ? ModavdKeymap::Touch::Up : ModavdKeymap::Touch::Move;
-        if (!mKeymap->nativePen(phase, event->pressure() > 0 || event->buttons() != Qt::NoButton)) return;
-    }
+    const auto phase = type == kEventPenPress ? ModavdKeymap::Touch::Down :
+            type == kEventPenRelease ? ModavdKeymap::Touch::Up : ModavdKeymap::Touch::Move;
+    const bool contact = event->pressure() > 0 || event->buttons() != Qt::NoButton;
+    if (mKeymap && !mKeymap->nativePen(phase, contact)) return;
+#ifdef _WIN32
+    if (!mKeymap && mFishtankView && !mFishtankView->unmapped.pen(phase, contact)) return;
+#endif
     SkinEvent skin_event = createSkinEvent(type);
     skin_event.u.pen.tracking_id = event->uniqueId();
     skin_event.u.pen.pressure =
@@ -4108,12 +4342,17 @@ void EmulatorQtWindow::handlePenEvent(SkinEventType type,
             ((event->buttons() & Qt::RightButton) == Qt::RightButton);
     skin_event.u.pen.rubber_pointer =
             (event->pointerType() == QPointingDevice::PointerType::Eraser);
-    skin_event.u.pen.x = event->pos().x();
-    skin_event.u.pen.y = event->pos().y();
-    skin_event.u.pen.x_global = event->globalPos().x();
-    skin_event.u.pen.y_global = event->globalPos().y();
+    auto pos = event->pos();
+#ifdef _WIN32
+    if (mFishtankView && mFishtankView->ready()) pos = mFishtankView->clipped(pos).toPoint();
+#endif
+    const auto global = event->globalPos() + (pos - event->pos());
+    skin_event.u.pen.x = pos.x();
+    skin_event.u.pen.y = pos.y();
+    skin_event.u.pen.x_global = global.x();
+    skin_event.u.pen.y_global = global.y();
     skin_event.u.pen.skip_sync = skipSync;
-    if (mKeymap) mLastKeymapPen = skin_event;
+    mLastNativePen = skin_event;
 
     queueSkinEvent(std::move(skin_event));
 }
@@ -4864,7 +5103,8 @@ bool EmulatorQtWindow::routeKeymapScan(int scan, bool down, bool repeat, bool ta
         }
     }
     return mKeymap->input(scan, code, mods, down, repeat,
-                          target && isActiveWindow() && !mMouseGrabbed &&
+                          target && (!mFishtankView || mFishtankView->ready()) &&
+                          isActiveWindow() && !mMouseGrabbed &&
                           !mShouldShowSnapshotModalOverlay, reserved, otherHeld);
 #else
     return false;
@@ -5385,6 +5625,106 @@ public:
     N swiped() const { return mMotion.get(mTick); }
 };
 
+#ifdef _WIN32
+void EmulatorQtWindow::releaseNativeTouch(int id, QPointF position) {
+    auto event = createSkinEvent(kEventTouchEnd);
+    auto& point = event.u.multi_touch_point;
+    point.id = id;
+    point.x = qRound(position.x());
+    point.y = qRound(position.y());
+    const auto global = mapToGlobal(position.toPoint());
+    point.x_global = global.x();
+    point.y_global = global.y();
+    point.display_id = 0;
+    point.pressure = 0;
+    point.skip_sync = false;
+    queueSkinEvent(std::move(event));
+}
+
+void EmulatorQtWindow::releaseNativePen() {
+    auto event = mLastNativePen;
+    event.type = kEventPenRelease;
+    event.u.pen.pressure = 0;
+    event.u.pen.button_pressed = false;
+    event.u.pen.skip_sync = false;
+    mPenTouchState = TouchState::NOT_TOUCHING;
+    queueSkinEvent(std::move(event));
+}
+
+void EmulatorQtWindow::cancelUnmappedTouches(std::optional<quintptr> device) {
+    mFishtankView->unmapped.cancelTouches(device, [this](int id, QPointF pos) {
+        releaseNativeTouch(id, pos);
+    });
+}
+
+void EmulatorQtWindow::invalidateFishtankInput() {
+    if (mKeymap) mKeymap->inputLost();
+    else {
+        cancelUnmappedTouches({});
+        if (mFishtankView->unmapped.pen(ModavdNativeContacts::Touch::Up, false)) releaseNativePen();
+    }
+    if (mSwipeGesture) {
+        mWheelScrollTimer.stop();
+        auto gesture = std::move(mSwipeGesture);
+        handleMouseEvent(kEventMouseButtonUp, kMouseButtonLeft, gesture->point(), {});
+    }
+    mPenTouchState = TouchState::NOT_TOUCHING;
+    mMouseTouchState = TouchState::NOT_TOUCHING;
+    for (auto button : {kMouseButtonLeft, kMouseButtonMiddle, kMouseButtonRight}) {
+        if (mFishtankView->mouseButtons & (1u << button)) {
+            handleMouseEvent(kEventMouseButtonUp, button, mPrevMousePosition,
+                             mapToGlobal(mPrevMousePosition));
+        }
+    }
+    mFishtankView->content = {};
+}
+
+bool EmulatorQtWindow::filterFishtankInput(QEvent* event) {
+    const auto& view = *mFishtankView;
+    const auto outside = [&view](QPointF p) {
+        return !view.contains(p.toPoint());
+    };
+    switch (event->type()) {
+        case QEvent::Hide:
+        case QEvent::WindowDeactivate:
+        case QEvent::Resize:
+        case QEvent::ScreenChangeInternal:
+            invalidateFishtankInput();
+            if (event->type() == QEvent::WindowDeactivate) update();
+            return false;
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonDblClick:
+        case QEvent::MouseButtonRelease:
+        case QEvent::MouseMove: {
+            const auto* e = static_cast<QMouseEvent*>(event);
+            if (!outside(e->position())) return false;
+            if (view.ready() && (view.mouseButtons || mMouseGrabbed) &&
+                (event->type() == QEvent::MouseMove || event->type() == QEvent::MouseButtonRelease)) {
+                return false;
+            }
+            // Right click on a touch-only guest is Back, not a coordinate.
+            if (e->button() == Qt::RightButton && !feature_is_enabled(kFeature_VirtioMouse) &&
+                !feature_is_enabled(kFeature_VirtioTablet)) {
+                handleMouseEvent(event->type() == QEvent::MouseButtonRelease ?
+                                 kEventMouseButtonUp : kEventMouseButtonDown,
+                                 kMouseButtonRight, e->position(), e->globalPosition());
+            }
+            return true;
+        }
+        case QEvent::Wheel:
+            return outside(static_cast<QWheelEvent*>(event)->position());
+        case QEvent::TabletPress:
+            return outside(static_cast<QTabletEvent*>(event)->position());
+        case QEvent::TabletMove:
+        case QEvent::TabletRelease:
+            return !(view.ready() && mPenTouchState == TouchState::TOUCHING) &&
+                   outside(static_cast<QTabletEvent*>(event)->position());
+        default:
+            return false;
+    }
+}
+#endif
+
 void EmulatorQtWindow::wheelEvent(QWheelEvent* event) {
     if (mKeymap && isActiveWindow() &&
         (!event->angleDelta().isNull() || !event->pixelDelta().isNull()) &&
@@ -5887,7 +6227,39 @@ void EmulatorQtWindow::slot_nestedWarningMessageAccepted() {
     }
 }
 
+bool EmulatorQtWindow::attachedToRunningGuest() const {
+#ifdef _WIN32
+    return mFishtankView && mFishtankView->attached >= 0;
+#else
+    return false;
+#endif
+}
+
+int EmulatorQtWindow::preferredRotationTarget() const {
+    // A tall physical canvas turns the opposite way to reach landscape.
+    const int preference = mLeanGuestUserRotation < 0
+            ? int(mInitialOrientation) : mLeanGuestUserRotation;
+    if (preference & 1) return SKIN_ROTATION_0;
+    return EmulatorSkin::getInstance()->isPortrait() ? SKIN_ROTATION_270
+                                                    : SKIN_ROTATION_90;
+}
+
 void EmulatorQtWindow::followGuestRotation(SkinRotation rot) {
+#ifdef _WIN32
+    if (mFishtankView) {
+        const int display = android::lean_title_bar::guestUserRotation(rot);
+        if (mFishtankView->display != display) {
+            mFishtankView->display = display;
+            resetFishtankLayout();
+            update();
+        }
+        return;
+    }
+#endif
+    applyGuestRotation(rot);
+}
+
+void EmulatorQtWindow::applyGuestRotation(SkinRotation rot) {
     const bool firstDisplay = !mFollowGuestRotation;
     mFollowGuestRotation = true;
     if (rot != mOrientation) {
@@ -5908,18 +6280,22 @@ void EmulatorQtWindow::followGuestRotation(SkinRotation rot) {
 void EmulatorQtWindow::rotateSkin(SkinRotation rot) {
     // The virtual sensors report the physical pose. A fixed-orientation app
     // can draw in a different orientation in the lean window.
+#ifdef _WIN32
+    // A physical update can arrive before the first watcher snapshot.
+    if (mFishtankView) return;
+#endif
     if (!mFollowGuestRotation) {
         applySkinRotation(rot);
     }
 }
 
 void EmulatorQtWindow::applySkinRotation(SkinRotation rot) {
-    // Hack. Notify the parent container that we're rotating, so it doesn't
-    // start a regular scaling timer: we know that the scale is correct as
-    // it was correct before the rotation.
+    // The Windows lean frame already fits the guest to its actual area.
+    // A half turn or a maximized turn need not resize the container at all.
+    // Suppressing its next resize would swallow the user's next resize.
     mOrientation = rot;
     mScreenMaskChanged = true;
-    if (!hasPortraitBootFrame()) {
+    if (!hasPortraitBootFrame() && !(isDecoupledClient() && mContainer.letterboxes())) {
         mContainer.prepareForRotation();
     }
 

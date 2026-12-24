@@ -31,23 +31,13 @@ class AdbInterface;
 }  // namespace emulation
 }  // namespace android
 
-// The rotate button's control (ModAVD#225): a click turns the window between
-// landscape and portrait the way the full toolbar's rotate does, and the
-// guest's display rotation with it over adb (`settings put system
-// user_rotation`), since the manager fixes the display to the user rotation
-// and the guest does not follow the sensors. adb runs on the AdbInterface's own
-// thread and talks only to the adb server that -adb-server-port or
-// ANDROID_ADB_SERVER_PORT names, as the volume button's: without one, or
-// without adb, the button is disabled and says why.
+// A click requests landscape or portrait over the same private adb server
+// as the volume button (#225). With no adb or private port, the button is
+// disabled and says why.
 //
-// The button turns between the orientation the window started at
-// (hw.initialOrientation) and the other one. As the guest boots the control
-// sets the display rotation to the start's, which a turn left in Android's
-// settings may have changed (see bootUserRotationArgs()). The window boots in
-// the screen's own shape, upright for the boot animation, and turns to the
-// start once that is over; until then the button is disabled and says so. A click turns
-// the guest first and the window only once the guest has taken it, so the
-// two never part.
+// In the managed standalone window, Android's display may follow a foreground
+// app. Only an accepted click changes the preference; only an observation
+// changes the displayed rotation. Cold boot still primes Android's setting.
 class LeanRotateControl : public QObject {
     Q_OBJECT
 
@@ -55,7 +45,7 @@ public:
     using AdbGetter = std::function<android::emulation::AdbInterface*()>;
     // The SkinRotation a click turns the window to, or -1 when it cannot.
     using TargetGetter = std::function<int()>;
-    // Turns the window to the SkinRotation given.
+    // Begins watching the display on boot, updates the preference on click.
     using WindowRotator = std::function<void(int)>;
     // The SkinRotation the window started at.
     using InitialRotation = std::function<int()>;
@@ -68,7 +58,8 @@ public:
                       TargetGetter target,
                       WindowRotator rotateWindow,
                       InitialRotation initialRotation,
-                      Notice notice);
+                      Notice notice,
+                      bool managed);
 
     ~LeanRotateControl() override;
 
@@ -76,10 +67,11 @@ public:
     // the manager's to talk to; called once the window is up, as the volume
     // control's. Otherwise starts setting the guest's display rotation to the
     // start's, which enables the button once Android has booted.
-    void checkAvailable();
+    void checkAvailable(bool attached);
 
     // The guest's display has turned, by the button or on its own.
-    void displayTurned();
+    void displayTurned(int skinRotation);
+    bool targetPortrait() const;
 
 private:
     void startBootSync();
@@ -110,9 +102,12 @@ private:
     Notice mNotice;
     // There is an adb server of the manager's to talk to.
     bool mAdbUsable = true;
-    // The guest is at the start's display rotation and has booted.
+    // Boot sync finished. The foreground app still owns the displayed angle.
     bool mReady = false;
-    // From a click until the picture has turned.
-    bool mRotating = false;
+    const bool mManaged;
+    int mDisplayed = -1;
+    // A notification can precede the command result or describe a different
+    // app. Do not let either one finish another click.
+    std::optional<int> mRequested;
     QTimer mTurnLimit;
 };

@@ -69,7 +69,8 @@ LeanRotateControl::LeanRotateControl(LeanTitleBar* titleBar,
                                      TargetGetter target,
                                      WindowRotator rotateWindow,
                                      InitialRotation initialRotation,
-                                     Notice notice)
+                                     Notice notice,
+                                     bool managed)
     : QObject(titleBar),
       mTitleBar(titleBar),
       mAdb(std::move(adb)),
@@ -79,7 +80,8 @@ LeanRotateControl::LeanRotateControl(LeanTitleBar* titleBar,
       mTarget(std::move(target)),
       mRotateWindow(std::move(rotateWindow)),
       mInitialRotation(std::move(initialRotation)),
-      mNotice(std::move(notice)) {
+      mNotice(std::move(notice)),
+      mManaged(managed) {
     connect(mTitleBar->rotateButton(), &QPushButton::clicked, this,
             &LeanRotateControl::rotate);
     mTurnLimit.setSingleShot(true);
@@ -134,7 +136,7 @@ void LeanRotateControl::waitForSave() {
     }
 }
 
-void LeanRotateControl::checkAvailable() {
+void LeanRotateControl::checkAvailable(bool attached) {
     if (!mAdbUsable) {
         return;
     }
@@ -145,7 +147,11 @@ void LeanRotateControl::checkAvailable() {
                 false, leanText("adb was not found", "没找到 adb"));
         return;
     }
-    startBootSync();
+    if (attached) {
+        bootSyncDone(true);
+    } else {
+        startBootSync();
+    }
 }
 
 // Android starts at the display rotation the button may have left in its
@@ -158,11 +164,22 @@ void LeanRotateControl::startBootSync() {
         return;
     }
     QPointer<LeanRotateControl> self(this);
+    const int rotation = tb::guestUserRotation(mInitialRotation());
+    auto args = tb::bootUserRotationArgs(rotation);
+    if (mManaged) {
+        // adbd can come up after boot_completed but before the manager
+        // restores the launch preference. Don't act on the previous boot's
+        // lock then, or overwrite a more recent choice on late attach.
+        // Wait for the user lock, never the foreground app's orientation.
+        // Bound the wait in case the manager's setup failed.
+        args.back() = "if [ x$(getprop sys.boot_completed) != x1 ]; then " +
+                      args.back() + "; fi; "
+                      "i=0; until [ \"$(wm user-rotation)\" = 'lock " +
+                      std::to_string(rotation) +
+                      "' ]; do i=$((i+1)); [ $i -lt 15 ] || break; sleep 0.2; done";
+    }
     auto command = adb->runAdbCommand(
-            tb::withAdbServerPort(
-                    mAdbServerPort,
-                    tb::bootUserRotationArgs(
-                            tb::guestUserRotation(mInitialRotation()))),
+            tb::withAdbServerPort(mAdbServerPort, std::move(args)),
             [self](const OptionalAdbCommandResult& result) {
                 const bool success = result && result->exit_code == 0;
                 postToUi(self, [success](LeanRotateControl& control) {
@@ -177,9 +194,8 @@ void LeanRotateControl::startBootSync() {
 
 void LeanRotateControl::bootSyncDone(bool success) {
     if (success) {
-        // The boot animation is over and Android is at the start's display
-        // rotation: the window, booted in the screen's own shape, turns to
-        // the start too (nothing to do for a landscape instance).
+        // Start watching display 0. The foreground app may already have
+        // requested another orientation.
         if (mInitialRotation && mRotateWindow) {
             mRotateWindow(mInitialRotation());
         }
@@ -193,8 +209,12 @@ void LeanRotateControl::bootSyncDone(bool success) {
                        &LeanRotateControl::startBootSync);
 }
 
+bool LeanRotateControl::targetPortrait() const {
+    return EmulatorSkin::getInstance()->isPortrait() != bool(mTarget() & 1);
+}
+
 void LeanRotateControl::rotate() {
-    if (!mReady || mRotating || !mTarget || !mRotateWindow) {
+    if (!mReady || mRequested || !mTarget || !mRotateWindow) {
         return;
     }
     AdbInterface* adb = mAdb ? mAdb() : nullptr;
@@ -217,7 +237,7 @@ void LeanRotateControl::rotate() {
                          (portrait ? "disabled" : "enabled")};
     }
     args = tb::withAdbServerPort(mAdbServerPort, std::move(args));
-    mRotating = true;
+    mRequested = to;
     mTitleBar->setRotating(true);
     QPointer<LeanRotateControl> self(this);
     auto command = adb->runAdbCommand(
@@ -235,36 +255,36 @@ void LeanRotateControl::rotate() {
 }
 
 void LeanRotateControl::guestRotated(int to, bool portrait, bool success) {
-    // The display often turns before the command returns: displayTurned() has
-    // dealt with the click then.
+    if (mRequested != to) return;
     if (!success) {
         dwarning("Rotate button: the guest did not take the display rotation; "
                  "the window stays as it is");
-        if (mRotating) {
-            rotationOver(leanText("The screen did not rotate",
-                                  "没有转过来，画面保持原样"));
-        }
+        rotationOver(leanText("Could not set the screen orientation",
+                              "设置屏幕方向失败"));
         return;
     }
-    if (mRotating) {
+    mRotateWindow(to);
+    if (mDisplayed == to) {
+        rotationOver({});
+    } else {
         mTurnLimit.start(kTurnLimitMs);
     }
-    mRotateWindow(to);
     // Older launchers support rotation for this boot only.
     if (!qEnvironmentVariableIsEmpty("MODAVD_CLI")) {
         save({portrait, tb::guestUserRotation(to)});
     }
 }
 
-void LeanRotateControl::displayTurned() {
-    if (mRotating) {
+void LeanRotateControl::displayTurned(int skinRotation) {
+    mDisplayed = skinRotation;
+    if (mTurnLimit.isActive() && mRequested == mDisplayed) {
         rotationOver({});
     }
 }
 
 void LeanRotateControl::rotationOver(const QString& problem) {
     mTurnLimit.stop();
-    mRotating = false;
+    mRequested.reset();
     mTitleBar->setRotating(false);
     if (!problem.isEmpty() && mNotice) {
         mNotice(problem);
@@ -302,8 +322,8 @@ void LeanRotateControl::saveFinished(bool success) {
     if (!success) {
         dwarning("Rotate button: could not save the instance orientation");
         if (mNotice) {
-            mNotice(leanText("Rotated, but the orientation was not saved",
-                             "屏幕已旋转，实例方向保存失败"));
+            mNotice(leanText("Could not save the screen orientation",
+                             "实例方向保存失败"));
         }
     }
 }

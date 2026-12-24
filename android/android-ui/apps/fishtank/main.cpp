@@ -686,7 +686,9 @@ int main(int argc, char* argv[]) {
 
     startFishtankGrpc(opts);
 
+#ifndef _WIN32
     android::files::TemporaryFile pixels;
+#endif
     EmulatorQtWindow* window = EmulatorQtWindow::getInstance();
     if (window) {
         if (opts->grpc_ui && !opts->qt_hide_window) {
@@ -726,6 +728,11 @@ int main(int argc, char* argv[]) {
         });
     }
     if (!opts->qt_hide_window) {
+#ifdef _WIN32
+        // Negotiate exclusive RGB slots per connection. Older engines
+        // send inline pixels so a reused mapping cannot change under Qt.
+        window->initializeStreamer({}, StreamTransport::Standard);
+#else
         if (!pixels.valid()) {
             LOG(ERROR) << "Failed to create temporary file for screenshot stream";
         } else {
@@ -734,6 +741,7 @@ int main(int argc, char* argv[]) {
             window->initializeStreamer("file:///" + pixels.path(),
                                        StreamTransport::MMAP);
         }
+#endif
     } else {
         LOG(INFO) << "No visible ui, not initializing pixel streamer";
     }

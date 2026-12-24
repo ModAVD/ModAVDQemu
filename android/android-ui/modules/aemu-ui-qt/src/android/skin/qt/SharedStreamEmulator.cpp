@@ -15,11 +15,48 @@
 #include "android/skin/qt/guest-present-fps-wire.h"
 
 #include <algorithm>
+#include <chrono>
 #include <limits>
 
 #include "aemu/base/logging/Log.h"
 #include "android/emulation/control/utils/EmulatorGrcpClient.h"
 #include "emulator_controller.grpc.pb.h"
+
+#ifdef _WIN32
+#include <windows.h>
+
+#include "aemu/base/Uuid.h"
+#include "android/skin/qt/fishtank-rgb.h"
+
+namespace {
+
+// NamedSharedMemory on the engine side adds the SHM_ prefix. A fresh
+// page-file mapping for each connection survives a late server write, but
+// leaves no temporary file when a window closes before the server does.
+std::shared_ptr<fishtank::RgbSlots> createRgbSlots(const std::string& id, size_t capacity) {
+    const size_t size = fishtank::RgbSlots::kHeader + 2 * capacity;
+    const std::string name = "SHM_modavd-fishtank-" + id;
+    HANDLE mapping = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+                                        static_cast<DWORD>(size), name.c_str());
+    if (!mapping) return {};
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(mapping);
+        return {};
+    }
+    void* data = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, size);
+    if (!data) {
+        CloseHandle(mapping);
+        return {};
+    }
+    return {new fishtank::RgbSlots(data, capacity), [mapping, data](fishtank::RgbSlots* slots) {
+        delete slots;
+        UnmapViewOfFile(data);
+        CloseHandle(mapping);
+    }};
+}
+
+}  // namespace
+#endif
 
 using android::emulation::control::EmulatorController;
 
@@ -97,12 +134,10 @@ void SharedStreamEmulator::stopStream() {
 }
 
 void SharedStreamEmulator::setPaused(bool paused) {
-    if (mPaused == paused) {
-        return;
-    }
-    mPaused = paused;
     {
         std::lock_guard<std::mutex> lock(mMutex);
+        if (mPaused == paused) return;
+        mPaused = paused;
         mOpenStream = !paused;
         if (paused && mContext) {
             mContext->TryCancel();
@@ -123,13 +158,24 @@ void SharedStreamEmulator::streamLoop() {
         // stream from now on finds something to cancel.
         mContext = mClient->newContext();
         lock.unlock();
-        readStream(mContext.get());
+        const bool fallback = readStream(mContext.get());
         lock.lock();
         mContext.reset();
+        if (fallback && !mPaused) mOpenStream = true;
+#ifdef _WIN32
+        // Do not keep a disconnected primary display interactive. Back off
+        // after an unexpected end, waking immediately for pause or shutdown.
+        if (mRgbCallback &&
+            mIsStreaming && !mPaused && !mOpenStream) {
+            mWake.wait_for(lock, std::chrono::seconds(1),
+                    [this] { return !mIsStreaming || mPaused || mOpenStream; });
+            mOpenStream = !mPaused;
+        }
+#endif
     }
 }
 
-void SharedStreamEmulator::readStream(grpc::ClientContext* context) {
+bool SharedStreamEmulator::readStream(grpc::ClientContext* context) {
     // An opted-in consumer must start each connection without a prior sample.
     if (mReportGuestFrames && mFrameCallback) mFrameCallback(nullptr);
     android::emulation::control::ImageFormat request;
@@ -153,10 +199,45 @@ void SharedStreamEmulator::readStream(grpc::ClientContext* context) {
                                        TRANSPORT_CHANNEL_UNSPECIFIED);
     }
 
+#ifdef _WIN32
+    bool fallback = false;
+    bool negotiated = false;
+    std::shared_ptr<fishtank::RgbSlots> rgb;
+    if (mSlotCapacity && mSlotCapacity <= fishtank::RgbSlots::kMaxCapacity) {
+        const auto id = android::base::Uuid::generate().toString();
+        rgb = createRgbSlots(id, mSlotCapacity);
+        if (rgb) {
+            context->AddMetadata("x-modavd-rgb-slots-v1", std::to_string(mSlotCapacity));
+            transport->set_handle(id);
+        }
+    }
+#endif
     auto reader = mStub->stub->streamScreenshot(context, request);
 
     android::emulation::control::Image image;
     while (mIsStreaming && reader->Read(&image)) {
+#ifdef _WIN32
+        if (mRgbCallback && image.has_format()) {
+            if (rgb) {
+                const auto& reply = image.format().transport();
+                if (reply.channel() != android::emulation::control::ImageTransport::MMAP) {
+                    // A legacy engine has already sent the actual pixels.
+                    LOG(INFO) << "Screenshot stream using inline RGB instead of shared slots";
+                    rgb.reset();
+                    mSlotCapacity = 0;
+                } else if (reply.handle() != transport->handle() ||
+                           fishtank::RgbSlots::ticketOf(image.image()) <= 0) {
+                    context->TryCancel();
+                    fallback = true;
+                    break;
+                } else if (!std::exchange(negotiated, true)) {
+                    LOG(INFO) << "Screenshot stream negotiated shared RGB slots";
+                }
+            }
+            mRgbCallback(&image, rgb);
+            continue;
+        }
+#endif
         if (mFrameCallback) {
             mFrameCallback(&image);
         }
@@ -164,9 +245,24 @@ void SharedStreamEmulator::readStream(grpc::ClientContext* context) {
 
     if (mReportGuestFrames && mFrameCallback) mFrameCallback(nullptr);
     auto status = reader->Finish();
+#ifdef _WIN32
+    // A transport outage tells us nothing about slot support. Re-offer a
+    // new mapping on reconnect. Only a rejected mapping or an invalid reply
+    // warrants falling back to inline pixels.
+    if (rgb && (fallback || (!negotiated &&
+            (status.error_code() == grpc::StatusCode::INVALID_ARGUMENT ||
+             status.error_code() == grpc::StatusCode::PERMISSION_DENIED ||
+             status.error_code() == grpc::StatusCode::NOT_FOUND ||
+             status.error_code() == grpc::StatusCode::OUT_OF_RANGE)))) {
+        LOG(INFO) << "Screenshot stream using inline RGB instead of shared slots";
+        mSlotCapacity = 0;
+        return true;
+    }
+#endif
     if (!status.ok() && status.error_code() != grpc::StatusCode::CANCELLED) {
         LOG(ERROR) << "Screenshot stream finished with error: "
                    << status.error_code()
                    << ", msg: " << status.error_message();
     }
+    return false;
 }

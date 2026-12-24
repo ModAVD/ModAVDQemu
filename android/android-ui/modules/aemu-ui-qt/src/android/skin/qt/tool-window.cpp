@@ -1048,15 +1048,15 @@ void ToolWindow::createLeanTitleBar() {
         });
     }
 
-    // Landscape / portrait (ModAVD#225): the window turns as with the full
-    // toolbar's rotate, and the guest's picture with it, between the
-    // orientation it started at (hw.initialOrientation) and the other one.
+    // On Next, toggle the preference even when the app temporarily
+    // overrides it. The menu label and the command use the same target.
     {
         EmulatorQtWindow* window = mEmulatorWindow;
         mLeanRotate = new LeanRotateControl(
                 mLeanTitleBar, [window] { return window->getAdbInterface(); },
                 window->adbServerPort(),
-                [window] {
+                [window, nextSerialPort] {
+                    if (nextSerialPort) return window->preferredRotationTarget();
                     return android::lean_title_bar::rotateButtonTarget(
                             window->skinRotation(),
                             window->initialSkinRotation());
@@ -1065,8 +1065,11 @@ void ToolWindow::createLeanTitleBar() {
                 [window] {
                     return static_cast<int>(window->initialSkinRotation());
                 },
-                [window](const QString& text) { window->showLeanNotice(text); });
-        QTimer::singleShot(0, mLeanRotate, [this] { mLeanRotate->checkAvailable(); });
+                [window](const QString& text) { window->showLeanNotice(text); },
+                nextSerialPort.has_value() && !qEnvironmentVariableIsEmpty("MODAVD_CLI"));
+        QTimer::singleShot(0, mLeanRotate, [this, window] {
+            mLeanRotate->checkAvailable(window->attachedToRunningGuest());
+        });
     }
 
     QPushButton* back = mLeanTitleBar->backButton();
@@ -1156,43 +1159,51 @@ void ToolWindow::createNextTitleBar(bool volumeShown) {
     connect(bar, &NextTitleBar::frameRateToggled, window,
             [window] { window->toggleGameFps(); });
     bar->setFrameRateShown([window] { return window->gameFpsShown(); });
-    bar->setRotateNote([window] {
-        return window->width() > window->height()
-                       ? leanText("to portrait", "转为竖屏")
-                       : leanText("to landscape", "转为横屏");
+    bar->setRotateNote([this] {
+        if (!mLeanRotate) return QString();
+        return mLeanRotate->targetPortrait()
+                       ? leanText("Set portrait", "设为竖屏")
+                       : leanText("Set landscape", "设为横屏");
     });
 }
 #endif
 
 void ToolWindow::rotateLeanWindow(int rotation) {
-    // The guest has taken the display rotation that goes with |rotation|:
-    // the safe shutdown puts it back to the start's.
+    // Only a cold start or an explicit user request controls the physical
+    // pose. Attaching to a live display must not tilt the device.
     mEmulatorWindow->noteLeanGuestUserRotation(
             android::lean_title_bar::guestUserRotation(rotation));
-    if (sUiEmuAgent && sUiEmuAgent->sensors) {
+    if ((mWatchingGuestRotation || !mEmulatorWindow->attachedToRunningGuest()) &&
+        sUiEmuAgent && sUiEmuAgent->sensors) {
         sUiEmuAgent->sensors->setCoarseOrientation(
                 skin_rotation_to_coarse_orientation(static_cast<SkinRotation>(rotation)));
     }
-    if (mWatchingLeanRotation) {
-        return;
-    }
-    // Boot sync has finished. An app may override the user rotation, so turn
-    // the skin only when the default display actually changes.
+    watchGuestRotation();
+}
+
+void ToolWindow::watchGuestRotation() {
+    if (mWatchingGuestRotation) return;
+    // An app may override the user rotation, so turn the skin only when
+    // the default display actually changes.
     auto* adb = mEmulatorWindow->getAdbInterface();
     const std::string port = mEmulatorWindow->adbServerPort();
     if (!adb || adb->serialString().empty() || port.empty()) {
         return;
     }
-    mWatchingLeanRotation = true;
+    mWatchingGuestRotation = true;
     watchLeanDisplayRotation(this, QString::fromStdString(adb->adbPath()),
             QString::fromStdString(port),
             QString::fromStdString(adb->serialString()), [this](int rotation) {
-        const auto skin = static_cast<SkinRotation>((4 - rotation) % 4);
-        const bool turned = skin != mEmulatorWindow->skinRotation();
-        mEmulatorWindow->followGuestRotation(skin);
-        if (turned) {
-            mLeanRotate->displayTurned();
+#ifdef _WIN32
+        if (rotation < 0) {
+            if (mLeanRotate) mLeanRotate->displayTurned(-1);
+            mEmulatorWindow->lostGuestRotation(rotation);
+            return;
         }
+#endif
+        const auto skin = static_cast<SkinRotation>((4 - rotation) % 4);
+        mEmulatorWindow->followGuestRotation(skin);
+        if (mLeanRotate) mLeanRotate->displayTurned(int(skin));
     });
 }
 

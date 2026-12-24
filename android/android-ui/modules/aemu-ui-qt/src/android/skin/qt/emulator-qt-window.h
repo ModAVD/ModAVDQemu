@@ -75,6 +75,7 @@ class HostImeTransport;
 class CarClusterWindow;
 class CarClusterConnector;
 class FishtankGameFps;
+class FishtankView;
 class MultiDisplayWidget;
 class SharedMemoryRenderer;
 namespace android {
@@ -283,10 +284,15 @@ public:
     // The rotation the window shows now, and the one it started at (from
     // hw.initialOrientation), for the rotate button.
     void followGuestRotation(SkinRotation rot);
+#ifdef _WIN32
+    void lostGuestRotation(int reason);
+#endif
     SkinRotation skinRotation() const { return mOrientation; }
     SkinRotation initialSkinRotation() const { return mInitialOrientation; }
-    // The rotate button set the guest's USER_ROTATION to |userRotation|: the
-    // safe shutdown puts it back to the start's before Android powers off.
+    int preferredRotationTarget() const;
+    bool attachedToRunningGuest() const;
+    // Remember the launch preference or an accepted user choice. The
+    // foreground app's display rotation is independent of it.
     void noteLeanGuestUserRotation(int userRotation) {
         mLeanGuestUserRotation = userRotation;
     }
@@ -579,6 +585,18 @@ signals:
     void frameReady(const QImage& frame);
 
 private:
+#ifdef _WIN32
+    std::unique_ptr<FishtankView> mFishtankView;
+    void releaseNativeTouch(int id, QPointF position);
+    void releaseNativePen();
+    void cancelUnmappedTouches(std::optional<quintptr> device);
+    void updateFishtankFrame();
+    void presentFishtankFrame(int turns);
+    void invalidateFishtankInput();
+    void resetFishtankLayout();
+    void sampleFishtankLayout();
+    bool filterFishtankInput(QEvent* event);
+#endif
     std::unique_ptr<SharedMemoryRenderer> mSharedMemoryRenderer;
     std::unique_ptr<SharedStreamEmulator> mStreamer;
     // What Qt last told the guest screen: hideEvent() or showEvent().
@@ -637,7 +655,7 @@ private:
     void hostImeUpdateCursor();
     QRect hostImeCursorRect() const;
     std::unique_ptr<ModavdKeymap> mKeymap;
-    SkinEvent mLastKeymapPen{};
+    SkinEvent mLastNativePen{};
     bool mKeymapSuppressMenu = false;
     bool mKeymapGameOverride = false;
 
@@ -894,6 +912,7 @@ private:
     bool mHaveBeenFrameless;
     unsigned int mHardRefreshCountDown = 0;
     void applySkinRotation(SkinRotation rot);
+    void applyGuestRotation(SkinRotation rot);
     bool mFollowGuestRotation = false;
     // Space reserved for the first portrait surface (#421). Keep it
     // through repeated scale callbacks until the frame changes or turns.

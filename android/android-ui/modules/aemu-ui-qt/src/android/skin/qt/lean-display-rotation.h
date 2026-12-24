@@ -24,6 +24,24 @@ class QProcess;
 void limitToStandardHandles(QProcess* process);
 
 // Observe display 0 of the specified guest for the lifetime of owner.
+// A transition holds the picture. A disconnected observer keeps the
+// picture moving at the last angle. Both wait for a snapshot before input.
+inline constexpr int kDisplayDisconnected = -1;
+inline constexpr int kDisplayTurning = -2;
 void watchLeanDisplayRotation(QObject* owner, const QString& adb,
                               const QString& port, const QString& serial,
                               std::function<void(int)> onRotation);
+
+#ifdef _WIN32
+class QImage;
+
+// Called once, before showing a standalone window. Returns -1 on cold boot
+// or when an already running display cannot be established promptly.
+int attachedLeanDisplay(const QString& adb, const QString& port, const QString& serial);
+
+// Check display 0 against the input viewport. A still screen may also
+// need a fresh capture, bracketed by two matching observations.
+void sampleLeanDisplay(QObject* owner, const QString& adb, const QString& port,
+                       const QString& serial, bool capture,
+                       std::function<void(int, const QImage&)> done);
+#endif

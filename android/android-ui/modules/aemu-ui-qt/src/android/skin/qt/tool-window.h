@@ -155,6 +155,8 @@ public:
     // Whether the window draws its own title bar with the navigation and
     // window buttons (ModAVD#58): the lean toolbar on Windows, with a window.
     static bool inWindowNav();
+    // The guest display also drives the standalone full-toolbar window.
+    void watchGuestRotation();
     // What the window adds around the guest screen, in logical pixels: the
     // title bar's height with inWindowNav(), nothing otherwise.
     static QSize windowChrome();
@@ -258,7 +260,7 @@ private:
     std::unique_ptr<Ui::ToolControls> mToolsUi;
     LeanTitleBar* mLeanTitleBar = nullptr;
     LeanRotateControl* mLeanRotate = nullptr;
-    bool mWatchingLeanRotation = false;
+    bool mWatchingGuestRotation = false;
     bool mStartedAdbStopProcess = false;
     ShortcutKeyStore<QtUICommand> mShortcutKeyStore;
     bool mIsExtendedWindowVisibleOnShow = false;

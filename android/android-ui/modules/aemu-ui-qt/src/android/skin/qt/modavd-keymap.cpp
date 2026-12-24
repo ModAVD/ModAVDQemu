@@ -648,8 +648,7 @@ void ModavdKeymap::guestState(bool running, bool reset) {
 
 void ModavdKeymap::inputLost() {
     cancelNativeTouches();
-    if (mNativePenDown) {
-        mNativePenDown = false;
+    if (mNative.pen(Touch::Up, false)) {
         if (mGuestRunning) mOutput.nativePenUp();
         else mPendingPenUp = true;
     }
@@ -694,54 +693,26 @@ int ModavdKeymap::match(const QString& code, int mods, int* direction) const {
 }
 
 std::optional<int> ModavdKeymap::nativeTouch(quintptr device, int id, Touch phase, QPointF position) {
-    auto point = std::find_if(mNativeTouches.begin(), mNativeTouches.end(),
-        [=](const NativeContact& p) { return p.device == device && p.point == id; });
-    if (phase == Touch::Down) {
-        if (mEditing || !mGuestRunning || point != mNativeTouches.end() ||
-            (!mMacros.isEmpty() && !roomFor(1))) return {};
-        point = std::find_if(mNativeTouches.begin(), mNativeTouches.end(),
-                             [](const NativeContact& p) { return !p.device; });
-        if (point == mNativeTouches.end()) return {};
-        *point = {device, id, position};
-    } else {
-        if (point == mNativeTouches.end()) return {};
-        if (phase == Touch::Up) {
-            *point = {};
-        } else {
-            if (mEditing) return {};
-            point->pos = position;
-        }
-    }
-    prepareNativeInput();
-    // Mouse uses source ids 0 and 1. Host device point ids can overlap across devices.
-    return 16 + int(point - mNativeTouches.begin());
+    if (mEditing && phase != Touch::Up) return {};
+    if (phase == Touch::Down && (!mGuestRunning || (!mMacros.isEmpty() && !roomFor(1)))) return {};
+    const auto owned = mNative.touch(device, id, phase, position);
+    if (owned) prepareNativeInput();
+    return owned;
 }
 
 bool ModavdKeymap::nativePen(Touch phase, bool inContact) {
-    if (!mGuestRunning) return false;
-    if (phase == Touch::Down) {
-        if (mEditing || mNativePenDown || (!mMacros.isEmpty() && !roomFor(1))) return false;
-        mNativePenDown = true;
-    } else if (phase == Touch::Up) {
-        if (!mNativePenDown) return false;
-        mNativePenDown = false;
-    } else {
-        if (mEditing) return false;
-        if (!mNativePenDown) return !inContact;  // Ordinary pen hover.
-    }
-    prepareNativeInput();
+    if (!mGuestRunning || (mEditing && phase != Touch::Up)) return false;
+    if (phase == Touch::Down && !mMacros.isEmpty() && !roomFor(1)) return false;
+    if (!mNative.pen(phase, inContact)) return false;
+    if (phase != Touch::Move || mNative.penDown()) prepareNativeInput();
     return true;
 }
 
 void ModavdKeymap::cancelNativeTouches(std::optional<quintptr> device) {
-    for (unsigned i = 0; i < mNativeTouches.size(); ++i) {
-        auto& point = mNativeTouches[i];
-        if (!point.device || (device && point.device != *device)) continue;
-        const int id = 16 + i;
-        if (mGuestRunning) mOutput.nativeUp(id, point.pos);
-        else mPendingNativeUps.append({id, point.pos});
-        point = {};
-    }
+    mNative.cancelTouches(device, [this](int id, QPointF pos) {
+        if (mGuestRunning) mOutput.nativeUp(id, pos);
+        else mPendingNativeUps.append({id, pos});
+    });
 }
 
 void ModavdKeymap::prepareNativeInput() {
@@ -788,8 +759,7 @@ bool ModavdKeymap::input(int id, const QString& code, int mods, bool down,
     if (!inContent || !ready()) return false;
     if (mTextMode && !(mouseKey(code) && !mods && !reserved)) return false;
     int waitingMods = 0;
-    bool nativeHeld = mNativePenDown || std::any_of(mNativeTouches.begin(), mNativeTouches.end(),
-                                  [](const NativeContact& p) { return p.device != 0; });
+    bool nativeHeld = mNative.count() != 0;
     bool alone = !otherHeld && !nativeHeld;
     bool sameModifierDown = false;
     bool siblingIsolated = false;
@@ -1123,9 +1093,7 @@ void ModavdKeymap::advanceWheel(int rule, qint64 now) {
 static int macroOwner(int rule, int slot) { return -1 - 8 * rule - slot; }
 
 bool ModavdKeymap::roomFor(int count) const {
-    const int native = std::count_if(mNativeTouches.cbegin(), mNativeTouches.cend(),
-                                      [](const auto& p) { return p.device != 0; });
-    return mContacts.size() + native + int(mNativePenDown) + count <= 8;
+    return mContacts.size() + mNative.count() + count <= 8;
 }
 
 void ModavdKeymap::stopMacro(int rule) {

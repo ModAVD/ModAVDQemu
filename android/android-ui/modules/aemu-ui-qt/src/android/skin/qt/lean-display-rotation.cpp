@@ -13,16 +13,21 @@
 // limitations under the License.
 #include "android/skin/qt/lean-display-rotation.h"
 
+#ifdef _WIN32
+#include <QBuffer>
+#include <QImageReader>
+#endif
+
 #include <QProcess>
 #include <QRegularExpression>
 #include <QTimer>
 
+#include <algorithm>
 #include <utility>
 
 #ifdef _WIN32
 #include <QtGlobal>
 
-#include <algorithm>
 #include <memory>
 #include <vector>
 
@@ -153,28 +158,65 @@ void watchLeanDisplayRotation(QObject* owner, const QString& adb,
     const auto handles = installHandleFilter(stream);
 #endif
     stream->setProgram(adb);
-    stream->setArguments({"-P", port, "-s", serial, "shell",
+#ifdef _WIN32
+    // A launching activity can be rotated inside the OLD display for the
+    // whole transition. Check display 0 on resume. While a fixed rotation
+    // is pending, retire the old layout and wait for commit or cancellation.
+    // Android's mksh reads logcat as a coprocess so the shell that adbd
+    // hangs up owns the reader and can stop it even on a quiet display.
+    const QString command = QStringLiteral(R"sh(
+since=$(date +%s.%N) || exit 1
+snapshot() {
+    while :; do
+        state=$(dumpsys window displays | sed -n -E '
+            /^[[:space:]]*Display: mDisplayId=0([[:space:]]|$)/,/^[[:space:]]*Display: /{
+                /^[[:space:]]*mFixedRotationLaunchingApp=ActivityRecord/s/.*/pending/p
+                /^[[:space:]]*mRotation=[0-3]([[:space:]]|$)/p
+            }')
+        case "$state" in
+            *pending*) echo pending || exit 1; sleep 0.1 ;;
+            '') dumpsys input | sed -n '/^[[:space:]]*Viewport INTERNAL: displayId=0,/p'; break ;;
+            *) echo "$state"; break ;;
+        esac
+    done
+}
+snapshot
+logcat -b system -b events --uid=1000 -v tag -T "$since" \
+    -e '^Override config changes=.* for displayId=0$|^\[[0-9]+,' \
+    WindowManager:I wm_set_resumed_activity:I '*:S' |&
+watcher=$!
+trap 'kill "$watcher" 2>/dev/null; exit' HUP INT TERM PIPE
+while IFS= read -rp line; do
+    case "$line" in
+        I/wm_set_resumed_activity:*) snapshot ;;
+        I/WindowManager:\ Override*) printf '%s\n' "${line#*: }" || exit 1 ;;
+    esac
+done
+)sh");
+#else
+    const QString command = QStringLiteral(
             "since=$(date +%s.%N) || exit 1; "
-#ifdef _WIN32
-            // InputManager can still have the old viewport after the last
-            // WindowManager notification. Snapshot the same source we watch.
-            // Keep the viewport fallback for other dumpsys formats.
-            "snapshot=$(dumpsys window displays | sed -n -E '"
-            "/^[[:space:]]*Display: mDisplayId=0([[:space:]]|$)/,"
-            "/^[[:space:]]*Display: /{ "
-            "/^[[:space:]]*mRotation=[0-3]([[:space:]]|$)/p; }'); "
-            "if [ -n \"$snapshot\" ]; then echo \"$snapshot\"; else "
-#endif
             "dumpsys input | sed -n '/^[[:space:]]*Viewport INTERNAL: displayId=0,/p'; "
-#ifdef _WIN32
-            "fi; "
-#endif
             "exec logcat -b system --uid=1000 -v raw -T \"$since\" "
             "-e '^Override config changes=.* for displayId=0$' "
-            "WindowManager:I '*:S'"});
+            "WindowManager:I '*:S'");
+#endif
+    stream->setArguments({"-P", port, "-s", serial, "shell", command});
     stream->setStandardErrorFile(QProcess::nullDevice());
-    QObject::connect(stream, &QProcess::readyReadStandardOutput, stream,
-                     [stream, onRotation = std::move(onRotation)] {
+    auto* retry = new QTimer(stream);
+    retry->setSingleShot(true);
+#ifdef _WIN32
+    constexpr int kFirstRetryMs = 100;
+#else
+    constexpr int kFirstRetryMs = 5000;
+#endif
+    retry->setInterval(kFirstRetryMs);
+    QObject::connect(retry, &QTimer::timeout, stream, [stream, retry] {
+        retry->setInterval(std::min(retry->interval() * 2, 5000));
+        stream->start();
+    });
+    QObject::connect(stream, &QProcess::readyReadStandardOutput, owner,
+                     [stream, onRotation, retry] {
         static const QRegularExpression snapshot(
                 R"(^(?:mRotation=|Viewport INTERNAL: displayId=0, .* orientation=)([0-3])(?:[, ]|$))");
         static const QRegularExpression notification(
@@ -182,24 +224,40 @@ void watchLeanDisplayRotation(QObject* owner, const QString& adb,
         int rotation = -1;
         while (stream->canReadLine()) {
             const QString line = QString::fromUtf8(stream->readLine()).trimmed();
+#ifdef _WIN32
+            if (line == QStringLiteral("pending")) {
+                onRotation(kDisplayTurning);
+                continue;
+            }
+#endif
             auto match = snapshot.match(line);
             if (match.hasMatch()) {
                 rotation = match.captured(1).toInt();
             } else if ((match = notification.match(line)).hasMatch()) {
                 rotation = match.captured(1).toInt() / 90;
             }
+#ifdef _WIN32
+            // Even an A -> B -> A burst invalidates contacts on the first A.
+            if (rotation >= 0) {
+                retry->setInterval(kFirstRetryMs);
+                onRotation(std::exchange(rotation, -1));
+            }
+#endif
         }
         if (rotation >= 0) {
             onRotation(rotation);
         }
     });
 
-    const auto reconnect = [stream] {
-        QTimer::singleShot(5000, stream, [stream] { stream->start(); });
+    const auto reconnect = [retry, onRotation] {
+#ifdef _WIN32
+        onRotation(kDisplayDisconnected);
+#endif
+        retry->start();
     };
     QObject::connect(stream, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
-                     stream, reconnect);
-    QObject::connect(stream, &QProcess::errorOccurred, stream,
+                     owner, reconnect);
+    QObject::connect(stream, &QProcess::errorOccurred, owner,
                      [=](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
 #ifdef _WIN32
@@ -216,3 +274,85 @@ void watchLeanDisplayRotation(QObject* owner, const QString& adb,
     });
     stream->start();
 }
+
+#ifdef _WIN32
+static QString displayProbe() {
+    // WindowManager can lead InputManager. Do not infer a half turn from
+    // the dimensions. Older Android versions expose only one of the two.
+    return QStringLiteral(R"sh(
+exec 2>/dev/null
+display() {
+    w=$(dumpsys window displays | sed -n -E '
+      /^[[:space:]]*Display: mDisplayId=0([[:space:]]|$)/,/^[[:space:]]*Display: /{
+      s/^[[:space:]]*mRotation=([0-3])([[:space:]].*)?$/\1/p; }' | head -1)
+    v=$(dumpsys input | sed -n -E 's/^[[:space:]]*Viewport INTERNAL: displayId=0, .* orientation=([0-3]),.*$/\1/p' | head -1)
+    [ -z "$w" ] || [ -z "$v" ] || [ "$w" = "$v" ] || return 1
+    d=${w:-$v}
+    [ -n "$d" ] && printf %s "$d"
+}
+d=$(display) || exit 1
+printf %s "$d"
+)sh");
+}
+
+int attachedLeanDisplay(const QString& adb, const QString& port, const QString& serial) {
+    if (adb.isEmpty() || port.isEmpty() || serial.isEmpty()) return -1;
+    QProcess probe;
+    limitToStandardHandles(&probe);
+    probe.setStandardErrorFile(QProcess::nullDevice());
+    probe.start(adb, {"-P", port, "-s", serial, "exec-out",
+                      QStringLiteral("[ x$(getprop sys.boot_completed) = x1 ] || exit 1\n") +
+                              displayProbe()});
+    if (!probe.waitForFinished(350)) {
+        probe.kill();
+        return -1;
+    }
+    const QByteArray bytes = probe.readAllStandardOutput();
+    return bytes.size() == 1 && bytes[0] >= '0' && bytes[0] <= '3' ? bytes[0] - '0' : -1;
+}
+
+void sampleLeanDisplay(QObject* owner, const QString& adb, const QString& port,
+                       const QString& serial, bool capture,
+                       std::function<void(int, const QImage&)> done) {
+    auto command = displayProbe();
+    if (capture) {
+        command += QStringLiteral("screencap -p && [ \"$d\" = \"$(display)\" ] || exit 1\n");
+    }
+    command += QStringLiteral("printf OK");
+    auto* probe = new QProcess(owner);
+    limitToStandardHandles(probe);
+    probe->setStandardErrorFile(QProcess::nullDevice());
+    auto complete = [probe, capture, done = std::move(done)] {
+        probe->deleteLater();
+        QByteArray bytes = probe->readAllStandardOutput();
+        if (bytes.size() < 3 || bytes[0] < '0' || bytes[0] > '3' || !bytes.endsWith("OK")) {
+            done(-1, {});
+            return;
+        }
+        const int rotation = bytes[0] - '0';
+        QImage image;
+        if (capture) {
+            bytes.chop(2);
+            bytes.remove(0, 1);
+            QBuffer buffer(&bytes);
+            buffer.open(QIODevice::ReadOnly);
+            QImageReader reader(&buffer, "PNG");
+            const QSize size = reader.size();
+            if (!size.isEmpty() && size.width() <= 8192 && size.height() <= 8192) {
+                image = reader.read();
+            }
+        }
+        done(rotation, image);
+    };
+    QObject::connect(probe, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+                     owner, complete);
+    QObject::connect(probe, &QProcess::errorOccurred, owner, [complete](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart) complete();
+    });
+    QObject::connect(probe, &QProcess::readyReadStandardOutput, probe, [probe] {
+        if (probe->bytesAvailable() > 64 * 1024 * 1024) probe->kill();
+    });
+    QTimer::singleShot(3000, probe, [probe] { probe->kill(); });
+    probe->start(adb, {"-P", port, "-s", serial, "exec-out", command});
+}
+#endif

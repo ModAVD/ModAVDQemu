@@ -22,6 +22,11 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
+
+namespace fishtank {
+class RgbSlots;
+}
 
 namespace android {
 namespace emulation {
@@ -66,7 +71,8 @@ public:
     /**
      * @brief A callback function that is invoked when a new frame is available.
      *
-     * @param image A pointer to the Image protobuf message containing frame
+     * @param image A borrowed Image, or null at a reporting stream boundary.
+     *              The message contains frame
      *              metadata and potentially pixel data (if using Standard
      *              transport).
      */
@@ -132,9 +138,20 @@ public:
      */
     void setPaused(bool paused);
 
+#ifdef _WIN32
+    // Before startStream: negotiate exclusive RGB slots on this window's
+    // primary stream. A legacy engine falls back to inline pixels.
+    using RgbCallback = std::function<void(android::emulation::control::Image*,
+                                           std::shared_ptr<fishtank::RgbSlots>)>;
+    void enableRgbSlots(size_t capacity, RgbCallback callback) {
+        mSlotCapacity = capacity;
+        mRgbCallback = std::move(callback);
+    }
+#endif
+
 private:
     void streamLoop();
-    void readStream(grpc::ClientContext* context);
+    bool readStream(grpc::ClientContext* context);
 
     int mWidth;
     int mHeight;
@@ -144,6 +161,10 @@ private:
     std::string mHandle;
     StreamTransport mTransport;
     FrameCallback mFrameCallback;
+#ifdef _WIN32
+    size_t mSlotCapacity = 0;
+    RgbCallback mRgbCallback;
+#endif
 
     // We use a pimpl-like approach for the gRPC stub to avoid including
     // heavy headers in this header.
@@ -159,7 +180,6 @@ private:
     // Guarded by mMutex. mIsStreaming is cleared under it too, so that the
     // background thread cannot miss that.
     std::shared_ptr<grpc::ClientContext> mContext;
-    // The background thread is to open a stream. Not the same as "not paused":
-    // a stream that the emulator ended is not opened again by itself.
+    // A start/resume request or a standalone RGB stream retry.
     bool mOpenStream = false;
 };

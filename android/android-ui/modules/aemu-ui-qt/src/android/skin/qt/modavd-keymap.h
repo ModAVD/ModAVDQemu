@@ -13,6 +13,8 @@
 #include <QTimer>
 #include <functional>
 
+#include "modavd-native-contacts.h"
+
 std::optional<int> modavdKeymapSequenceRemainingMs(const QJsonObject& action);
 QString modavdKeymapCodeForScan(int scan);
 bool modavdKeymapGuestKeyTrigger(const QJsonObject& trigger);
@@ -23,7 +25,7 @@ bool modavdKeymapViewportMatches(const QJsonObject& viewport, QSize size,
 
 class ModavdKeymap final {
 public:
-    enum class Touch { Down, Move, Up };
+    using Touch = ModavdNativeContacts::Touch;
     enum Modifier { Shift = 1, Control = 2, Alt = 4 };
     struct Output {
         std::function<void(Touch, int, QPointF)> touch;
@@ -171,14 +173,8 @@ private:
     QJsonObject mDocument, mProfile;
     QVector<Rule> mRules;
     QHash<int, Press> mPresses;
-    struct NativeContact {
-        quintptr device = 0;
-        int point = 0;
-        QPointF pos;
-    };
-    std::array<NativeContact, 10> mNativeTouches{};
+    ModavdNativeContacts mNative;
     QVector<std::pair<int, QPointF>> mPendingNativeUps;
-    bool mNativePenDown = false;
     bool mPendingPenUp = false;
     QHash<int, Contact> mContacts;
     QMap<int, SequenceRun> mSequences;  // binding order breaks ties for touch slots
