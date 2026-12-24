@@ -283,6 +283,14 @@ public:
     // when it no longer fits the screen and stays on it. A maximized or
     // snapped window keeps its place and has the guest screen fitted in.
     void prepareLeanRotation();
+    // Whether it hears from Android how the display is turned, over adb.
+    bool hasDisplayObserver() const {
+#ifdef _WIN32
+        return mFishtankView != nullptr;
+#else
+        return false;
+#endif
+    }
     // The rotation the window shows now, and the one it started at (from
     // hw.initialOrientation), for the rotate button.
     void followGuestRotation(SkinRotation rot);

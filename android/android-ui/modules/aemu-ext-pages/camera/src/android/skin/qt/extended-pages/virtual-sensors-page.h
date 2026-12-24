@@ -36,6 +36,7 @@ class UiEventTracker;
 }  // namespace android
 
 using android::metrics::UiEventTracker;
+class QHideEvent;
 class QObject;
 class QShowEvent;
 class QWidget;
@@ -50,6 +51,7 @@ public:
     ~VirtualSensorsPage();
 
     void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
     static void setSensorsAgent(const QAndroidSensorsAgent* agent);
     void hideRotationButtons(bool hide);
     void updateHingeSensorUI();
@@ -147,6 +149,12 @@ private:
 
     void reportVirtualSensorsInteraction();
 
+    bool updatesValues() const;
+    void updateSensorReadings();
+    glm::vec3 getAcceleration();
+    void updateCoarseOrientation();
+    void updateCoarseOrientation(const glm::vec3& acceleration);
+
     void resetDeviceRotation(const glm::quat&);
 
     float getPhysicalParameterTarget(PhysicalParameter parameter_id);
@@ -172,6 +180,10 @@ private:
 
     std::unique_ptr<Ui::VirtualSensorsPage> mUi;
     std::shared_ptr<UiEventTracker> mSensorTracker;
+    // The emulator is another process.
+    const bool mRemote;
+    bool mShown = false;
+    bool mPhysicalStateChanging = false;
     QDoubleValidator mMagFieldValidator;
     QTimer mAccelerationTimer;
     bool mFirstShow = true;

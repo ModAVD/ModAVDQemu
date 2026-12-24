@@ -14,8 +14,11 @@
 #include "android/lean-title-bar-logic.h"
 #include "android/magic-skin-orientation.h"
 #include "android/next-title-bar-logic.h"
+#include "android/skin-pose.h"
 
 #include <gtest/gtest.h>
+
+#include <cmath>
 
 namespace tb = android::lean_title_bar;
 using tb::Item;
@@ -189,6 +192,36 @@ TEST(NextTitleBarLogic, TextThatNeitherFontHasIsLeftToQt) {
     // Windows in Japanese or with another font of the user's.
     EXPECT_EQ(lettering("Yu Gothic UI", u"emu-1", false), "any 400");
     EXPECT_EQ(lettering("Yu Gothic UI", u"\u6025", true), "any 600");
+}
+
+TEST(SkinPose, FourWaysToHoldADevice) {
+    using android::skinRotationForPose;
+    constexpr float g = 9.81f;
+    for (int current : {0, 1, 2, 3}) {
+        EXPECT_EQ(skinRotationForPose(0, g, 0, false, current), 0);
+        EXPECT_EQ(skinRotationForPose(-g, 0, 0, false, current), 1);
+        EXPECT_EQ(skinRotationForPose(0, -g, 0, false, current), 2);
+        EXPECT_EQ(skinRotationForPose(g, 0, 0, false, current), 3);
+        EXPECT_EQ(skinRotationForPose(0, 0, g, true, current), 0);
+        EXPECT_EQ(skinRotationForPose(-g, 0, 0, true, current), 1);
+        EXPECT_EQ(skinRotationForPose(0, 0, -g, true, current), 2);
+        EXPECT_EQ(skinRotationForPose(g, 0, 0, true, current), 3);
+        // The start of an instance: tilted back 4.75 degrees.
+        EXPECT_EQ(skinRotationForPose(0, 9.776f, 0.812f, false, current), 0);
+    }
+}
+
+TEST(SkinPose, KeepsTheRotationInBetween) {
+    using android::skinRotationForPose;
+    constexpr float g = 9.81f;
+    for (int current : {0, 1, 2, 3}) {
+        // Flat on a table, half way round, and no answer from the emulator.
+        EXPECT_EQ(skinRotationForPose(0, 0, g, false, current), current);
+        EXPECT_EQ(skinRotationForPose(7, 7, 0, false, current), current);
+        EXPECT_EQ(skinRotationForPose(0, g, 0, true, current), current);
+        EXPECT_EQ(skinRotationForPose(0, 0, 0, false, current), current);
+        EXPECT_EQ(skinRotationForPose(NAN, NAN, NAN, false, current), current);
+    }
 }
 
 TEST(LeanTitleBarLogic, ShowVolumePanelArgs) {

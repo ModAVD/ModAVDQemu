@@ -30,9 +30,11 @@
 #include <glm/gtc/quaternion.hpp>  // for tquat
 #include <utility>                 // for make_pair, pair
 
+#include "android/skin-pose.h"
 #include "android/skin/backend-defs.h"
 #include "android/avd/info.h"                         // for avdInfo_getAvdF...
 #include "android/avd/util.h"                         // for AVD_ANDROID_AUTO
+#include "android/cmdline-definitions.h"              // for AndroidOptions
 #include "android/emulation/control/sensors_agent.h"  // for QAndroidSensors...
 #include "android/console.h"                          // for getConsoleAgents()->settings->avdInfo()
 #include "android/hw-sensors.h"                       // for PHYSICAL_PARAME...
@@ -60,7 +62,8 @@ VirtualSensorsPage::VirtualSensorsPage(QWidget* parent)
     : QWidget(parent), mUi(new Ui::VirtualSensorsPage()),
        mSensorTracker(new UiEventTracker(
               android_studio::EmulatorUiEvent::BUTTON_PRESS,
-              android_studio::EmulatorUiEvent::EXTENDED_SENSORS_TAB)) {
+              android_studio::EmulatorUiEvent::EXTENDED_SENSORS_TAB)),
+       mRemote(getConsoleAgents()->settings->android_cmdLineOptions()->grpc_ui) {
     mQAndroidPhysicalStateAgent.onTargetStateChanged = onTargetStateChanged;
     mQAndroidPhysicalStateAgent.onPhysicalStateChanging =
             onPhysicalStateChanging;
@@ -148,7 +151,11 @@ VirtualSensorsPage::VirtualSensorsPage(QWidget* parent)
         mUi->accelWidget->setSensorsAgent(sSensorsAgent);
     }
 
-    updateSensorValuesInUI();
+    if (updatesValues()) {
+        updateSensorValuesInUI();
+    } else {
+        updateCoarseOrientation();
+    }
 
     if (avdInfo_getAvdFlavor(getConsoleAgents()->settings->avdInfo()) == AVD_WEAR) {
         if (avdInfo_getApiLevel(getConsoleAgents()->settings->avdInfo()) < 28) {
@@ -282,6 +289,32 @@ void VirtualSensorsPage::setupRollableUI() {
 void VirtualSensorsPage::showEvent(QShowEvent* event) {
     emit windowVisible();
     mFirstShow = false;
+    mShown = true;
+    if (mRemote) {
+        updateTargetState();
+        updateSensorReadings();
+        if (mPhysicalStateChanging) {
+            mAccelerationTimer.start();
+        }
+    }
+}
+
+// The page also gets this when its window is closed or minimized.
+void VirtualSensorsPage::hideEvent(QHideEvent* event) {
+    QWidget::hideEvent(event);
+    mShown = false;
+    if (!updatesValues()) {
+        mAccelerationTimer.stop();
+    }
+}
+
+// In the emulator itself the timer also moves the time of the physical model
+// on, seen or not. For a window of its own every value is a call to the
+// emulator that it waits for, a dozen in each round. That one only needs them
+// all the time if nothing else tells it how to turn.
+bool VirtualSensorsPage::updatesValues() const {
+    const auto* window = EmulatorQtWindow::getInstance();
+    return !mRemote || mShown || !window || !window->hasDisplayObserver();
 }
 
 void VirtualSensorsPage::on_btn_postureClosed_clicked() {
@@ -589,6 +622,10 @@ void VirtualSensorsPage::on_positionZSlider_valueChanged(double) {
 }
 
 void VirtualSensorsPage::updateTargetState() {
+    if (!updatesValues()) {
+        QTimer::singleShot(0, this, [this] { updateCoarseOrientation(); });
+        return;
+    }
     glm::vec3 position =
             getPhysicalParameterTargetVec3(PHYSICAL_PARAMETER_POSITION);
     position *= (1.f / kMetersPerInch);
@@ -616,16 +653,24 @@ void VirtualSensorsPage::updateTargetState() {
 
 void VirtualSensorsPage::startSensorUpdateTimer() {
     mBypassOrientationChecks = mVirtualSceneControlsEngaged;
-    mAccelerationTimer.start();
+    mPhysicalStateChanging = true;
+    if (updatesValues()) {
+        mAccelerationTimer.start();
+    }
 }
 
 void VirtualSensorsPage::stopSensorUpdateTimer() {
     mBypassOrientationChecks = false;
+    mPhysicalStateChanging = false;
     mAccelerationTimer.stop();
 
     // Do one last sync with the UI, but do it outside of this callback to
     // prevent a deadlock.
-    QTimer::singleShot(0, this, SLOT(updateSensorValuesInUI()));
+    if (updatesValues()) {
+        QTimer::singleShot(0, this, SLOT(updateSensorValuesInUI()));
+    } else {
+        QTimer::singleShot(0, this, [this] { updateCoarseOrientation(); });
+    }
 }
 
 void VirtualSensorsPage::onVirtualSceneControlsEngaged(bool engaged) {
@@ -927,69 +972,56 @@ void VirtualSensorsPage::updateSensorValuesInUI() {
     if (EmulatorQtWindow::sClosed)
         return;
     updateUIFromModelCurrentState();
+    updateSensorReadings();
+}
 
+glm::vec3 VirtualSensorsPage::getAcceleration() {
+    glm::vec3 acceleration(0.0f);
+    std::vector<float*> out = {&acceleration.x, &acceleration.y,
+                               &acceleration.z};
+    sSensorsAgent->getSensor(ANDROID_SENSOR_ACCELERATION, out.data(),
+                             out.size());
+    return acceleration;
+}
+
+// All that the window needs of a page that nobody sees: its skin turns with
+// the device.
+void VirtualSensorsPage::updateCoarseOrientation() {
+    if (!EmulatorQtWindow::sClosed && sSensorsAgent != nullptr) {
+        updateCoarseOrientation(getAcceleration());
+    }
+}
+
+// Update the "rotation" label according to the current acceleration.
+void VirtualSensorsPage::updateCoarseOrientation(const glm::vec3& acceleration) {
+    if (mBypassOrientationChecks) {
+        return;
+    }
+    const auto orientation = static_cast<SkinRotation>(
+            android::skinRotationForPose(acceleration.x, acceleration.y,
+                                         acceleration.z, android_is_automotive(),
+                                         mCoarseOrientation));
+    if (orientation == mCoarseOrientation) {
+        return;
+    }
+    mCoarseOrientation = orientation;
+    // Only allow orientation changes on cars, when the orientation
+    // sensor was enabled in the AVD config.
+    if (!android_is_automotive() ||
+        getConsoleAgents()->settings->hw()->hw_sensors_orientation) {
+        // Signal to the extended-window to rotate the emulator
+        // window since an orientation has been detected in the
+        // sensor values.
+        emit(coarseOrientationChanged(mCoarseOrientation));
+    }
+}
+
+void VirtualSensorsPage::updateSensorReadings() {
     if (sSensorsAgent != nullptr) {
         sSensorsAgent->advanceTime();
 
-        glm::vec3 device_accelerometer;
-        std::vector<float*> out = {&device_accelerometer.x,
-                                   &device_accelerometer.y,
-                                   &device_accelerometer.z};
-        sSensorsAgent->getSensor(ANDROID_SENSOR_ACCELERATION, out.data(),
-                                 out.size());
-
-        if (!mBypassOrientationChecks) {
-            glm::vec3 normalized_accelerometer =
-                    glm::normalize(device_accelerometer);
-
-            // Update the "rotation" label according to the current
-            // acceleraiton.
-            static std::array<std::pair<glm::vec3, SkinRotation>, 4> directions;
-            if (!android_is_automotive()) {
-                directions = {std::make_pair(glm::vec3(0.0f, 1.0f, 0.0f),
-                                              SKIN_ROTATION_0),
-                               std::make_pair(glm::vec3(-1.0f, 0.0f, 0.0f),
-                                              SKIN_ROTATION_90),
-                               std::make_pair(glm::vec3(0.0f, -1.0f, 0.0f),
-                                              SKIN_ROTATION_180),
-                               std::make_pair(glm::vec3(1.0f, 0.0f, 0.0f),
-                                              SKIN_ROTATION_270)};
-            } else {
-                // Automotive axies are different from mobile axes.
-                // Ref: https://source.android.com/docs/core/interaction/sensors/sensor-types#auto_axes
-                directions = {std::make_pair(glm::vec3(0.0f, 0.0f, 1.0f),
-                                              SKIN_ROTATION_0),
-                               std::make_pair(glm::vec3(-1.0f, 0.0f, 0.0f),
-                                              SKIN_ROTATION_90),
-                               std::make_pair(glm::vec3(0.0f, 0.0f, -1.0f),
-                                              SKIN_ROTATION_180),
-                               std::make_pair(glm::vec3(1.0f, 0.0f, 0.0f),
-                                              SKIN_ROTATION_270)};
-            }
-            QString rotation_label;
-            SkinRotation coarse_orientation = mCoarseOrientation;
-            for (const auto& v : directions) {
-                if (fabs(glm::dot(normalized_accelerometer, v.first) - 1.f) <
-                    0.1f) {
-                    coarse_orientation = v.second;
-                    break;
-                }
-            }
-            if (coarse_orientation != mCoarseOrientation) {
-                mCoarseOrientation = coarse_orientation;
-                // Only allow orientation changes on cars, when the orientation
-                // sensor was enabled in the AVD config.
-                if (!android_is_automotive() ||
-                    getConsoleAgents()
-                            ->settings->hw()
-                            ->hw_sensors_orientation) {
-                    // Signal to the extended-window to rotate the emulator
-                    // window since an orientation has been detected in the
-                    // sensor values.
-                    emit(coarseOrientationChanged(mCoarseOrientation));
-                }
-            }
-        }
+        const glm::vec3 device_accelerometer = getAcceleration();
+        updateCoarseOrientation(device_accelerometer);
 
         glm::vec3 device_magnetometer;
         std::vector<float*> outMagnetometer = {&device_magnetometer.x,
