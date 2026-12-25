@@ -524,7 +524,22 @@ struct modavd::DlssHostPresenter::Impl{
  }
 #endif
  sl::DLSSGState frame(const uint8_t* pixels,size_t stride,bool reset,bool rgb888){
-  if(!pixels||stride<size_t(inW)*(rgb888?3:4))throw std::runtime_error("invalid host frame");uint32_t i=frameId++;
+  if(!pixels||stride<size_t(inW)*(rgb888?3:4))throw std::runtime_error("invalid host frame");
+  // An RGB callback has no post token. Only frameRenderer() can own the color,
+  // depth, motion, camera and retirement fence of one authenticated submission.
+  // Strict mode must not silently enter the ordinary static-host-plane path.
+  static const bool strictNative=[](){
+   wchar_t f[2]{};
+   return GetEnvironmentVariableW(L"MODAVD_HOST_REQUIRE_RENDERER_INPUT",f,2)==1&&f[0]==L'1';
+  }();
+  if(strictNative){
+#ifdef MODAVD_HOST_DLSS_SR
+   if(lastExplicit){lastExplicit=false;if(explicitSession)explicitSession->breakHistory();}
+#endif
+   fprintf(stderr,"HOST_DLSS original_rgb=1 sdk_submit=0 reason=no_same_post_token\n");
+   return {}; // no Streamline token, SDK count, or frameId consumed
+  }
+  uint32_t i=frameId++;
 #ifdef MODAVD_HOST_DLSS_SR
   if(lastExplicit){reset=true;lastExplicit=false;if(explicitSession)explicitSession->breakHistory();}
 #endif

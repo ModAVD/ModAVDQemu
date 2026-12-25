@@ -167,13 +167,17 @@ struct DlssPresenter final : Presenter {
     }
     bool submit(const QImage& image,float,bool reset) override {
         const auto r=context.present(image.constBits(),size_t(image.bytesPerLine()),reset,image.format()==QImage::Format_RGB888);
+        // No SDK call was made: a default-constructed SDK status is irrelevant.
+        if(!r.submitted)return false;
         if(r.status)throw std::runtime_error("DLSS frame generation status: "+std::to_string(r.status));
+        if(!r.presented)return false; // keep the RGB surface until a successful SDK presentation
         ++counts.accepted;counts.output+=r.presented;return true;
     }
     bool submitRenderer(const std::shared_ptr<modavd::frame_inputs::PendingRendererFrame>& frame) override {
         const auto r=context.presentRenderer(frame);
         if(!r)return false;
         if(r->status)throw std::runtime_error("DLSS renderer generation status: "+std::to_string(r->status));
+        if(!r->presented)return false; // a zero count cannot make the child visible
         ++counts.accepted;counts.output+=r->presented;return true;
     }
 
@@ -784,7 +788,11 @@ bool HostNativeFrameWindow::canReceiveExplicitRendererFrame() const noexcept {
 #endif
 }
 void HostNativeFrameWindow::notifyDisplay(uint32_t id){m->displayChanged(id);}
-bool HostNativeFrameWindow::presenting() const noexcept {return m&&m->ready&&!m->failed;}
+bool HostNativeFrameWindow::presenting() const noexcept {
+    if(!m)return false;
+    std::lock_guard<std::mutex> lock(m->mutex);
+    return m->ready&&!m->failed&&m->nativeShown;
+}
 }
 #else
 namespace android::skin {
