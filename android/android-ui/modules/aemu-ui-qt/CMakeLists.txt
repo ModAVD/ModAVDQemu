@@ -325,6 +325,59 @@ if(WIN32)
       src/android/skin/qt/dlss-host-presenter.h)
     if(EXISTS "${MODAVD_HOST_FRAMEGEN_DLSS_SDK_ROOT}/include/sl_dlss.h")
       target_sources(aemu-ui-qt PRIVATE src/android/skin/qt/host-dlss-sr.cpp src/android/skin/qt/host-dlss-sr.h)
+      set(MODAVD_CAPTURE_V4_INCLUDE_DIR "" CACHE PATH "Pinned gfxstream directory containing the shared capture-v4-wire.h")
+      if(MODAVD_CAPTURE_V4_INCLUDE_DIR)
+        if(NOT EXISTS "${MODAVD_CAPTURE_V4_INCLUDE_DIR}/capture-v4-wire.h")
+          message(FATAL_ERROR "MODAVD_CAPTURE_V4_INCLUDE_DIR must name the verified shared wire headers")
+        endif()
+        find_program(MODAVD_HOST_OPTICAL_FLOW_DXC NAMES dxc
+          HINTS "$ENV{WindowsSdkVerBinPath}/x64" "$ENV{WindowsSdkDir}/bin/$ENV{WindowsSDKVersion}/x64")
+        if(NOT MODAVD_HOST_OPTICAL_FLOW_DXC)
+          message(FATAL_ERROR "dxc.exe is required to compile host optical flow CS 6_0 shaders")
+        endif()
+        set(_modavd_of_out "${CMAKE_CURRENT_BINARY_DIR}/host-of")
+        set(_modavd_of_upsample "${CMAKE_CURRENT_SOURCE_DIR}/src/android/skin/qt/upsample_mvec.hlsl")
+        set(_modavd_of_fallback "${CMAKE_CURRENT_SOURCE_DIR}/src/android/skin/qt/of_fallback.hlsl")
+        add_custom_command(
+          OUTPUT "${_modavd_of_out}/upsample_clear_cs.h"
+                 "${_modavd_of_out}/upsample_prep_cs.h"
+                 "${_modavd_of_out}/upsample_mvec_cs.h"
+                 "${_modavd_of_out}/of_build_luma_cs.h"
+                 "${_modavd_of_out}/of_downsample_cs.h"
+                 "${_modavd_of_out}/of_match_cs.h"
+                 "${_modavd_of_out}/of_fallback_upsample_cs.h"
+          COMMAND "${CMAKE_COMMAND}" -E make_directory "${_modavd_of_out}"
+          COMMAND "${MODAVD_HOST_OPTICAL_FLOW_DXC}" -T cs_6_0 -E ClearStats -O3 -Fh "${_modavd_of_out}/upsample_clear_cs.h" -Vn kUpsampleClearCs "${_modavd_of_upsample}"
+          COMMAND "${MODAVD_HOST_OPTICAL_FLOW_DXC}" -T cs_6_0 -E PrepLuma -O3 -Fh "${_modavd_of_out}/upsample_prep_cs.h" -Vn kUpsamplePrepCs "${_modavd_of_upsample}"
+          COMMAND "${MODAVD_HOST_OPTICAL_FLOW_DXC}" -T cs_6_0 -E UpsampleMvec -O3 -Fh "${_modavd_of_out}/upsample_mvec_cs.h" -Vn kUpsampleMvecCs "${_modavd_of_upsample}"
+          COMMAND "${MODAVD_HOST_OPTICAL_FLOW_DXC}" -T cs_6_0 -E BuildLumaPair -O3 -Fh "${_modavd_of_out}/of_build_luma_cs.h" -Vn kOfBuildLumaCs "${_modavd_of_fallback}"
+          COMMAND "${MODAVD_HOST_OPTICAL_FLOW_DXC}" -T cs_6_0 -E Downsample2x -O3 -Fh "${_modavd_of_out}/of_downsample_cs.h" -Vn kOfDownsampleCs "${_modavd_of_fallback}"
+          COMMAND "${MODAVD_HOST_OPTICAL_FLOW_DXC}" -T cs_6_0 -E MatchBlock -O3 -Fh "${_modavd_of_out}/of_match_cs.h" -Vn kOfMatchCs "${_modavd_of_fallback}"
+          COMMAND "${MODAVD_HOST_OPTICAL_FLOW_DXC}" -T cs_6_0 -E FallbackUpsample -O3 -Fh "${_modavd_of_out}/of_fallback_upsample_cs.h" -Vn kOfFallbackUpsampleCs "${_modavd_of_fallback}"
+          DEPENDS "${_modavd_of_upsample}" "${_modavd_of_fallback}"
+          VERBATIM)
+        target_sources(aemu-ui-qt PRIVATE
+          src/android/skin/qt/host-optical-flow.cpp
+          src/android/skin/qt/host-optical-flow.h
+          src/android/skin/qt/host-v4-constants.h
+          src/android/skin/qt/capture-v4-frame.h
+          "${_modavd_of_out}/upsample_clear_cs.h"
+          "${_modavd_of_out}/upsample_prep_cs.h"
+          "${_modavd_of_out}/upsample_mvec_cs.h"
+          "${_modavd_of_out}/of_build_luma_cs.h"
+          "${_modavd_of_out}/of_downsample_cs.h"
+          "${_modavd_of_out}/of_match_cs.h"
+          "${_modavd_of_out}/of_fallback_upsample_cs.h")
+        set_property(SOURCE src/android/skin/qt/host-optical-flow.cpp APPEND PROPERTY INCLUDE_DIRECTORIES
+          "${_modavd_of_out}"
+          "${ANDROID_QEMU2_TOP_DIR}/../../hardware/google/gfxstream/third_party/vulkan/include")
+        target_include_directories(aemu-ui-qt PRIVATE "${MODAVD_CAPTURE_V4_INCLUDE_DIR}")
+        target_compile_definitions(aemu-ui-qt PRIVATE MODAVD_CAPTURE_V4_PROTOCOL=1)
+        if(MSVC)
+          set_source_files_properties(src/android/skin/qt/host-optical-flow.cpp
+            PROPERTIES COMPILE_OPTIONS "/EHsc;/U_HAS_EXCEPTIONS;/U_NO_EXCEPTIONS")
+        endif()
+      endif()
       # Production renderer input consumer shares the normal official SDK build.
       # No independent experimental build or runtime switch.
       target_sources(aemu-ui-qt PRIVATE

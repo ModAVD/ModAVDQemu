@@ -28,6 +28,9 @@
 #endif
 #ifdef MODAVD_HOST_FRAMEGEN_DLSS
 #include "dlss-host-presenter.h"
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+#include "capture-v4-frame.h"
+#endif
 #endif
 #include <condition_variable>
 #include <deque>
@@ -95,6 +98,9 @@ struct Presenter {
     virtual ~Presenter()=default;
     virtual bool submit(const QImage&,float,bool)=0; // false is measured overload, not failure
     virtual bool submitRenderer(const std::shared_ptr<modavd::frame_inputs::PendingRendererFrame>&){return false;}
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+    virtual bool submitV4(const std::shared_ptr<modavd::CaptureV4Frame>&){return false;}
+#endif
     virtual PresenterStats snapshot()=0;
     virtual bool asynchronous() const noexcept {return false;}
 };
@@ -180,6 +186,14 @@ struct DlssPresenter final : Presenter {
         if(!r->presented)return false; // a zero count cannot make the child visible
         ++counts.accepted;counts.output+=r->presented;return true;
     }
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+    bool submitV4(const std::shared_ptr<modavd::CaptureV4Frame>& frame) override {
+        const auto r=context.presentV4(frame);
+        if(!r||!r->presented)return false;
+        if(r->status)throw std::runtime_error("V4 DLSS status "+std::to_string(r->status));
+        ++counts.accepted;counts.output+=r->presented;return true;
+    }
+#endif
 
     PresenterStats snapshot() override {return counts;}
 };
@@ -213,7 +227,18 @@ LRESULT CALLBACK surfaceProc(HWND hwnd,UINT message,WPARAM w,LPARAM l) {
 }
 struct HostNativeFrameWindow::Impl {
     struct Job {QImage image; QSize size; uint64_t epoch, sequence; NativeClock::time_point arrival;
-        std::shared_ptr<modavd::frame_inputs::PendingRendererFrame> rendererFrame{};};
+        std::shared_ptr<modavd::frame_inputs::PendingRendererFrame> rendererFrame{};
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+        std::shared_ptr<modavd::CaptureV4Frame> v4Frame{};
+#endif
+        bool nativeFrame() const noexcept {
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+            return bool(rendererFrame) || bool(v4Frame);
+#else
+            return bool(rendererFrame);
+#endif
+        }
+    };
     // Only three explicit leases may be outstanding on the authenticated pipe.
     static constexpr size_t kRendererQueueLimit=3;
     HostNativeFrameWindow* self;
@@ -245,9 +270,15 @@ struct HostNativeFrameWindow::Impl {
     std::optional<Job> job;
     std::deque<Job> rendererJobs;
     NativeClock::time_point lastRendererIngress{};
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+    NativeClock::time_point lastV4Ingress{};
+#endif
     void clearQueuedLocked(){
         if(job){++dropped;job.reset();}
         dropped+=rendererJobs.size();rendererJobs.clear();lastRendererIngress={};
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+        lastV4Ingress={};
+#endif
     }
     std::thread worker;
     explicit Impl(HostNativeFrameWindow* q,QWidget* view,Fallback cb,Telemetry readTelemetry)
@@ -446,7 +477,12 @@ struct HostNativeFrameWindow::Impl {
          const bool rendererOwnsQueue=kind==Backend::Dlss&&(!rendererJobs.empty()||
              (lastRendererIngress!=NativeClock::time_point{}&&
               arrival-lastRendererIngress<std::chrono::milliseconds(250)));
-         if(!rendererOwnsQueue){
+         bool v4OwnsQueue=false;
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+         v4OwnsQueue=kind==Backend::Dlss&&lastV4Ingress!=NativeClock::time_point{}&&
+             arrival-lastV4Ingress<std::chrono::milliseconds(150);
+#endif
+         if(!rendererOwnsQueue&&!v4OwnsQueue){
              if(sourceExtent!=inputExtent){
                  sourceExtent=inputExtent;nativeShown=false;hideEpoch=++epoch;
                  clearQueuedLocked();
@@ -574,10 +610,11 @@ struct HostNativeFrameWindow::Impl {
              if(epoch!=currentEpoch||stopping)return;
              rate.countPresented(actual.output-observed.output);
              if(elapsed>=5.0){input=received;overwritten=dropped;received=dropped=0;}}
+            const bool freshOutput=actual.output>observed.output;
             observed=actual;
             // Async output may arrive after the last source frame. Wake-up from
             // the first real presentation makes even a static initial scene visible.
-            if(!notifiedReady&&(ctx->asynchronous()?actual.real>0:actual.output>0)){
+            if(!notifiedReady&&freshOutput&&(ctx->asynchronous()?actual.real>0:actual.output>0)){
                 notifiedReady=true;reportReady(currentEpoch);
             }
             if(elapsed<5.0)return;
@@ -613,18 +650,53 @@ struct HostNativeFrameWindow::Impl {
         while(true){
             std::optional<Job> next;
             {std::unique_lock<std::mutex> lock(mutex);
-             const auto wake=[this,currentEpoch]{return stopping||job.has_value()||!rendererJobs.empty()||epoch!=currentEpoch||providerUpdate;};
+             const auto wake=[this,currentEpoch]{
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+                 if(kind==Backend::Dlss&&active&&modavd::captureV4Pending())return true;
+#endif
+                 return stopping||job.has_value()||!rendererJobs.empty()||epoch!=currentEpoch||providerUpdate;};
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+             if(kind==Backend::Dlss&&active)cv.wait_for(lock,std::chrono::milliseconds(8),wake);
+             else
+#endif
              if(ctx&&ctx->asynchronous())cv.wait_for(lock,std::chrono::milliseconds(100),wake);
              else cv.wait(lock,wake);
              if(stopping)break;
              providerUpdate=false;
-             if(!job&&rendererJobs.empty()&&epoch!=currentEpoch){currentEpoch=epoch;lock.unlock();ctx.reset();last={};continue;}
-             if(!rendererJobs.empty()){next=std::move(rendererJobs.front());rendererJobs.pop_front();}
-             else if(job){next=std::move(*job);job.reset();}
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+             if(kind==Backend::Dlss&&active){
+                 auto v4=modavd::takeCaptureV4Frame();
+                 if(v4){
+                     QSize extent(int(v4->packet.width),int(v4->packet.height));
+                     if((size.width()>=size.height())==(extent.width()>=extent.height())){
+                         if(sourceExtent!=extent){sourceExtent=extent;nativeShown=false;++epoch;clearQueuedLocked();postHide(epoch);}
+                         lastV4Ingress=NativeClock::now();
+                         ++received;if(job){++dropped;job.reset();}
+                         next=Job{QImage{},extent,epoch,++sequence,lastV4Ingress,{},std::move(v4)};
+                     }
+                 }
+             }
+#endif
+             if(!next&&!job&&rendererJobs.empty()&&epoch!=currentEpoch){currentEpoch=epoch;lock.unlock();ctx.reset();last={};continue;}
+             if(!next){
+                 if(!rendererJobs.empty()){next=std::move(rendererJobs.front());rendererJobs.pop_front();}
+                 else if(job){next=std::move(*job);job.reset();}
+             }
              if(next&&next->epoch!=epoch)continue;
             }
             try {
-                if(!next){sample();continue;}
+                if(!next){
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+                    bool stale=false;
+                    {std::lock_guard<std::mutex> lock(mutex);
+                     if(kind==Backend::Dlss&&lastV4Ingress!=NativeClock::time_point{}&&
+                        NativeClock::now()-lastV4Ingress>=std::chrono::milliseconds(150)){
+                         lastV4Ingress={};nativeShown=false;++visibilityGeneration;stale=true;
+                     }}
+                    if(stale){notifiedReady=false;postHide(currentEpoch);ctx.reset();last={};lastSequence=0;continue;}
+#endif
+                    sample();continue;
+                }
                 if(kind==Backend::Dlss&&NativeClock::now()<retryAt)continue;
                 if(!ctx||currentEpoch!=next->epoch){
                     ctx.reset();currentEpoch=next->epoch;last={};lastSequence=0;expectedPeriod=0.f;
@@ -643,8 +715,8 @@ struct HostNativeFrameWindow::Impl {
                       {
                           std::lock_guard<std::mutex> lock(mutex);
                           if(stopping||epoch!=e)cancelled=true;
-                          else if(!next->rendererFrame&&!rendererJobs.empty())cancelled=true;
-                          else if(!next->rendererFrame&&job&&job->epoch==e){
+                          else if(!next->nativeFrame()&&!rendererJobs.empty())cancelled=true;
+                          else if(!next->nativeFrame()&&job&&job->epoch==e){
                               if(job->size!=next->size)cancelled=true;
                               else{next=std::move(*job);job.reset();}
                           }
@@ -659,7 +731,7 @@ struct HostNativeFrameWindow::Impl {
                 // Public screencap SHM remains RGB888; upload directly to GPU staging.
                 const QImage image=(format==QImage::Format_RGB888||format==QImage::Format_RGBA8888)
                     ?next->image:next->image.convertToFormat(QImage::Format_RGBA8888);
-                if(image.isNull()&&!next->rendererFrame)continue;
+                if(image.isNull()&&!next->nativeFrame())continue;
                 bool reset=last==NativeClock::time_point{};
                 float ms=reset?16.667f:std::chrono::duration<float,std::milli>(next->arrival-last).count();
                 const bool coalesced=lastSequence&&next->sequence!=lastSequence+1;
@@ -685,6 +757,16 @@ struct HostNativeFrameWindow::Impl {
                 const auto presentStart=NativeClock::now();
                 const double age=std::chrono::duration<double,std::milli>(presentStart-next->arrival).count();
                 bool accepted=false;
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+                if(next->v4Frame){
+                    accepted=ctx->submitV4(next->v4Frame);
+                    if(!accepted){
+                        {std::lock_guard<std::mutex> lock(mutex);
+                         if(epoch==next->epoch){nativeShown=false;lastV4Ingress={};++visibilityGeneration;}}
+                        notifiedReady=false;postHide(next->epoch);last={};lastSequence=0;continue;
+                    }
+                }else
+#endif
                 if(next->rendererFrame){
                     accepted=ctx->submitRenderer(next->rendererFrame);
                     if(!accepted){
@@ -696,7 +778,19 @@ struct HostNativeFrameWindow::Impl {
                         last={};lastSequence=0;
                         continue;
                     }
-                }else accepted=ctx->submit(image,ms,reset);
+                }else{
+                    accepted=ctx->submit(image,ms,reset);
+                    if(!accepted&&kind==Backend::Dlss){
+                        if(notifiedReady){
+                            {std::lock_guard<std::mutex> lock(mutex);
+                             if(epoch==next->epoch){nativeShown=false;++visibilityGeneration;}}
+                            postHide(next->epoch);notifiedReady=false;
+                        }
+                        // Cadence is measured from the last actual SDK anchor.
+                        // A single miss need not destroy temporal history.
+                        continue;
+                    }
+                }
                 const auto presentEnd=NativeClock::now();
                 if(accepted){
                     if(kind==Backend::Dlss){consecutiveDlssFailures=0;

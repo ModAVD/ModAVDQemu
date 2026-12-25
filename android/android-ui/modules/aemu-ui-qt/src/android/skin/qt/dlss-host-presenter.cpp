@@ -8,6 +8,13 @@
 #include "sl_security.h"
 #include "dlss-host-presenter.h"
 #include "host-frame-upload.h"
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+#include "capture-v4-frame.h"
+#include "host-optical-flow.h"
+#include "host-v4-constants.h"
+#include <cmath>
+#include <mutex>
+#endif
 #ifdef MODAVD_HOST_DLSS_SR
 #include "host-dlss-sr.h"
 #include "explicit-render-input-frame.h"
@@ -33,10 +40,92 @@
 #include <chrono>
 #include <thread>
 #include <cstring>
+#include <cstddef>
 using Microsoft::WRL::ComPtr;
 using Clock=std::chrono::steady_clock;
 static HMODULE runtimeSL=nullptr;
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+namespace {
+struct V4Inbox {
+ std::mutex mutex;
+ uint64_t session=0,last=0;
+ std::shared_ptr<modavd::CaptureV4Frame> pending;
+};
+V4Inbox& v4Inbox(){static V4Inbox value;return value;}
+}
+void modavd::beginCaptureV4Session(uint64_t s) noexcept {
+ auto& b=v4Inbox();std::lock_guard<std::mutex> lock(b.mutex);
+ b.pending.reset();b.session=s;b.last=0;
+}
+void modavd::endCaptureV4Session(uint64_t s) noexcept {
+ auto& b=v4Inbox();std::lock_guard<std::mutex> lock(b.mutex);
+ if(b.session==s){b.pending.reset();b.last=0;b.session=0;}
+}
+void modavd::offerCaptureV4Frame(std::shared_ptr<CaptureV4Frame> p) noexcept {
+ auto& b=v4Inbox();std::lock_guard<std::mutex> lock(b.mutex);
+ if(!p||!p->poolSlot||!b.session||p->packet.token.session!=b.session||
+    p->packet.provenance.postSerial<=b.last||!capture_v4::sdkInputVerified(p->packet))return;
+ b.last=p->packet.provenance.postSerial;
+ b.pending=std::move(p);
+}
+bool modavd::captureV4Pending() noexcept {
+ auto& b=v4Inbox();std::lock_guard<std::mutex> lock(b.mutex);return bool(b.pending);
+}
+std::shared_ptr<modavd::CaptureV4Frame> modavd::takeCaptureV4Frame() noexcept {
+ auto& b=v4Inbox();std::lock_guard<std::mutex> lock(b.mutex);
+ auto p=std::move(b.pending);
+ if(!p||Clock::now()-p->admitted>std::chrono::milliseconds(150))return {};
+ return p;
+}
+#endif
+
 static std::atomic<bool> contextInUse{false};
+static std::atomic<uint64_t> fgContextSequence{0};
+// Separate configured/requested FG from the applied SDK mode. A failed mode
+// call leaves ownership uncertain; shutdown still attempts an explicit Off.
+struct DlssFgLifecycle {
+    bool enabled=false,touched=false;
+    template<class Apply> bool enable(Apply apply) {
+        if(enabled)return false;
+        touched=true;apply(true);enabled=true;return true;
+    }
+    template<class Apply> bool disable(Apply apply) {
+        if(!touched)return false;
+        apply(false);touched=false;enabled=false;return true;
+    }
+};
+// Read-only subset of the public NVIDIA NVAPI SDK ABI (MIT).
+// See nvapi.h NV_GET_SLEEP_STATUS_PARAMS_V1 / nvapi_interface.h.
+// The current driver supplies these values, not Streamline frame counters
+// or an inferred classification. Do not synthesize values if unavailable.
+#pragma pack(push,8)
+struct NvapiSleepStatusV1 {
+    uint32_t version;
+    uint8_t lowLatency,fullscreenVrr,cplVsync;
+    uint32_t sleepIntervalUs;
+    uint8_t gameSleep,fullscreenIFlip,fgMultiplier,dfgControl;
+    uint32_t dfgFrameTimeTargetUs;
+    uint8_t reserved[114];
+};
+#pragma pack(pop)
+static_assert(sizeof(NvapiSleepStatusV1)==136);
+static_assert(offsetof(NvapiSleepStatusV1,fgMultiplier)==14);
+static bool queryDriverSleepStatus(ID3D12Device* device,NvapiSleepStatusV1& out,int& status) {
+    if(!device)return false;
+    HMODULE module{};
+    // Use only the driver module already loaded by Streamline, holding a
+    // temporary module reference through this read. No NVAPI setters.
+    if(!GetModuleHandleExW(0,L"nvapi64.dll",&module))return false;
+    using QueryInterface=void* (__cdecl*)(uint32_t);
+    using GetSleepStatus=int (__cdecl*)(IUnknown*,NvapiSleepStatusV1*);
+    const auto query=reinterpret_cast<QueryInterface>(GetProcAddress(module,"nvapi_QueryInterface"));
+    const auto get=query?reinterpret_cast<GetSleepStatus>(query(0xaef96ca1u)):nullptr;
+    out={};
+    out.version=uint32_t(sizeof(out))|(1u<<16); // official MAKE_NVAPI_VERSION(...,1)
+    if(get)status=get(device,&out);
+    FreeLibrary(module);
+    return get!=nullptr;
+}
 template<class T> T* slLoad(const char* name){return reinterpret_cast<T*>(GetProcAddress(runtimeSL,name));}
 extern "C" sl::Result slInit(const sl::Preferences& p,uint64_t i){
 
@@ -111,10 +200,30 @@ static bool verifyDlssSrRuntime(const std::wstring& dir){
 #endif
 constexpr auto readState=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 struct modavd::DlssHostPresenter::Impl{
- unsigned W=0,H=0,inW=0,inH=0,frameId=0;bool lockHeld=false,fgEnabled=true,srReported=false;
+ unsigned W=0,H=0,inW=0,inH=0,frameId=0;bool lockHeld=false,fgEnabled=true,srReported=false,useDlssSrRequested=false;
  PFun_slDLSSGGetState* getState=nullptr;PFun_slDLSSGSetOptions* setOptions=nullptr;PFun_slReflexSetOptions* setReflex=nullptr;PFun_slReflexSleep* sleepReflex=nullptr;PFun_slPCLSetMarker* markPCL=nullptr;
  bool active=false;HANDLE event{};UINT64 fenceId{};bool tearing=false;
- ComPtr<IDXGIFactory6> factory;ComPtr<ID3D12Device> dev;ComPtr<ID3D12CommandQueue> queue;ComPtr<ID3D12CommandAllocator> alloc;
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+ uint64_t v4Session=0,v4Post=0;
+ modavd::capture_v4::DepthConvention v4LastDepthConv=modavd::capture_v4::DepthConvention::Unknown;
+ bool v4History=false;
+ std::unique_ptr<modavd::HostOpticalFlowEngine> opticalFlow;
+ struct V4PoolCacheEntry {
+  uint64_t generation=0;
+  uint32_t width=0,height=0;
+  ComPtr<ID3D12Resource> color,depth;
+ };
+ std::array<V4PoolCacheEntry,4> v4PoolCache;
+#endif
+ bool qaUpscale=false,qaAwaiting=false;
+ uint64_t qaMisses=0;
+ uint32_t fgGeneratedRequested=0;
+ DlssFgLifecycle fgMode;
+ const uint64_t fgSession=++fgContextSequence;
+ Clock::time_point fgReport{};
+ uint64_t fgAnchorSamples=0,fgSdkPresents=0;
+ uint32_t fgSdkMin=UINT32_MAX,fgSdkMax=0;
+ ComPtr<IDXGIFactory6> factory;ComPtr<ID3D12Device> dev,nativeDiagnosticsDevice;ComPtr<ID3D12CommandQueue> queue;ComPtr<ID3D12CommandAllocator> alloc;
  ComPtr<ID3D12GraphicsCommandList> list;ComPtr<ID3D12Fence> fence;ComPtr<IDXGISwapChain3> swap;
  struct Tex{ComPtr<ID3D12Resource> image,upload;D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};UINT64 bytes{};};
  // Two slots bound CPU/GPU overlap to one additional real input. Each owns
@@ -128,6 +237,10 @@ struct modavd::DlssHostPresenter::Impl{
   ComPtr<ID3D12Fence> inputsFence;
   UINT64 inputsValue=0;
   bool inputsUnknown=false,presentSucceeded=false;
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+  std::shared_ptr<modavd::CaptureV4Frame> v4Frame;
+  ComPtr<ID3D12Resource> v4Color,v4Depth;
+#endif
 #ifdef MODAVD_HOST_DLSS_SR
   std::shared_ptr<frame_inputs::PendingRendererFrame> rendererFrame;
   std::shared_ptr<frame_inputs::FrameSession> rendererSession;
@@ -180,6 +293,61 @@ struct modavd::DlssHostPresenter::Impl{
   }
   slot.inputsUnknown=false;
  }
+ void applyFgMode(bool enable) {
+  if(GetCurrentThreadId()!=presentOwner)throw std::runtime_error("DLSS mode owner changed");
+  sl::DLSSGOptions options{};
+  options.mode=enable?sl::DLSSGMode::eOn:sl::DLSSGMode::eOff;
+  options.numFramesToGenerate=fgGeneratedRequested;
+  options.numBackBuffers=3;
+  options.mvecDepthWidth=inW;
+  options.mvecDepthHeight=inH;
+  options.colorWidth=W;
+  options.colorHeight=H;
+  options.colorBufferFormat=DXGI_FORMAT_R8G8B8A8_UNORM;
+  options.mvecBufferFormat=DXGI_FORMAT_R32G32_FLOAT;
+  options.depthBufferFormat=DXGI_FORMAT_R32_FLOAT;
+  options.hudLessBufferFormat=DXGI_FORMAT_R8G8B8A8_UNORM;
+  ck(setOptions(viewport,options),enable?"DLSS mode on":"DLSS mode off");
+  fprintf(stderr,"HOST_DLSS_MODE session=%llu enabled=%u frame=%u swapchain=%p owner=%lu gen=%u\n",
+          (unsigned long long)fgSession,unsigned(enable),frameId,static_cast<void*>(swap.Get()),
+          (unsigned long)GetCurrentThreadId(),fgGeneratedRequested);
+ }
+ bool enableFgForReadyFrame() {
+  if(!fgEnabled)return false;
+  const bool changed=fgMode.enable([&](bool enable){applyFgMode(enable);});
+  if(changed){
+   fgReport={};fgAnchorSamples=fgSdkPresents=0;fgSdkMin=UINT32_MAX;fgSdkMax=0;
+  }
+  return changed;
+ }
+ void disableFgAfterDrain() {
+  if(!fgMode.touched)return;
+  for(auto& slot:slots)waitSlot(slot);
+  fgMode.disable([&](bool enable){applyFgMode(enable);});
+#ifdef MODAVD_HOST_DLSS_SR
+  lastExplicit=false;if(explicitSession)explicitSession->breakHistory();
+#endif
+ }
+ void observeFg(const sl::DLSSGState& state,uint32_t frame) {
+  if(!fgMode.enabled)return;
+  ++fgAnchorSamples;fgSdkPresents+=state.numFramesActuallyPresented;
+  fgSdkMin=(std::min)(fgSdkMin,state.numFramesActuallyPresented);
+  fgSdkMax=(std::max)(fgSdkMax,state.numFramesActuallyPresented);
+  const auto now=Clock::now();
+  if(fgReport!=Clock::time_point{}&&now-fgReport<std::chrono::seconds(5))return;
+  NvapiSleepStatusV1 driver{};
+  int nvStatus=0;
+  const bool queried=queryDriverSleepStatus(nativeDiagnosticsDevice.Get(),driver,nvStatus);
+  fprintf(stderr,"HOST_DLSS_DRIVER session=%llu frame=%u swapchain=%p sdk_status=%u sdk_anchors=%llu sdk_presents=%llu sdk_min=%u sdk_max=%u nvapi_queried=%u",
+          (unsigned long long)fgSession,frame,static_cast<void*>(swap.Get()),unsigned(state.status),
+          (unsigned long long)fgAnchorSamples,(unsigned long long)fgSdkPresents,fgSdkMin,fgSdkMax,unsigned(queried));
+  if(queried)fprintf(stderr," nvapi_status=%d",nvStatus);
+  if(queried&&nvStatus==0)fprintf(stderr," driver_fg_multiplier=%u driver_iflip=%u driver_game_sleep=%u driver_sleep_us=%u driver_dfg=%u",
+          unsigned(driver.fgMultiplier),unsigned(driver.fullscreenIFlip),unsigned(driver.gameSleep),
+          driver.sleepIntervalUs,unsigned(driver.dfgControl));
+  fputc('\n',stderr);
+  fgReport=now;fgAnchorSamples=fgSdkPresents=0;fgSdkMin=UINT32_MAX;fgSdkMax=0;
+ }
  bool shutdown() {
   // A failed marker/GetState after Present cannot be treated as a known
   // input lifetime. Recover the most recent successful Present on the
@@ -198,11 +366,16 @@ struct modavd::DlssHostPresenter::Impl{
     for(auto& slot:slots)waitSlot(slot);
    }catch(...){if(!dev||SUCCEEDED(dev->GetDeviceRemovedReason()))return false;}}
   for(auto& slot:slots)slot.inputsFence.Reset();
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+  if(opticalFlow){opticalFlow->close();opticalFlow.reset();}
+  for(auto& c:v4PoolCache){c.color.Reset();c.depth.Reset();c.generation=0;}
+#endif
 #ifdef MODAVD_HOST_DLSS_SR
   if(dlssSr){try{dlssSr->close();dlssSr.reset();}catch(...){return false;}}
 #endif
   if(active){
-   if(setOptions){sl::DLSSGOptions off{};setOptions(viewport,off);}
+   try{if(setOptions)fgMode.disable([&](bool enable){applyFgMode(enable);});}
+   catch(...){return false;} // retain context if SDK mode/retirement is uncertain
    try{if(queue&&fence&&event&&dev&&SUCCEEDED(dev->GetDeviceRemovedReason()))sync();}catch(...){return false;}
    swap.Reset();if(slShutdown()!=sl::Result::eOk)return false;active=false;getState=nullptr;setOptions=nullptr;setReflex=nullptr;sleepReflex=nullptr;markPCL=nullptr;
   }
@@ -283,6 +456,11 @@ struct modavd::DlssHostPresenter::Impl{
 #ifdef MODAVD_HOST_DLSS_SR
    finishRendererRetirement(slot);
 #endif
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+   slot.v4Color.Reset();
+   slot.v4Depth.Reset();
+   slot.v4Frame.reset();
+#endif
    slot.clientValue=slot.inputsValue=0;
    slot.inputsFence.Reset();
  }
@@ -310,6 +488,7 @@ struct modavd::DlssHostPresenter::Impl{
   if(targetShortEdge&&backendLength>=std::size(backendName))throw std::runtime_error("invalid super resolution backend");
   const std::wstring_view srBackend=backendLength<std::size(backendName)?std::wstring_view(backendName,backendLength):std::wstring_view{};
   const bool useDlssSr=srBackend==L"dlss";
+  useDlssSrRequested=useDlssSr;
   if(!fgEnabled&&(!useDlssSr||!targetShortEdge))throw std::runtime_error("DLSS host without FG requires DLSS SR");
   if(targetShortEdge&&!srBackend.empty()&&!useDlssSr&&srBackend!=L"fsr1")throw std::runtime_error("invalid super resolution backend");
   if(useDlssSr){
@@ -354,7 +533,9 @@ struct modavd::DlssHostPresenter::Impl{
   if(!a)throw std::runtime_error("no compatible GPU");
   auto d3d=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);auto create=reinterpret_cast<decltype(&D3D12CreateDevice)>(GetProcAddress(d3d,"D3D12CreateDevice"));
   if(!create)throw std::runtime_error("D3D12 missing");hr(create(a.Get(),D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(&dev)),"device");
-  ck(slSetD3DDevice(dev.Get()),"set native device");upgrade(dev);upgrade(factory);
+  ck(slSetD3DDevice(dev.Get()),"set native device");
+  if(fgEnabled)nativeDiagnosticsDevice=dev; // NVAPI receives original device, not SL proxy.
+  upgrade(dev);upgrade(factory);
   if(fgEnabled){feature(sl::kFeatureDLSS_G,"slDLSSGGetState",getState);feature(sl::kFeatureDLSS_G,"slDLSSGSetOptions",setOptions);feature(sl::kFeatureReflex,"slReflexSetOptions",setReflex);feature(sl::kFeatureReflex,"slReflexSleep",sleepReflex);feature(sl::kFeaturePCL,"slPCLSetMarker",markPCL);}
   D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;hr(dev->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"queue");
   hr(dev->CreateCommandAllocator(q.Type,IID_PPV_ARGS(&alloc)),"allocator");
@@ -364,17 +545,24 @@ struct modavd::DlssHostPresenter::Impl{
   DXGI_SWAP_CHAIN_DESC1 sc{};sc.Width=W;sc.Height=H;sc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;sc.SampleDesc.Count=1;sc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;sc.BufferCount=3;sc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;sc.Scaling=DXGI_SCALING_STRETCH;sc.AlphaMode=DXGI_ALPHA_MODE_IGNORE;sc.Flags=tearing?DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING:0;
   ComPtr<IDXGISwapChain1> temp;hr(factory->CreateSwapChainForHwnd(queue.Get(),wnd,&sc,nullptr,nullptr,&temp),"proxy swapchain");hr(temp.As(&swap),"swapchain3");temp.Reset();
   if(fgEnabled){
+  presentOwner=GetCurrentThreadId();
   sl::ReflexOptions reflex{};reflex.mode=sl::ReflexMode::eLowLatency;ck(setReflex(reflex),"reflex");
   sl::DLSSGState state{};ck(getState(viewport,state,nullptr),"DLSS state");
   fprintf(stderr,"HOST_DLSS maxMultiplier=%u requested=%u dynamic=%d\n",state.numFramesToGenerateMax+1,multiplier,int(state.bIsDynamicMFGSupported));
   if(gen>state.numFramesToGenerateMax)throw std::runtime_error("unsupported multiplier");
-  sl::DLSSGOptions options{};options.mode=gen?sl::DLSSGMode::eOn:sl::DLSSGMode::eOff;options.numFramesToGenerate=gen?gen:1;
-  ck(setOptions(viewport,options),"DLSS options");
+  if(state.minWidthOrHeight&&(std::min)(W,H)<state.minWidthOrHeight)
+      throw std::runtime_error("DLSS-G output resolution below supported minimum");
+  fgGeneratedRequested=gen;
+  // Initialize resources and the proxy while mode remains off. Enable
+  // once, on this owner, only after the first valid input is ready.
+  fprintf(stderr,"HOST_DLSS_MODE session=%llu deferred=1 gen=%u owner=%lu\n",
+          (unsigned long long)fgSession,gen,(unsigned long)presentOwner);
+#ifndef MODAVD_CAPTURE_V4_PROTOCOL
   depth=texture(DXGI_FORMAT_R32_FLOAT);ui=texture(DXGI_FORMAT_R8_UNORM);
   fprintf(stderr,"HOST_DLSS motion=static_host_plane (no game depth/motion supplied)\n");
   // Static vectors exist only when the optional hardware path was not opened.
     motion=texture(DXGI_FORMAT_R32G32_FLOAT);
-  std::vector<float> z(size_t(W)*H,.5f); // RGB compatibility resources only. Never substitute these for authenticated renderer input.
+  std::vector<float> z(size_t(W)*H,.5f); // Host display plane, not guest geometry.
   std::vector<uint8_t> alpha(size_t(W)*H,0);
   begin(alloc.Get());upload(depth,z.data(),W*4);
   if(motion.image){std::vector<float> mv(size_t(W)*H*2,0.f);upload(motion,mv.data(),W*8);}
@@ -382,12 +570,17 @@ struct modavd::DlssHostPresenter::Impl{
   // These inputs are immutable for the lifetime of this context. Their
   // initialization-only upload buffers can be released after the fence.
   depth.upload.Reset();motion.upload.Reset();ui.upload.Reset();
+#endif
   }
   const bool upscale=W!=inW||H!=inH;
   if(upscale){
       if(useDlssSr){
 #ifdef MODAVD_HOST_DLSS_SR
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+          qaUpscale=true; // open SR lazily for authenticated V4 native render extent
+#else
           dlssSr=std::make_unique<HostDlssSrPass>();dlssSr->open(dev.Get(),inW,inH,W,H);
+#endif
 #else
           throw std::runtime_error("official DLSS SR not built");
 #endif
@@ -417,12 +610,21 @@ struct modavd::DlssHostPresenter::Impl{
  }
 #ifdef MODAVD_HOST_DLSS_SR
  std::optional<sl::DLSSGState> frameRenderer(const std::shared_ptr<frame_inputs::PendingRendererFrame>& inputFrame){
-  if(!inputFrame)return {};
+  if(!inputFrame){disableFgAfterDrain();return {};}
   const auto& packet=inputFrame->packet();const auto& m=packet.metadata;
   frame_inputs::RendererGpuLease lease;
-  auto reject=[&](){lease={};inputFrame->dropUnused();return std::optional<sl::DLSSGState>{};};
+  auto reject=[&](){lease={};inputFrame->dropUnused();disableFgAfterDrain();
+                    return std::optional<sl::DLSSGState>{};};
   if(m.renderWidth!=inW||m.renderHeight!=inH||m.outputWidth!=W||m.outputHeight!=H||
      !packet.producer.valid())return reject();
+  if((W!=inW||H!=inH)&&qaUpscale&&!dlssSr){
+   // This route receives the actual pre-HUD source and exactly matching metadata;
+   // the diagnostic pair stream is neither needed nor a source of dimensions.
+   auto sr=std::make_unique<HostDlssSrPass>();
+   sr->open(dev.Get(),inW,inH,W,H,inW,inH);
+   for(unsigned s=0;s<slots.size();++s)sr->bind(s,slots[s].nativeColor.image.Get());
+   dlssSr=std::move(sr);
+  }
   if((W!=inW||H!=inH) && (!dlssSr||!dlssSr->prepareRendererInput(inW,inH,W,H,m.preExposure)))return reject();
   if(!fgEnabled&&!dlssSr)return reject();
   if(!presentOwner)presentOwner=GetCurrentThreadId();
@@ -473,12 +675,13 @@ struct modavd::DlssHostPresenter::Impl{
    if(explicitSession->acquire(m.epoch,m.frame,ready,false)!=frame_inputs::Result::Ok)
        throw std::runtime_error("renderer rejection acquisition order");
    slot.rendererFrame=inputFrame;slot.rendererSession=explicitSession;slot.rendererLease=std::move(lease);
-   scheduleRendererRetirement(slot);return {};
+   scheduleRendererRetirement(slot);disableFgAfterDrain();return {};
   }
   slot.rendererFrame=inputFrame;slot.rendererSession=explicitSession;slot.rendererLease=std::move(lease);
   // SDK may retain tagged resources on any failure. Never acknowledge this lease as unused.
   inputFrame->markGpuUsed();
   auto& real=*slot.rendererLease;
+  enableFgForReadyFrame(); // authenticated, actual ready fence observed
   sl::FrameToken* token{};ck(slGetNewFrameToken(token,&i),"renderer frame token");
   if(fgEnabled){ck(sleepReflex(*token),"renderer reflex sleep");ck(markPCL(sl::PCLMarker::eSimulationStart,*token),"renderer sim start");
                 ck(markPCL(sl::PCLMarker::eSimulationEnd,*token),"renderer sim end");
@@ -517,27 +720,163 @@ struct modavd::DlssHostPresenter::Impl{
   slot.presentSucceeded=true;
   if(fgEnabled)ck(markPCL(sl::PCLMarker::ePresentEnd,*token),"renderer present end");
   sl::DLSSGState state{};
-  if(fgEnabled){ck(getState(viewport,state,nullptr),"renderer DLSS present state");rememberInputs(slot,state);}
+  if(fgEnabled){ck(getState(viewport,state,nullptr),"renderer DLSS present state");rememberInputs(slot,state);observeFg(state,i);}
   else{state.numFramesActuallyPresented=1;state.status=sl::DLSSGStatus::eOk;}
   slot.rendererPresented=state.status==sl::DLSSGStatus::eOk;
   scheduleRendererRetirement(slot);lastExplicit=slot.rendererPresented;return state;
  }
 #endif
+#if defined(MODAVD_CAPTURE_V4_PROTOCOL) && defined(MODAVD_HOST_DLSS_SR)
+ std::optional<sl::DLSSGState> frameV4(const std::shared_ptr<modavd::CaptureV4Frame>& frame){
+  auto reject=[&](){v4History=false;disableFgAfterDrain();return std::optional<sl::DLSSGState>{};};
+  if(!frame||!frame->poolSlot||!modavd::capture_v4::sdkInputVerified(frame->packet))return reject();
+  const auto& p=frame->packet;
+  const auto& ps=*frame->poolSlot;
+  if(p.width!=inW||p.height!=inH||ps.width!=inW||ps.height!=inH||
+     !ps.colorHandle||!ps.depthHandle||ps.poolIndex>=v4PoolCache.size()||
+     Clock::now()-frame->admitted>std::chrono::milliseconds(150))return reject();
+  if(p.token.session==v4Session&&p.provenance.postSerial<=v4Post)return reject();
+  LUID lid=dev->GetAdapterLuid();uint64_t adapter=0;static_assert(sizeof(lid)==sizeof(adapter));
+  std::memcpy(&adapter,&lid,sizeof(adapter));if(adapter!=p.adapter||ps.adapterLuid!=adapter)return reject();
+  if(!fgEnabled&&W==inW&&H==inH)return reject();
+  if((W!=inW||H!=inH)&&useDlssSrRequested&&!dlssSr){
+   auto sr=std::make_unique<HostDlssSrPass>();sr->open(dev.Get(),inW,inH,W,H,inW,inH);
+   dlssSr=std::move(sr);
+  }
+  if(!opticalFlow||opticalFlow->width()!=inW||opticalFlow->height()!=inH){
+   auto of=std::make_unique<modavd::HostOpticalFlowEngine>();
+   if(!of->open(dev.Get(),queue.Get(),inW,inH))return reject();
+   opticalFlow=std::move(of);
+  }
+  if(!presentOwner)presentOwner=GetCurrentThreadId();
+  if(presentOwner!=GetCurrentThreadId())throw std::runtime_error("V4 present owner changed");
+  auto i=frameId++;auto& slot=slots[i%slots.size()];waitSlot(slot);
+
+  auto& cache=v4PoolCache[ps.poolIndex];
+  if(cache.generation!=ps.generation||cache.width!=ps.width||cache.height!=ps.height||!cache.color||!cache.depth){
+   cache.color.Reset();cache.depth.Reset();
+   if(FAILED(dev->OpenSharedHandle(ps.colorHandle,IID_PPV_ARGS(&cache.color)))||
+      FAILED(dev->OpenSharedHandle(ps.depthHandle,IID_PPV_ARGS(&cache.depth)))||
+      !cache.color||!cache.depth)return reject();
+   const auto dc=cache.color->GetDesc(),dd=cache.depth->GetDesc();
+   if(dc.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D||dc.Width!=inW||dc.Height!=inH||dc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||
+      dd.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D||dd.Width!=inW||dd.Height!=inH||dd.Format!=DXGI_FORMAT_R32_FLOAT){
+    cache.color.Reset();cache.depth.Reset();return reject();
+   }
+   cache.generation=ps.generation;cache.width=ps.width;cache.height=ps.height;
+  }
+
+  const bool firstOrChanged=!v4History||p.token.session!=v4Session||p.conventions.depth!=v4LastDepthConv;
+  const bool depthReversed=(p.conventions.depth==modavd::capture_v4::DepthConvention::Reversed);
+  modavd::OpticalFlowOutput ofOut{};
+  if(!opticalFlow->compute(i%modavd::HostOpticalFlowEngine::kMaxOutputSlots,
+                           cache.color.Get(),cache.depth.Get(),depthReversed,
+                           firstOrChanged,ofOut,D3D12_RESOURCE_STATE_COMMON)||
+     !ofOut.motionVectors){
+   return reject();
+  }
+
+  bool reset=firstOrChanged||ofOut.sceneCut||((p.flags&modavd::capture_v4::SceneCutSuggested)!=0);
+  if(enableFgForReadyFrame())reset=true;
+  sl::Constants constants{};
+  if(!modavd::buildV4SlConstants(inW,inH,p.conventions.depth,reset,constants))return reject();
+
+  slot.v4Frame=frame;slot.v4Color=cache.color;slot.v4Depth=cache.depth;
+  slot.inputsUnknown=fgEnabled;slot.presentSucceeded=false;
+  sl::FrameToken* token{};ck(slGetNewFrameToken(token,&i),"V4 frame token");
+  if(fgEnabled){
+   ck(sleepReflex(*token),"V4 reflex sleep");
+   ck(markPCL(sl::PCLMarker::eSimulationStart,*token),"V4 simulation start");
+   ck(markPCL(sl::PCLMarker::eSimulationEnd,*token),"V4 simulation end");
+   ck(markPCL(sl::PCLMarker::eRenderSubmitStart,*token),"V4 render start");
+   ck(slSetConstants(constants,*token,viewport),"V4 FG constants");
+  }
+  ComPtr<ID3D12Resource> back;hr(swap->GetBuffer(swap->GetCurrentBackBufferIndex(),IID_PPV_ARGS(&back)),"V4 backbuffer");
+  begin(slot.allocator.Get());
+  auto* color=slot.v4Color.Get();auto* depthRes=slot.v4Depth.Get();auto* motionRes=ofOut.motionVectors;
+  auto* out=slot.color.image.Get();
+  barrier(color,D3D12_RESOURCE_STATE_COMMON,readState);
+  barrier(depthRes,D3D12_RESOURCE_STATE_COMMON,readState);
+  if(dlssSr){
+   dlssSr->recordMatched(list.Get(),*token,out,color,depthRes,motionRes,constants);
+  }
+#ifdef MODAVD_HOST_SUPER_RESOLUTION
+  else if(spatial){
+   spatial->record(list.Get(),color,readState,out,readState);
+  }
+#endif
+  else{
+   barrier(color,readState,D3D12_RESOURCE_STATE_COPY_SOURCE);
+   barrier(out,readState,D3D12_RESOURCE_STATE_COPY_DEST);
+   list->CopyResource(out,color);
+   barrier(out,D3D12_RESOURCE_STATE_COPY_DEST,readState);
+   barrier(color,D3D12_RESOURCE_STATE_COPY_SOURCE,readState);
+  }
+  barrier(out,readState,D3D12_RESOURCE_STATE_COPY_SOURCE);
+  barrier(back.Get(),D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_COPY_DEST);
+  list->CopyResource(back.Get(),out);
+  barrier(back.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PRESENT);
+  barrier(out,D3D12_RESOURCE_STATE_COPY_SOURCE,readState);
+  if(fgEnabled){
+   sl::Extent full{0,0,W,H},render{0,0,inW,inH};
+   sl::Resource dz(sl::ResourceType::eTex2d,depthRes,readState),
+                mv(sl::ResourceType::eTex2d,motionRes,readState),
+                hudless(sl::ResourceType::eTex2d,out,readState);
+   auto life=sl::ResourceLifecycle::eValidUntilPresent;
+   sl::ResourceTag tags[]={{nullptr,sl::kBufferTypeBackbuffer,life,&full},
+                           {&dz,sl::kBufferTypeDepth,life,&render},
+                           {&mv,sl::kBufferTypeMotionVectors,life,&render},
+                           {&hudless,sl::kBufferTypeHUDLessColor,life,&full}};
+   slot.inputsUnknown=true;slot.presentSucceeded=false;
+   ck(slSetTagForFrame(*token,viewport,tags,4,list.Get()),"V4 FG tags");
+  }
+  execute();slot.clientValue=++fenceId;hr(queue->Signal(fence.Get(),slot.clientValue),"V4 real GPU fence");
+  if(fgEnabled){ck(markPCL(sl::PCLMarker::eRenderSubmitEnd,*token),"V4 render end");ck(markPCL(sl::PCLMarker::ePresentStart,*token),"V4 present start");}
+  hr(swap->Present(tearing?0:1,tearing?DXGI_PRESENT_ALLOW_TEARING:0),"V4 proxy present");slot.presentSucceeded=true;
+  if(fgEnabled)ck(markPCL(sl::PCLMarker::ePresentEnd,*token),"V4 present end");
+  sl::DLSSGState state{};
+  if(fgEnabled){ck(getState(viewport,state,nullptr),"V4 FG state");rememberInputs(slot,state);observeFg(state,i);}
+  else{state.numFramesActuallyPresented=1;state.status=sl::DLSSGStatus::eOk;}
+  v4Session=p.token.session;v4Post=p.provenance.postSerial;v4LastDepthConv=p.conventions.depth;
+  v4History=state.status==sl::DLSSGStatus::eOk&&state.numFramesActuallyPresented>0;
+  if(!v4History)disableFgAfterDrain();
+  if(p.token.capture<=3||p.token.capture%120==0||!v4History){
+   fprintf(stderr,"HOST_CAPTURE_V4_SDK post=%llu capture=%llu of=%u reset=%u cut=%u sdk_status=%u sdk_presents=%u\n",
+           (unsigned long long)v4Post,(unsigned long long)p.token.capture,
+           unsigned(ofOut.backend),unsigned(reset),unsigned(ofOut.sceneCut),
+           unsigned(state.status),state.numFramesActuallyPresented);
+  }
+  return state;
+ }
+#endif
  sl::DLSSGState frame(const uint8_t* pixels,size_t stride,bool reset,bool rgb888){
-  if(!pixels||stride<size_t(inW)*(rgb888?3:4))throw std::runtime_error("invalid host frame");
-  // An RGB callback has no post token. Only frameRenderer() can own the color,
-  // depth, motion, camera and retirement fence of one authenticated submission.
-  // Strict mode must not silently enter the ordinary static-host-plane path.
+  if(!pixels||stride<size_t(inW)*(rgb888?3:4)){
+   disableFgAfterDrain();throw std::runtime_error("invalid host frame");
+  }
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+  // Honest RGB bypass: when no active V4 3D bundle exists (e.g. 2D Android UI),
+  // never synthesize 0.5 depth or zero MVs for Streamline; let Qt exposeOriginal().
+  qaAwaiting=true;
+  v4History=false;
+  if(fgMode.enabled)disableFgAfterDrain();
+#ifdef MODAVD_HOST_DLSS_SR
+  if(lastExplicit){lastExplicit=false;if(explicitSession)explicitSession->breakHistory();}
+#endif
+  if(++qaMisses==1)fprintf(stderr,"HOST_DLSS original_rgb=1 sdk_submit=0 reason=awaiting_v4_3d_bundle\n");
+  return {};
+#else
   static const bool strictNative=[](){
    wchar_t f[2]{};
    return GetEnvironmentVariableW(L"MODAVD_HOST_REQUIRE_RENDERER_INPUT",f,2)==1&&f[0]==L'1';
   }();
-  if(strictNative){
+  qaAwaiting=strictNative;
+  if(qaAwaiting){
+   if(fgMode.enabled)disableFgAfterDrain();
 #ifdef MODAVD_HOST_DLSS_SR
    if(lastExplicit){lastExplicit=false;if(explicitSession)explicitSession->breakHistory();}
 #endif
-   fprintf(stderr,"HOST_DLSS original_rgb=1 sdk_submit=0 reason=no_same_post_token\n");
-   return {}; // no Streamline token, SDK count, or frameId consumed
+   if(++qaMisses==1)fprintf(stderr,"HOST_DLSS original_rgb=1 sdk_submit=0 reason=no_same_post_token\n");
+   return {};
   }
   uint32_t i=frameId++;
 #ifdef MODAVD_HOST_DLSS_SR
@@ -550,6 +889,7 @@ struct modavd::DlssHostPresenter::Impl{
   auto ms=[](Clock::time_point a,Clock::time_point b){return std::chrono::duration<double,std::milli>(b-a).count();};
   const auto started=Clock::now();
   waitSlot(slot);
+  if(enableFgForReadyFrame())reset=true;
   const auto slotReady=Clock::now();
   sl::FrameToken* token{};ck(slGetNewFrameToken(token,&i),"frame token");
   if(fgEnabled)ck(sleepReflex(*token),"reflex sleep");const auto reflexEnd=Clock::now();
@@ -607,7 +947,7 @@ struct modavd::DlssHostPresenter::Impl{
   // GetState is not thread safe: call it once on the Present owner thread,
   // with null options (no expensive VRAM query). Only its output is counted.
   sl::DLSSGState state{};
-  if(fgEnabled){ck(getState(viewport,state,nullptr),"DLSS present state");rememberInputs(slot,state);}
+  if(fgEnabled){ck(getState(viewport,state,nullptr),"DLSS present state");rememberInputs(slot,state);observeFg(state,i);}
   else{state.numFramesActuallyPresented=1;state.status=sl::DLSSGStatus::eOk;} // exactly one successful native Present, no generated frames
 #ifdef MODAVD_HOST_DLSS_SR
   if(dlssSr&&!srReported){
@@ -622,6 +962,7 @@ struct modavd::DlssHostPresenter::Impl{
               ms(reflexEnd,copyStart)+ms(copyEnd,presentStart),ms(presentStart,presentEnd),
               ms(presentEnd,finished),ms(started,finished),state.numFramesActuallyPresented);
   return state;
+#endif
  }
 };
 
@@ -659,10 +1000,17 @@ std::optional<DlssHostPresenter::Result> DlssHostPresenter::presentRenderer(
     (void)frame;return {};
 #endif
 }
+#if defined(MODAVD_CAPTURE_V4_PROTOCOL) && defined(MODAVD_HOST_DLSS_SR)
+std::optional<DlssHostPresenter::Result> DlssHostPresenter::presentV4(const std::shared_ptr<CaptureV4Frame>& frame){
+    if(!impl)return {};
+    auto state=impl->frameV4(frame);if(!state)return {};
+    return Result{state->numFramesActuallyPresented,uint32_t(state->status),true};
+}
+#endif
 DlssHostPresenter::Result DlssHostPresenter::present(const uint8_t* pixels,size_t stride,bool reset,bool rgb888){
     if(!impl)throw std::runtime_error("DLSS not open");
     auto state=impl->frame(pixels,stride,reset,rgb888);
-    return {state.numFramesActuallyPresented,uint32_t(state.status)};
+    return {state.numFramesActuallyPresented,uint32_t(state.status),!impl->qaAwaiting};
 }
 }
 namespace modavd {

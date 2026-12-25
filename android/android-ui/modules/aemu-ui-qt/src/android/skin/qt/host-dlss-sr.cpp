@@ -87,6 +87,9 @@ void RenderPlane(uint3 id:SV_DispatchThreadID,uint3 groupId:SV_GroupID,
 #if !NATIVE_INPUT
  color[id.xy]=float4(SampleHostPlane(uv),1.0);
 #endif
+#if QA_COLOR_ONLY
+ return; // no writes to depth, motion or bias in QA; a resize of colour only
+#endif
  // Compile the steady-state variant without UAV accesses to immutable
  // resources. This also lets the D3D12 validation layer see the exact state.
 #if INITIALIZE_PLANE
@@ -119,7 +122,7 @@ struct HostDlssSrPass::Impl {
  ComPtr<ID3D12Resource> color,depth,motion,bias;
  ComPtr<ID3D12RootSignature> root;ComPtr<ID3D12PipelineState> psoInitial,psoSteady;ComPtr<ID3D12DescriptorHeap> heap;
  std::array<ComPtr<ID3D12Resource>,2> sources;
- unsigned rw{},rh{},ow{},oh{},iw{},ih{},stride{};bool configured=false, evaluationAttempted=false;
+ unsigned rw{},rh{},ow{},oh{},iw{},ih{},stride{};bool configured=false, evaluationAttempted=false,qaOnly=false;
  bool planeSubmitted=false, planeRecorded=false;
  sl::DLSSOptions ordinaryOptions{};bool rendererOptions=false;
  sl::ViewportHandle viewport{1};
@@ -143,7 +146,8 @@ struct HostDlssSrPass::Impl {
  }
  D3D12_CPU_DESCRIPTOR_HANDLE cpu(unsigned i){auto h=heap->GetCPUDescriptorHandleForHeapStart();h.ptr+=size_t(i)*stride;return h;}
  D3D12_GPU_DESCRIPTOR_HANDLE gpu(unsigned i){auto h=heap->GetGPUDescriptorHandleForHeapStart();h.ptr+=uint64_t(i)*stride;return h;}
- void open(ID3D12Device* d,unsigned inW,unsigned inH,unsigned outW,unsigned outH){
+ void open(ID3D12Device* d,unsigned inW,unsigned inH,unsigned outW,unsigned outH,unsigned qaW,unsigned qaH){
+  qaOnly=qaW!=0&&qaH!=0;
   if(!d||!inW||!inH||outW<inW||outH<inH)throw std::runtime_error("invalid DLSS SR plane extent");
   dev=d;iw=inW;ih=inH;ow=outW;oh=outH;
   resolve(getOptimal,"slDLSSGetOptimalSettings");
@@ -152,18 +156,22 @@ struct HostDlssSrPass::Impl {
   // Query every supported preset; choose a valid render extent nearest the
   // actual supplied texture. Never pretend that pre-resampled input is native.
   double best=1e300;sl::DLSSOptimalSettings chosen{};
-  const std::array<sl::DLSSMode,4> modes{sl::DLSSMode::eMaxQuality,sl::DLSSMode::eBalanced,sl::DLSSMode::eMaxPerformance,sl::DLSSMode::eUltraPerformance};
-  opts.qualityPreset=opts.balancedPreset=sl::DLSSPreset::ePresetK;
+  const std::array<sl::DLSSMode,6> modes{
+      sl::DLSSMode::eMaxQuality,sl::DLSSMode::eBalanced,sl::DLSSMode::eMaxPerformance,
+      sl::DLSSMode::eUltraPerformance,sl::DLSSMode::eUltraQuality,sl::DLSSMode::eDLAA};
+  opts.qualityPreset=opts.balancedPreset=opts.ultraQualityPreset=opts.dlaaPreset=sl::DLSSPreset::ePresetK;
   opts.performancePreset=sl::DLSSPreset::ePresetM;opts.ultraPerformancePreset=sl::DLSSPreset::ePresetL;
   sl::DLSSOptions selected=opts;
-  for(auto mode:modes){
+  for(size_t mi=0;mi<modes.size();++mi){
+   const auto mode=modes[mi];
+   if(!qaOnly&&mi>=4)break;
    opts.mode=mode;sl::DLSSOptimalSettings r{};
    if(getOptimal(opts,r)!=sl::Result::eOk||!r.optimalRenderWidth||!r.optimalRenderHeight)continue;
    const auto minW=r.renderWidthMin?r.renderWidthMin:r.optimalRenderWidth,maxW=r.renderWidthMax?r.renderWidthMax:r.optimalRenderWidth;
    const auto minH=r.renderHeightMin?r.renderHeightMin:r.optimalRenderHeight,maxH=r.renderHeightMax?r.renderHeightMax:r.optimalRenderHeight;
    if(minW>maxW||minH>maxH)continue;
-   const auto w=std::clamp(iw,minW,maxW), h=std::clamp(ih,minH,maxH);
-   if(w<iw||h<ih)continue; // never ask SDK to pre-downsample the observed guest frame
+   const auto w=qaOnly?qaW:std::clamp(iw,minW,maxW), h=qaOnly?qaH:std::clamp(ih,minH,maxH);
+   if(qaOnly?(w<minW||w>maxW||h<minH||h>maxH):(w<iw||h<ih))continue; // never ask SDK to pre-downsample the observed guest frame
    // Prefer exact original-size input in the accepted dynamic-resolution range,
    // then mode nominal size closest to input; otherwise explicit resampling.
    const double dist=std::abs(std::log(double(w)/iw))+std::abs(std::log(double(h)/ih));
@@ -179,12 +187,13 @@ struct HostDlssSrPass::Impl {
   const char* preset=selected.mode==sl::DLSSMode::eMaxPerformance?"M":selected.mode==sl::DLSSMode::eUltraPerformance?"L":"K";
   fprintf(stderr,"HOST_SR_INIT backend=NVIDIA_DLSS_SR mode=%u requestedTransformerPreset=%s resolvedPreset=unverified raw=%ux%u renderPlane=%ux%u output=%ux%u sdkOptimal=%ux%u sdkRange=%ux%u..%ux%u sourceFilter=%s correction=source-consistency-box-v2-gamut history=scene-change-and-local-bias\n",
           unsigned(selected.mode),preset,iw,ih,rw,rh,ow,oh,chosen.optimalRenderWidth,chosen.optimalRenderHeight,chosen.renderWidthMin,chosen.renderHeightMin,chosen.renderWidthMax,chosen.renderHeightMax,(rw==iw&&rh==ih)?"raw-texture-zero-jitter":"catmull-rom-preupsample-zero-jitter");
-  color=texture(DXGI_FORMAT_R8G8B8A8_UNORM);depth=texture(DXGI_FORMAT_R32_FLOAT);motion=texture(DXGI_FORMAT_R32G32_FLOAT);bias=texture(DXGI_FORMAT_R32_FLOAT);
+  color=texture(DXGI_FORMAT_R8G8B8A8_UNORM);
+  if(!qaOnly){depth=texture(DXGI_FORMAT_R32_FLOAT);motion=texture(DXGI_FORMAT_R32G32_FLOAT);bias=texture(DXGI_FORMAT_R32_FLOAT);}
   D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;hd.NumDescriptors=12;
   hr(dev->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&heap)),"DLSS SR descriptors");stride=dev->GetDescriptorHandleIncrementSize(hd.Type);
   for(unsigned slot=0;slot<2;++slot){
    ID3D12Resource* res[]={color.Get(),depth.Get(),motion.Get(),bias.Get()};for(unsigned i=0;i<4;++i){
-    D3D12_UNORDERED_ACCESS_VIEW_DESC desc{};desc.Format=res[i]->GetDesc().Format;desc.ViewDimension=D3D12_UAV_DIMENSION_TEXTURE2D;
+    D3D12_UNORDERED_ACCESS_VIEW_DESC desc{};const DXGI_FORMAT formats[]={DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R32_FLOAT,DXGI_FORMAT_R32G32_FLOAT,DXGI_FORMAT_R32_FLOAT};desc.Format=formats[i];desc.ViewDimension=D3D12_UAV_DIMENSION_TEXTURE2D;
     dev->CreateUnorderedAccessView(res[i],nullptr,&desc,cpu(slot*6+2+i));
    }
   }
@@ -202,16 +211,16 @@ struct HostDlssSrPass::Impl {
   hr(serialize(&rd,D3D_ROOT_SIGNATURE_VERSION_1,&signature,&err),"DLSS SR root serialize");
   hr(dev->CreateRootSignature(0,signature->GetBufferPointer(),signature->GetBufferSize(),IID_PPV_ARGS(&root)),"DLSS SR root signature");
   auto createPlanePso=[&](bool initialize,ComPtr<ID3D12PipelineState>& pso){
-   const D3D_SHADER_MACRO defines[]={{"NATIVE_INPUT",(rw==iw&&rh==ih)?"1":"0"},{"INITIALIZE_PLANE",initialize?"1":"0"},{nullptr,nullptr}};
+   const D3D_SHADER_MACRO defines[]={{"NATIVE_INPUT",(rw==iw&&rh==ih)?"1":"0"},{"INITIALIZE_PLANE",initialize?"1":"0"},{"QA_COLOR_ONLY",qaOnly?"1":"0"},{nullptr,nullptr}};
    ComPtr<ID3DBlob> bytecode,shaderErr;
    auto status=compile(shader,sizeof(shader)-1,"HostPlane",defines,nullptr,"RenderPlane","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&bytecode,&shaderErr);
    if(FAILED(status)){if(shaderErr)fprintf(stderr,"DLSS SR shader %s\n",static_cast<const char*>(shaderErr->GetBufferPointer()));throw std::runtime_error("DLSS SR host plane compiler");}
    D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};pd.pRootSignature=root.Get();pd.CS={bytecode->GetBufferPointer(),bytecode->GetBufferSize()};
    hr(dev->CreateComputePipelineState(&pd,IID_PPV_ARGS(&pso)),"DLSS SR plane PSO");
   };
-  createPlanePso(true,psoInitial);
+  if(!qaOnly)createPlanePso(true,psoInitial);
   createPlanePso(false,psoSteady);
-  consistency.open(dev.Get(),iw,ih,ow,oh);
+  if(!qaOnly)consistency.open(dev.Get(),iw,ih,ow,oh);
  }
  void bind(unsigned slot,ID3D12Resource* source){
   if(slot>=sources.size()||!source)throw std::runtime_error("invalid DLSS SR slot");
@@ -272,6 +281,46 @@ struct HostDlssSrPass::Impl {
   // the next record eligible to initialize its immutable plane again.
   planeRecorded=initializePlane;
  }
+ void recordQa(ID3D12GraphicsCommandList* list,const sl::FrameToken& token,unsigned slot,
+               ID3D12Resource* output,ID3D12Resource* z,ID3D12Resource* mv,const sl::Constants& c){
+  if(!qaOnly||slot>=sources.size()||!sources[slot]||!output||!z||!mv)throw std::runtime_error("invalid V3 QA inputs");
+  ID3D12Resource* ci=sources[slot].Get();
+  if(rw!=iw||rh!=ih){
+   barrier(list,color.Get(),R,U);
+   struct Params {float x,y;uint32_t w,h,reject,native;} p{0,0,rw,rh,1,0};
+   ID3D12DescriptorHeap* heaps[]={heap.Get()};list->SetDescriptorHeaps(1,heaps);
+   list->SetComputeRootSignature(root.Get());list->SetPipelineState(psoSteady.Get());
+   list->SetComputeRootDescriptorTable(0,gpu(slot*6));list->SetComputeRoot32BitConstants(1,6,&p,0);
+   list->Dispatch((rw+7)/8,(rh+7)/8,1);barrier(list,color.Get(),U,R);ci=color.Get();
+  }
+  ck(slSetConstants(c,token,viewport),"V3 QA SR constants");barrier(list,output,R,U);
+  sl::Resource src(sl::ResourceType::eTex2d,ci,R),dst(sl::ResourceType::eTex2d,output,U),
+               dep(sl::ResourceType::eTex2d,z,R),vec(sl::ResourceType::eTex2d,mv,R);
+  sl::Extent in{0,0,rw,rh},out{0,0,ow,oh};auto life=sl::ResourceLifecycle::eValidUntilEvaluate;
+  sl::ResourceTag tags[]={{&src,sl::kBufferTypeScalingInputColor,life,&in},{&dst,sl::kBufferTypeScalingOutputColor,life,&out},
+                          {&dep,sl::kBufferTypeDepth,life,&in},{&vec,sl::kBufferTypeMotionVectors,life,&in}};
+  ck(slSetTagForFrame(token,viewport,tags,4,list),"V3 QA SR tags");
+  const sl::BaseStructure* inputs[]={&viewport};evaluationAttempted=true;
+  ck(slEvaluateFeature(sl::kFeatureDLSS,token,inputs,1,list),"V3 QA SR evaluate");
+  uavBarrier(list,output);barrier(list,output,U,R);
+ }
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+ void recordMatched(ID3D12GraphicsCommandList* list,const sl::FrameToken& token,ID3D12Resource* output,
+               ID3D12Resource* ci,ID3D12Resource* z,ID3D12Resource* mv,const sl::Constants& c){
+  if(!qaOnly||rw!=iw||rh!=ih||!ci||!output||!z||!mv)throw std::runtime_error("V4 SR source validation");
+  if(rendererOptions){ck(setOptions(viewport,ordinaryOptions),"V4 SR auto exposure options");rendererOptions=false;}
+  ck(slSetConstants(c,token,viewport),"V4 SR constants");barrier(list,output,R,U);
+  sl::Resource src(sl::ResourceType::eTex2d,ci,R),dst(sl::ResourceType::eTex2d,output,U),
+               dep(sl::ResourceType::eTex2d,z,R),vec(sl::ResourceType::eTex2d,mv,R);
+  sl::Extent in{0,0,rw,rh},out{0,0,ow,oh};auto life=sl::ResourceLifecycle::eValidUntilEvaluate;
+  sl::ResourceTag tags[]={{&src,sl::kBufferTypeScalingInputColor,life,&in},{&dst,sl::kBufferTypeScalingOutputColor,life,&out},
+                          {&dep,sl::kBufferTypeDepth,life,&in},{&vec,sl::kBufferTypeMotionVectors,life,&in}};
+  ck(slSetTagForFrame(token,viewport,tags,4,list),"V4 SR tags");
+  const sl::BaseStructure* inputs[]={&viewport};evaluationAttempted=true;
+  ck(slEvaluateFeature(sl::kFeatureDLSS,token,inputs,1,list),"V4 real SR evaluate");
+  uavBarrier(list,output);barrier(list,output,U,R);
+ }
+#endif
  void markSubmitted(){
   if(planeRecorded)planeSubmitted=true;
   planeRecorded=false;
@@ -296,10 +345,14 @@ struct HostDlssSrPass::Impl {
 };
 HostDlssSrPass::HostDlssSrPass()=default;
 HostDlssSrPass::~HostDlssSrPass()=default;
-void HostDlssSrPass::open(ID3D12Device* d,unsigned iw,unsigned ih,unsigned ow,unsigned oh){impl=std::make_unique<Impl>();try{impl->open(d,iw,ih,ow,oh);}catch(...){try{impl->close();}catch(...){}throw;}}
+void HostDlssSrPass::open(ID3D12Device* d,unsigned iw,unsigned ih,unsigned ow,unsigned oh,unsigned qw,unsigned qh){impl=std::make_unique<Impl>();try{impl->open(d,iw,ih,ow,oh,qw,qh);}catch(...){try{impl->close();}catch(...){}throw;}}
 void HostDlssSrPass::bind(unsigned i,ID3D12Resource* s){impl->bind(i,s);}
 bool HostDlssSrPass::prepareRendererInput(unsigned rw,unsigned rh,unsigned ow,unsigned oh,float pre){return impl&&impl->prepareRendererInput(rw,rh,ow,oh,pre);}
 void HostDlssSrPass::record(ID3D12GraphicsCommandList* l,const sl::FrameToken& t,unsigned i,ID3D12Resource* o,unsigned f,bool reset,bool retain){impl->record(l,t,i,o,f,reset,retain);}
+void HostDlssSrPass::recordQa(ID3D12GraphicsCommandList* l,const sl::FrameToken& t,unsigned i,ID3D12Resource* o,ID3D12Resource* d,ID3D12Resource* m,const sl::Constants& c){impl->recordQa(l,t,i,o,d,m,c);}
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+void HostDlssSrPass::recordMatched(ID3D12GraphicsCommandList* l,const sl::FrameToken& t,ID3D12Resource* o,ID3D12Resource* c,ID3D12Resource* d,ID3D12Resource* m,const sl::Constants& s){impl->recordMatched(l,t,o,c,d,m,s);}
+#endif
 void HostDlssSrPass::markSubmitted(){if(impl)impl->markSubmitted();}
 void HostDlssSrPass::close(){if(impl){impl->close();impl.reset();}}
 }

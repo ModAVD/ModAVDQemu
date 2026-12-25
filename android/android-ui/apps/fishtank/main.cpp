@@ -57,8 +57,10 @@
 #include "android/utils/string.h"  // for str_reset
 #include "android/utils/system.h"
 #include "agents/engine_watcher.h"
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+#include "agents/capture-v4-receiver.h"
+#endif
 #ifdef MODAVD_EXPLICIT_RENDERER_INPUT
-#include "agents/explicit-present-receiver.h"
 #pragma section(".mdpr", read)
 extern "C" __declspec(allocate(".mdpr")) const char modavd_fishtank_present_protocol[8] = "MAVDPR1";
 #pragma comment(linker, "/include:modavd_fishtank_present_protocol")
@@ -565,10 +567,9 @@ int main(int argc, char* argv[]) {
 #ifdef _WIN32
     if(argc==2&&strcmp(argv[1],"--host-fg-capabilities-json")==0)return modavdHostFgCapabilitiesJson();
 #endif
-#ifdef MODAVD_EXPLICIT_RENDERER_INPUT
-    // Consume inherited ends before Qt/other child processes can inherit them.
-    std::shared_ptr<android::fishtank::ExplicitPresentReceiver> presentReceiver =
-            android::fishtank::ExplicitPresentReceiver::open();
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+    // Consume inherited present pipe ends before Qt/child processes can inherit them.
+    auto v4Receiver = android::fishtank::CaptureV4Receiver::open();
 #endif
     base_configure_logs(kLogDefaultOptions);
     injectFishtankConsoleAgents();
@@ -658,7 +659,7 @@ int main(int argc, char* argv[]) {
 
     // Open a handle to the engine process before confirming the gRPC channel
     // so PID reuse cannot attach us to an unrelated process.
-    auto engineWatcher = android::fishtank::EngineExitWatcher::open(
+    std::shared_ptr<android::fishtank::EngineExitWatcher> engineWatcher = android::fishtank::EngineExitWatcher::open(
             opts->fishtank ? std::string_view(opts->fishtank)
                            : std::string_view{});
 
@@ -769,35 +770,20 @@ int main(int argc, char* argv[]) {
     LOG(INFO) << "Spawn winsys loop";
     skin_winsys_spawn_thread(false, &messagePump, 0, nullptr);
     skin_winsys_report_entering_main_loop();
-#ifdef MODAVD_EXPLICIT_RENDERER_INPUT
-    // Private pipe ends were inherited only on the manager's paired launch.
-    // The ordinary RGB stream is independent, even if no lease ever arrives.
-    auto nativeReady = std::make_shared<std::atomic<bool>>(false);
-    if (presentReceiver && window && engineWatcher && !opts->qt_hide_window) {
-        // Wait for the real configured native DLSS presenter to accept a
-        // normal frame. Never advertise renderer-input support on request alone.
-        auto* timer = new QTimer(window);
-        QObject::connect(timer, &QTimer::timeout, window, [window, timer, nativeReady] {
-            if (window->canReceiveExplicitRendererFrame()) {
-                nativeReady->store(true, std::memory_order_release);
-                timer->stop();
-            }
-        });
-        timer->start(10);
-        presentReceiver->start(*engineWatcher, [nativeReady] {
-            return nativeReady->load(std::memory_order_acquire);
-        }, [window](auto frame) {
-            window->postExplicitRendererFrame(std::move(frame));
-        });
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+    if (v4Receiver && engineWatcher && !opts->qt_hide_window &&
+        !v4Receiver->start(engineWatcher)) {
+        std::fprintf(stderr, "HOST_CAPTURE_V4 receiver_phase=start result=thread_start_failed\n");
+        std::fflush(stderr);
     }
 #endif
     if (window && engineWatcher) {
         window->setEngineExitCleanup([watcher = engineWatcher.get()
-#ifdef MODAVD_EXPLICIT_RENDERER_INPUT
-                , receiver = presentReceiver
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+                , receiver = v4Receiver
 #endif
         ] {
-#ifdef MODAVD_EXPLICIT_RENDERER_INPUT
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
             if (receiver) receiver->stop();
 #endif
             watcher->stop();
@@ -805,9 +791,9 @@ int main(int argc, char* argv[]) {
         engineWatcher->start([window] { window->notifyEngineExited(); });
     }
     skin_winsys_enter_main_loop(false);
-#ifdef MODAVD_EXPLICIT_RENDERER_INPUT
-    if (presentReceiver) presentReceiver->stop();
-    presentReceiver.reset();
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+    if (v4Receiver) v4Receiver->stop();
+    v4Receiver.reset();
 #endif
     engineWatcher.reset();
 

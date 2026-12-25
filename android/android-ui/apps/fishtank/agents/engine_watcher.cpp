@@ -39,6 +39,10 @@ public:
 
     ~Win32EngineExitWatcher() override { stop(); }
 
+    uint32_t pinnedEnginePid() override {
+        std::lock_guard<std::mutex> lock(mMutex);
+        return mProcessHandle&&WaitForSingleObject(mProcessHandle,0)==WAIT_TIMEOUT?GetProcessId(mProcessHandle):0;
+    }
     uint64_t duplicateReceiverProcess(uint32_t enginePid) override {
         std::lock_guard<std::mutex> lock(mMutex);
         if (!mProcessHandle || GetProcessId(mProcessHandle) != enginePid ||

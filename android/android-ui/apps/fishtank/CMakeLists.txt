@@ -33,6 +33,8 @@ android_add_executable(
 # Classic emulator or the headless Next backend.
 if(WIN32)
   target_sources(fishtank PRIVATE
+    agents/capture-v4-consumer.cpp
+    agents/capture-v4-receiver.cpp
     app-tabs/fishtank-app-tabs.cpp
     app-tabs/modavd-app-task-model.cpp
     app-tabs/modavd-app-tasks.cpp)
@@ -43,6 +45,19 @@ endif()
 if(WIN32 AND EXISTS "${MODAVD_HOST_FRAMEGEN_DLSS_SDK_ROOT}/include/sl_dlss_g.h"
          AND EXISTS "${MODAVD_HOST_FRAMEGEN_DLSS_SDK_ROOT}/include/sl_dlss.h")
   target_compile_definitions(fishtank PRIVATE MODAVD_EXPLICIT_RENDERER_INPUT=1)
+  if(MODAVD_CAPTURE_V4_INCLUDE_DIR)
+    if(NOT EXISTS "${MODAVD_CAPTURE_V4_INCLUDE_DIR}/capture-v4-wire.h")
+      message(FATAL_ERROR "Missing pinned V4 shared wire header in MODAVD_CAPTURE_V4_INCLUDE_DIR")
+    endif()
+    target_include_directories(fishtank BEFORE PRIVATE "${MODAVD_CAPTURE_V4_INCLUDE_DIR}")
+    target_compile_definitions(fishtank PRIVATE MODAVD_CAPTURE_V4_PROTOCOL=1)
+    if(MSVC)
+      set_source_files_properties(
+        agents/capture-v4-consumer.cpp
+        agents/capture-v4-receiver.cpp
+        PROPERTIES COMPILE_OPTIONS "/EHsc;/U_HAS_EXCEPTIONS;/U_NO_EXCEPTIONS")
+    endif()
+  endif()
   if(MSVC)
     set_source_files_properties(main.cpp PROPERTIES COMPILE_OPTIONS "/EHsc;/U_HAS_EXCEPTIONS;/U_NO_EXCEPTIONS")
   endif()

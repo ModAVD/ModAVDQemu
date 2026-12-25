@@ -45,6 +45,8 @@ public:
     // Return a limited receiver process handle duplicated into the exact
     // still-held engine process; never resolve from an arbitrary caller PID.
     virtual uint64_t duplicateReceiverProcess(uint32_t enginePid) = 0;
+    // Query the already pinned live engine, not a new process by supplied PID.
+    virtual uint32_t pinnedEnginePid() = 0;
 #endif
 };
 
