@@ -657,7 +657,10 @@ static void hpet_reset(DeviceState *d)
     for (i = 0; i < s->num_timers; i++) {
         HPETTimer *timer = &s->timer[i];
 
-        hpet_del_timer(timer);
+        timer_del(timer->qemu_timer);
+        if (s->isr & (1 << i)) {
+            update_irq(timer, 0);
+        }
         timer->cmp = ~0ULL;
         timer->config = HPET_TN_PERIODIC_CAP | HPET_TN_SIZE_CAP;
         if (s->flags & (1 << HPET_MSI_SUPPORT)) {
