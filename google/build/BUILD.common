@@ -797,6 +797,34 @@ cc_test(
 )
 
 cc_test(
+    name = "hpet_test",
+    size = "small",
+    srcs = [
+        "google/tests/hpet_test.c",
+        "hw/timer/hpet.c",
+    ],
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-framework CoreFoundation",
+            "-framework IOKit",
+        ],
+        "@goldfish_build//platforms:is_linux_x64": ["-lrt"],
+        "@goldfish_build//platforms:is_linux_aarch64": ["-lrt"],
+        "//conditions:default": [],
+    }),
+    linkstatic = True,
+    # As in the libraries: variables are not imported from a DLL.
+    local_defines = QTEST_LOCAL_DEFINES + ["BUILDING_QEMU_BINARY"],
+    deps = [
+        ":libhwcore",
+        ":libprintstub",
+        ":libqemuutil",
+        ":libqom",
+        ":qemu-headers",
+    ],
+)
+
+cc_test(
     name = "main_loop_win32_test",
     size = "small",
     srcs = ["google/tests/main_loop_win32_test.c"],
@@ -814,6 +842,7 @@ cc_test(
 test_suite(
     name = "unit_tests",
     tests = [
+        ":hpet_test",
         ":main_loop_win32_test",
         ":qemu_sockets_test",
         ":ram_gap_test",

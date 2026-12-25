@@ -236,13 +236,49 @@ static void update_irq(struct HPETTimer *timer, int set)
     }
 }
 
+/*
+ * Nobody notices when this timer expires: there is no interrupt, and an
+ * edge-triggered timer has no status bit either.  Do not run qemu_timer.
+ */
+static bool hpet_timer_silent(HPETTimer *t)
+{
+    return !timer_enabled(t) && !(t->config & HPET_TN_TYPE_LEVEL);
+}
+
+/*
+ * The comparator of a periodic timer moves on at every match.  Move that of a
+ * silent timer to where it is at @cur_tick.
+ */
+static void hpet_catch_up(HPETTimer *t, uint64_t cur_tick)
+{
+    if (!hpet_timer_silent(t) || !timer_is_periodic(t) || t->period == 0 ||
+        !hpet_time_after(cur_tick, t->cmp64)) {
+        return;
+    }
+    t->cmp64 += DIV_ROUND_UP(cur_tick - t->cmp64, t->period) * t->period;
+    t->cmp = t->config & HPET_TN_32BIT ? (uint32_t)t->cmp64 : t->cmp64;
+}
+
 static int hpet_pre_save(void *opaque)
 {
     HPETState *s = opaque;
+    int i;
 
     /* save current counter value */
     if (hpet_enabled(s)) {
         s->hpet_counter = hpet_get_ticks(s);
+        for (i = 0; i < s->num_timers; i++) {
+            HPETTimer *t = &s->timer[i];
+
+            hpet_catch_up(t, s->hpet_counter);
+            if (hpet_timer_silent(t) && timer_is_periodic(t)) {
+                /*
+                 * Older versions only move the comparator if the timer is
+                 * pending.  Here it expires once and hpet_timer() ignores it.
+                 */
+                timer_mod(t->qemu_timer, hpet_get_ns(s, t->cmp64));
+            }
+        }
     }
 
     /*
@@ -372,6 +408,13 @@ static void hpet_timer(void *opaque)
     uint64_t period = t->period;
     uint64_t cur_tick = hpet_get_ticks(t->state);
 
+    if (hpet_timer_silent(t)) {
+        /*
+         * Armed by hpet_pre_save() or an older version, or disabled just now.
+         * Leave qemu_timer alone, a vCPU may be arming it again.
+         */
+        return;
+    }
     if (timer_is_periodic(t) && period != 0) {
         while (hpet_time_after(cur_tick, t->cmp64)) {
             t->cmp64 += period;
@@ -389,12 +432,14 @@ static void hpet_timer(void *opaque)
     update_irq(t, 1);
 }
 
-static void hpet_set_timer(HPETTimer *t)
+static void hpet_set_timer(HPETTimer *t, uint64_t cur_tick)
 {
-    uint64_t cur_tick = hpet_get_ticks(t->state);
-
     t->wrap_flag = 0;
     t->cmp64 = hpet_calculate_cmp64(t, cur_tick, t->cmp);
+    if (hpet_timer_silent(t)) {
+        timer_del(t->qemu_timer);
+        return;
+    }
     if (t->config & HPET_TN_32BIT) {
 
         /* hpet spec says in one-shot 32-bit mode, generate an interrupt when
@@ -476,6 +521,9 @@ static uint64_t hpet_ram_read(void *opaque, hwaddr addr,
         case HPET_TN_CFG: // including interrupt capabilities
             return timer->config >> shift;
         case HPET_TN_CMP: // comparator register
+            if (hpet_enabled(s)) {
+                hpet_catch_up(timer, hpet_get_ticks(s));
+            }
             return timer->cmp >> shift;
         case HPET_TN_ROUTE:
             return timer->fsb >> shift;
@@ -494,7 +542,7 @@ static void hpet_ram_write(void *opaque, hwaddr addr,
     HPETState *s = opaque;
     int shift = (addr & 4) * 8;
     int len = MIN(size * 8, 64 - shift);
-    uint64_t old_val, new_val, cleared;
+    uint64_t old_val, new_val, cleared, cur_tick;
 
     QEMU_LOCK_GUARD(&s->lock);
     trace_hpet_ram_write(addr, value);
@@ -515,16 +563,19 @@ static void hpet_ram_write(void *opaque, hwaddr addr,
                 /* Enable main counter and interrupt generation. */
                 s->hpet_offset =
                     ticks_to_ns(s->hpet_counter) - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+                /* what hpet_get_ticks() returns at this moment */
+                cur_tick = ns_to_ticks(ticks_to_ns(s->hpet_counter));
                 for (i = 0; i < s->num_timers; i++) {
                     if (timer_enabled(&s->timer[i]) && (s->isr & (1 << i))) {
                         update_irq(&s->timer[i], 1);
                     }
-                    hpet_set_timer(&s->timer[i]);
+                    hpet_set_timer(&s->timer[i], cur_tick);
                 }
             } else if (deactivating_bit(old_val, new_val, HPET_CFG_ENABLE)) {
                 /* Halt main counter and disable interrupt generation. */
                 s->hpet_counter = hpet_get_ticks(s);
                 for (i = 0; i < s->num_timers; i++) {
+                    hpet_catch_up(&s->timer[i], s->hpet_counter);
                     hpet_del_timer(&s->timer[i]);
                 }
             }
@@ -574,6 +625,15 @@ static void hpet_ram_write(void *opaque, hwaddr addr,
         }
 
         timer = &s->timer[timer_id];
+        /*
+         * Only look at the clock once.  If a 32-bit timer matched between two
+         * looks, hpet_set_timer() would put the match off until the wrap.
+         */
+        cur_tick = hpet_get_ticks(s);
+        if (hpet_enabled(s)) {
+            /* before the period or the mode changes */
+            hpet_catch_up(timer, cur_tick);
+        }
         switch (addr & 0x18) {
         case HPET_TN_CFG:
             trace_hpet_ram_write_tn_cfg(addr & 4);
@@ -597,7 +657,7 @@ static void hpet_ram_write(void *opaque, hwaddr addr,
                 timer->period = (uint32_t)timer->period;
             }
             if (hpet_enabled(s)) {
-                hpet_set_timer(timer);
+                hpet_set_timer(timer, cur_tick);
             }
             break;
         case HPET_TN_CMP: // comparator register
@@ -620,7 +680,7 @@ static void hpet_ram_write(void *opaque, hwaddr addr,
             }
             timer->config &= ~HPET_TN_SETVAL;
             if (hpet_enabled(s)) {
-                hpet_set_timer(timer);
+                hpet_set_timer(timer, cur_tick);
             }
             break;
         case HPET_TN_ROUTE:
