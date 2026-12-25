@@ -756,6 +756,14 @@ void AdbThroughExe::taskFunction(OptionalAdbCommandResult* result) {
                                          : RunOptions::HideAllOutput;
     RunOptions run_flags = RunOptions::WaitForCompletion |
                            RunOptions::TerminateOnTimeout | output_flag;
+#ifdef _WIN32
+    // A later boot reuses the same serial. Never leave a waiting shutdown
+    // or rotation command behind for that device.
+    if (std::find(mCommand.begin(), mCommand.end(), "wait-for-device") !=
+        mCommand.end()) {
+        run_flags = run_flags | RunOptions::BindClientLifetime;
+    }
+#endif
     System::Pid pid;
     System::ProcessExitCode exit_code;
 

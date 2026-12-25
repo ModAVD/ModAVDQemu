@@ -253,6 +253,63 @@ static bool extractFullPath(std::string* cmd) {
     return true;
 }
 
+// A hidden command normally runs under cmd.exe. Killing that wrapper on
+// timeout leaves the actual client running. Start the client directly in a
+// private job, with only its stdio handles. Children (e.g. an adb server
+// shared by several instances) must survive the client.
+static bool startBoundClient(const Win32UnicodeString& program,
+                             Win32UnicodeString& args,
+                             const std::string& outputFile,
+                             HANDLE job,
+                             PROCESS_INFORMATION* process) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
+                                              JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation,
+                                 &limits, sizeof(limits))) {
+        return false;
+    }
+
+    SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
+    constexpr DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    ScopedFileHandle input(CreateFileW(L"NUL", GENERIC_READ, share, &inherit,
+                                       OPEN_EXISTING, 0, nullptr));
+    Win32UnicodeString path(outputFile);
+    ScopedFileHandle output(CreateFileW(outputFile.empty() ? L"NUL" : path.c_str(),
+                                        GENERIC_WRITE, share, &inherit,
+                                        outputFile.empty() ? OPEN_EXISTING : CREATE_ALWAYS,
+                                        0, nullptr));
+    if (!input.valid() || !output.valid()) {
+        return false;
+    }
+
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(nullptr, 2, 0, &size);
+    std::vector<char> storage(size);
+    auto list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+    if (!size || !InitializeProcThreadAttributeList(list, 2, 0, &size)) {
+        return false;
+    }
+    auto cleanup = makeCustomScopedPtr(list, DeleteProcThreadAttributeList);
+    HANDLE handles[] = {input.get(), output.get()};
+    if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                   handles, sizeof(handles), nullptr, nullptr) ||
+        !UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                                   &job, sizeof(job), nullptr, nullptr)) {
+        return false;
+    }
+
+    STARTUPINFOEXW startup = {};
+    startup.lpAttributeList = list;
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = input.get();
+    startup.StartupInfo.hStdOutput = startup.StartupInfo.hStdError = output.get();
+    return CreateProcessW(program.c_str(), args.data(), nullptr, nullptr, TRUE,
+                          CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+                          nullptr, nullptr, &startup.StartupInfo, process);
+}
+
 #endif
 
 namespace {
@@ -1995,7 +2052,18 @@ public:
 
         bool useComspec = false;
 
-        if ((options & RunOptions::ShowOutput) == 0 ||
+        Win32Utils::ScopedHandle clientJob;
+        if ((options & RunOptions::BindClientLifetime) != 0) {
+            if ((options & RunOptions::WaitForCompletion) == 0 ||
+                (options & RunOptions::TerminateOnTimeout) == 0 ||
+                (options & RunOptions::ShowOutput) != 0) {
+                return false;
+            }
+            clientJob.reset(CreateJobObjectW(nullptr, nullptr));
+            if (!clientJob) {
+                return false;
+            }
+        } else if ((options & RunOptions::ShowOutput) == 0 ||
                 ((options & RunOptions::DumpOutputToFile) != 0 &&
                  !outputFile.empty())) {
             startup.dwFlags = STARTF_USESHOWWINDOW;
@@ -2056,7 +2124,8 @@ public:
             argsToQuote += android::base::Win32Utils::quoteCommandLine(commandLineCopy[i]);
             argsUnicode = Win32UnicodeString(argsBeforeQuote + " \"" + argsToQuote + "\"");
         } else {
-            std::string args = commandLineCopy[0];
+            std::string args = clientJob ? Win32Utils::quoteCommandLine(commandLineCopy[0])
+                                         : commandLineCopy[0];
             for (size_t i = 1; i < commandLineCopy.size(); ++i) {
                 args += ' ';
                 args += android::base::Win32Utils::quoteCommandLine(commandLineCopy[i]);
@@ -2064,7 +2133,14 @@ public:
             argsUnicode = Win32UnicodeString(args);
         }
 
-        if (!::CreateProcessW(commandUnicode.c_str(), // program path
+        if (clientJob) {
+            const bool dump = (options & RunOptions::DumpOutputToFile) != 0;
+            if (!startBoundClient(commandUnicode, argsUnicode,
+                                  dump ? outputFile : std::string(),
+                                  clientJob.get(), &pinfo)) {
+                return false;
+            }
+        } else if (!::CreateProcessW(commandUnicode.c_str(), // program path
                     argsUnicode.data(), // command line args, has to be writable
                     nullptr,            // process handle is not inheritable
                     nullptr,            // thread handle is not inheritable
@@ -2095,6 +2171,9 @@ public:
         if (ret == WAIT_FAILED || ret == WAIT_TIMEOUT) {
             if ((options & RunOptions::TerminateOnTimeout) != 0) {
                 ::TerminateProcess(pinfo.hProcess, 1);
+                if (clientJob) {
+                    ::WaitForSingleObject(pinfo.hProcess, 1000);
+                }
             }
             return false;
         }

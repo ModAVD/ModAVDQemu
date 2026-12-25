@@ -77,6 +77,12 @@ enum class RunOptions {
     ShowOutput = 4,
     DumpOutputToFile = 8,
 
+#ifdef _WIN32
+    // Run a hidden client directly. Stop it if the caller exits, without
+    // killing any shared service it starts. Requires both wait flags.
+    BindClientLifetime = 16,
+#endif
+
     Default = 0,  // don't wait, hide all output
 };
 
