@@ -38,7 +38,8 @@ QString styleSheet(bool dark) {
     const auto& c = android::next_title_bar::colors(dark);
     QString sheet = QStringLiteral(R"(
 QWidget { color: @text; font-family: "@font", "Microsoft YaHei UI"; font-size: 13px; }
-QDialog { background: @bg; }
+QDialog, QWidget#macroTransport { background: @bg; }
+QPushButton:checked { color: @accentText; background: @tint; border-color: @accent; }
 QToolTip { color: @text; background: @raised; border: 1px solid @line; }
 
 QLabel[role="note"], QLabel[role="heading"] { color: @note; font-size: 12px; }
@@ -90,6 +91,8 @@ QSpinBox::up-arrow { image: url(@arrowUp); width: 10px; height: 10px; }
 QSpinBox::down-arrow { image: url(@arrow); width: 10px; height: 10px; }
 
 QListWidget { border-radius: 9px; padding: 4px; }
+QWidget#macroDetails QPushButton { padding: 0 7px; }
+QWidget#macroDetails QSpinBox { padding-left: 6px; padding-right: 18px; }
 QListWidget::item { min-height: 30px; padding: 0 8px; border-radius: 6px; }
 QListWidget::item:hover { background: @panelHover; }
 QListWidget::item:selected { background: @tint; color: @text; }

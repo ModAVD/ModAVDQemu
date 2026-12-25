@@ -164,6 +164,11 @@ ModavdKeymap::ModavdKeymap(QString path, Output output, Clock clock)
     }
 }
 
+bool ModavdKeymap::validMacro(const QJsonObject& macro) {
+    MacroPlan plan;
+    return compileMacro(macro, &plan);
+}
+
 // A v2 macro is an immutable, non-reentrant plan. All edges in one frame
 // share a deadline. Logical slots belong to the run, never to the guest.
 bool ModavdKeymap::compileMacro(const QJsonObject& macro, MacroPlan* plan) {

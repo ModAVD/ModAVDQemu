@@ -53,10 +53,15 @@
 #include "android/skin/qt/modavd-keymap-capture.h"
 #include "android/skin/qt/modavd-keymap-guest-label.h"
 #include "android/skin/qt/modavd-keymap-macro-edit.h"
+#include "android/skin/qt/modavd-keymap-macro-panel.h"
 #include "android/skin/qt/modavd-keymap-save.h"
 #include "android/skin/qt/modavd-keymap-style.h"
 #include "android/skin/qt/modavd-keymap.h"
 #include "android/skin/qt/tool-window.h"
+
+#ifdef _WIN32
+#include <qt_windows.h>
+#endif
 
 namespace {
 
@@ -268,7 +273,7 @@ bool viewportMatches(const EmulatorQtWindow* window, const QJsonObject& profile)
                                        window->keymapGuestRotation());
 }
 
-enum class PointEvent { Press, Move, Release, Cancel };
+using modavd::keymap::PointEvent;
 
 class Canvas : public QWidget {
    public:
@@ -304,6 +309,7 @@ class Canvas : public QWidget {
     }
 
     std::function<void(QPointF, PointEvent)> movePoint;
+    QPointer<modavd::keymap::MacroPanel> macro;
 
    protected:
     void paintEvent(QPaintEvent*) override {
@@ -311,6 +317,7 @@ class Canvas : public QWidget {
         // A fully transparent pixel in a layered Windows window passes clicks through.
         if (mEditing) painter.fillRect(rect(), QColor(0, 0, 0, 1));
         painter.setRenderHint(QPainter::Antialiasing);
+        if (mEditing && macro) return macro->draw(painter, rect());
         painter.setOpacity(mEditing ? 1 : mOpacity);
         const auto drawLabel = [this, &painter](QPointF at, const QString& label) {
             const qreal labelWidth = std::max(
@@ -398,6 +405,7 @@ class Canvas : public QWidget {
         event->accept();
         if (!(event->buttons() & Qt::LeftButton)) {
             cancelPress();
+            if (macro) setCursor(macro->cursorFor(event->position(), rect()));
         } else if (mPressed && movePoint) {
             movePoint(event->position(), PointEvent::Move);
         }
@@ -506,6 +514,9 @@ class KeymapEditor : public QDialog {
         return localizedActionLabel(action, mWindow && mWindow->keymapGuestKeyIsBack());
     }
     void closeToGuest(DialogCode result, bool switchToGameControls = false);
+#ifdef _WIN32
+    bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override;
+#endif
     void positionBesideWindow();
     void reloadDraft();
     void refresh();
@@ -522,6 +533,8 @@ class KeymapEditor : public QDialog {
     void deleteProfile();
     void adaptProfile();
     bool editMacroPositions(QJsonObject viewport, qsizetype dragged = -1, QPointF offset = {});
+    void openMacro(bool create);
+    void closeMacro();
     void addControl(QString type);
     void addBinding(QJsonObject action, QJsonObject trigger = {});
     void movePoint(QPointF at, PointEvent event);
@@ -555,6 +568,10 @@ class KeymapEditor : public QDialog {
 
     QLabel* mRuntime = nullptr;
     QLabel* mNotice = nullptr;
+    QWidget* mMain = nullptr;
+    QPushButton* mEditMacro = nullptr;
+    QPushButton* mNewMacro = nullptr;
+    QPointer<modavd::keymap::MacroPanel> mMacro;
     QWidget* mBody = nullptr;
     QComboBox* mProfiles = nullptr;
     QPushButton* mClone = nullptr;
@@ -596,7 +613,11 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
       mCanvas(new Canvas(window)) {
     setWindowTitle(modavdKeymapEditorTitle());
     using modavd::keymap::setRole;
-    auto* layout = new QVBoxLayout(this);
+    auto* pages = new QVBoxLayout(this);
+    pages->setContentsMargins(0, 0, 0, 0);
+    mMain = new QWidget(this);
+    pages->addWidget(mMain);
+    auto* layout = new QVBoxLayout(mMain);
     layout->setContentsMargins(14, 10, 14, 14);
     layout->setSpacing(10);
     const auto heading = [this](const QString& text) {
@@ -674,6 +695,8 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
     history->setSpacing(0);
     history->addWidget(heading(ui("Controls", "控件")));
     history->addStretch();
+    mNewMacro = button(history, ui("New macro", "新建宏"), [this] { openMacro(true); });
+    setRole(mNewMacro, "tonal");
     body->addLayout(history);
     mBindings = new QListWidget(mBody);
     mBindings->setAccessibleName(ui("Bindings", "按键绑定"));
@@ -681,6 +704,9 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
     mBindings->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     mBindings->setMinimumHeight(96);
     body->addWidget(mBindings);
+    connect(mBindings, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem*) {
+        if (mEditMacro->isVisible()) openMacro(false);
+    });
     connect(mBindings, &QListWidget::currentItemChanged, this,
             [this](QListWidgetItem* current) {
                 mDrag.reset();
@@ -707,6 +733,10 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
     modavd::keymap::dress(macroMenu);
     connect(addMenu, &QMenu::aboutToShow, macroMenu, [this, macroMenu] {
         macroMenu->clear();
+        if (modavd::keymap::canEditMacro()) {
+            macroMenu->addAction(ui("New macro…", "新建宏…"), this, [this] { openMacro(true); });
+            macroMenu->addSeparator();
+        }
         const auto viewport = selectedProfile(mDraft).value("viewport");
         for (const auto entry : mDraft.value("macros").toArray()) {
             const auto macro = entry.toObject();
@@ -743,6 +773,10 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
     controls->addStretch();
     body->addLayout(controls);
 
+    mEditMacro = new QPushButton(ui("Edit macro…", "编辑宏…"), mBody);
+    mEditMacro->setAutoDefault(false);
+    connect(mEditMacro, &QPushButton::clicked, this, [this] { openMacro(false); });
+    body->addWidget(mEditMacro);
     auto* stepRow = new QHBoxLayout;
     mSteps = new QComboBox(mBody);
     mSteps->setAccessibleName(ui("Sequence steps", "连续点按步骤"));
@@ -908,6 +942,24 @@ void KeymapEditor::openEditor() {
     activateWindow();
 }
 
+#ifdef _WIN32
+bool KeymapEditor::nativeEvent(const QByteArray& type, void* message, qintptr* result) {
+    // When the owner moves, the emulator's Qt also moves its dialogs. It
+    // passes the current client size as the new outer size, losing one
+    // caption and border per move. Keep the size for that move only.
+    const auto* event = static_cast<MSG*>(message);
+    if (event->message == WM_WINDOWPOSCHANGING && isVisible()) {
+        auto* pos = reinterpret_cast<WINDOWPOS*>(event->lParam);
+        RECT client{};
+        if (pos->flags == (SWP_NOZORDER | SWP_NOACTIVATE) &&
+            GetClientRect(event->hwnd, &client) &&
+            pos->cx == client.right && pos->cy == client.bottom)
+            pos->flags |= SWP_NOSIZE;
+    }
+    return QDialog::nativeEvent(type, message, result);
+}
+#endif
+
 void KeymapEditor::positionBesideWindow() {
     const QWidget* anchor = mWindow->containerWindow();
     if (anchor->isMinimized() || !anchor->screen()) return;
@@ -937,6 +989,21 @@ void KeymapEditor::reloadDraft() {
 }
 
 void KeymapEditor::reject() {
+    if (mMacro) {
+        if (mMacro->escape()) return;
+        if (mMacro->changed()) {
+            QMessageBox box(QMessageBox::Question, windowTitle(),
+                    ui("Discard changes to this macro?", "放弃对这个宏的修改吗？"),
+                    QMessageBox::NoButton, this);
+            auto* discard = box.addButton(ui("Discard", "放弃修改"), QMessageBox::DestructiveRole);
+            box.setDefaultButton(box.addButton(ui("Keep editing", "继续编辑"), QMessageBox::RejectRole));
+            modavd::keymap::dress(&box);
+            box.exec();
+            if (box.clickedButton() != discard) return;
+        }
+        closeMacro();
+        return;
+    }
     if (mDrag) {
         mDrag.reset();
         refreshCanvas();
@@ -1045,6 +1112,8 @@ void KeymapEditor::refresh() {
     mDeleteProfile->setEnabled(hasProfile);
     mAdapt->setVisible(hasProfile && !compatible);
     mAdd->setEnabled(hasProfile);
+    mNewMacro->setVisible(modavd::keymap::canEditMacro());
+    mNewMacro->setEnabled(hasProfile);
     mAdapt->setEnabled(!mWindow->keymapGuestSize().isEmpty());
     mBindings->clear();
     for (const auto& entry : bindings()) {
@@ -1100,6 +1169,7 @@ void KeymapEditor::refreshBinding() {
     const auto type = action.value("type");
     const auto remaining = modavdKeymapSequenceRemainingMs(action);
     const bool invalidSequence = type == "sequence" && !remaining;
+    mEditMacro->setVisible(type == "macroRef" && modavd::keymap::canEditMacro());
     mSequenceError->setVisible(invalidSequence);
     mRecord->setEnabled(selected >= 0 && !invalidSequence);
     mDeleteBinding->setEnabled(selected >= 0);
@@ -1163,6 +1233,12 @@ void KeymapEditor::refreshCanvas() {
     const QRect content = mWindow->keymapContentRect();
     // Even a proportional resize changes the coordinate system of the press.
     if (!editing || !show || mBusy || mCanvas->size() != content.size()) mDrag.reset();
+    if (mMacro) {
+        if (mCanvas->size() != content.size()) mMacro->pointer({}, {}, PointEvent::Cancel);
+        mCanvas->display(content, {}, {}, editing, 1, 0);
+        mMacro->alignCanvas(mCanvas->geometry(), show && editing && mCanvas->isVisible());
+        return;
+    }
     auto items = mDrag ? mDrag->preview : profile.value("bindings").toArray();
     // Only the display copy gets an anchor, never the stored reference.
     if (show && document.value("schemaVersion") == 2) {
@@ -1362,6 +1438,142 @@ void KeymapEditor::adaptProfile() {
     }
 }
 
+void KeymapEditor::openMacro(bool create) {
+    if (mMacro || mBusy || !modavd::keymap::canEditMacro()) return;
+    auto document = mDraft;
+    auto profile = selectedProfile(document);
+    if (profile.isEmpty() || !viewportMatches(mWindow, profile)) {
+        mNotice->setText(ui("Adapt this profile to the current Android view first.",
+                            "请先把此方案适配到当前 Android 画面。"));
+        return;
+    }
+    auto library = document.value("macros").toArray();
+    auto items = bindings();
+    auto index = create ? items.size() : bindingIndex();
+    const auto viewport = profile.value("viewport").toObject();
+    QJsonObject macro;
+    bool shared = false;
+    if (create) {
+        if (items.size() >= 256 || library.size() >= 128) {
+            mNotice->setText(ui("No room for a new macro or binding.", "宏库或方案的按键数量已达上限。"));
+            return;
+        }
+        auto name = ui("New macro", "新建宏");
+        for (const auto entry : library) {
+            if (!name.compare(entry.toObject()["name"].toString(), Qt::CaseInsensitive)) {
+                name = modavd::keymap::macroCopyName(name, library);
+                break;
+            }
+        }
+        macro = {{"id", freshId()}, {"name", name}, {"viewport", viewport},
+                 {"mode", "once"}, {"reentry", "ignore"}, {"onPress", QJsonArray{}}};
+        document.insert("schemaVersion", 2);
+        library.append(macro);
+        document.insert("macros", library);
+        QJsonObject action{{"type", "macroRef"}, {"macroId", macro.value("id")}};
+        items.append(QJsonObject{{"id", freshId()}, {"action", action}});
+    } else {
+        if (index < 0) return;
+        const auto original = referencedMacro(items.at(index).toObject()["action"].toObject());
+        if (original.isEmpty() || !modavd::keymap::canEditMacro(original.contains("onRelease"))) {
+            mNotice->setText(ui("This window cannot edit the referenced macro.", "当前窗口无法编辑此宏。"));
+            return;
+        }
+        if (modavd::keymap::editMacros(document, profile, viewport, index) !=
+            modavd::keymap::MacroEdit::Ok) {
+            mNotice->setText(ui("Make room in the library for a copy of the shared macro.",
+                                "请先为共享宏的副本腾出宏库空间。"));
+            return;
+        }
+        items = profile.value("bindings").toArray();
+        const auto id = items.at(index).toObject().value("action").toObject().value("macroId");
+        for (const auto entry : document.value("macros").toArray())
+            if (entry.toObject()["id"] == id) macro = entry.toObject();
+        if (macro.isEmpty()) return;
+        shared = original["id"] != macro["id"];
+    }
+    mPlacing.clear();
+    mDrag.reset();
+    mNotice->clear();
+    auto binding = items.at(index).toObject();
+    auto trigger = binding.value("trigger").toObject();
+    auto* panel = new modavd::keymap::MacroPanel(this, macro, modavd::keymap::canEditMacro(true),
+            trigger.isEmpty() ? ui("Record binding", "录入按键") : triggerLabel(trigger), shared);
+    mMacro = panel;
+    mCanvas->macro = panel;
+    panel->repaintCanvas = [this] {
+        if (mCanvas) mCanvas->update();
+    };
+    panel->cancel = [this] { closeMacro(); };
+    panel->record = [this, panel, index] {
+        const auto next = captureModavdKeymapTrigger(this, {}, false);
+        if (next.isEmpty() || mMacro != panel) return;
+        if (next["type"] != "button")
+            return panel->warn(ui("Choose a regular button.", "请选择普通按键。"));
+        auto existing = bindings();
+        for (qsizetype i = 0; i < existing.size(); ++i) {
+            if (i != index && conflicts(next, existing.at(i).toObject()["trigger"].toObject()))
+                return panel->warn(ui("This binding is in use.", "按键已被占用。"));
+        }
+        panel->setTrigger(next, triggerLabel(next));
+        panel->warn({});
+    };
+    panel->apply = [this, panel, document, profile, items, index, binding, macro, shared]
+                   (QJsonObject result) mutable {
+        const auto recorded = panel->recordedTrigger();
+        if (shared && macro == result) {
+            // Changing just the key must not fork an otherwise untouched shared definition.
+            auto existing = bindings();
+            auto item = existing.at(index).toObject();
+            if (!recorded.isEmpty()) item.insert("trigger", recorded);
+            existing.replace(index, item);
+            closeMacro();
+            updateBinding(existing);
+            return;
+        }
+        auto macros = document.value("macros").toArray();
+        for (qsizetype i = 0; i < macros.size(); ++i) {
+            const auto other = macros.at(i).toObject();
+            if (other["id"] == result["id"]) macros.replace(i, result);
+            else if (!other["name"].toString().compare(result["name"].toString(), Qt::CaseInsensitive))
+                return panel->warn(ui("Choose a unique macro name.", "请使用不同的宏名称。"));
+        }
+        if (!recorded.isEmpty()) binding.insert("trigger", recorded);
+        if (binding.value("trigger").toObject().isEmpty())
+            return panel->warn(ui("Record a binding first.", "请先录入按键。"));
+        items.replace(index, binding);
+        profile.insert("bindings", items);
+        replaceProfile(&document, profile);
+        document.insert("macros", macros);
+        mSelection = binding.value("id").toString();
+        closeMacro();
+        edit(document);
+    };
+    mMain->hide();
+    layout()->addWidget(panel);
+    setWindowTitle(ui("Macro editor", "宏编辑器"));
+    panel->show();
+    adjustSize();
+    positionBesideWindow();
+    refreshCanvas();
+}
+
+void KeymapEditor::closeMacro() {
+    auto* old = mMacro.data();
+    mMacro = nullptr;
+    mCanvas->macro = nullptr;
+    mCanvas->unsetCursor();
+    old->alignCanvas({}, false);
+    old->hide();
+    layout()->removeWidget(old);
+    old->deleteLater();
+    mMain->show();
+    setWindowTitle(modavdKeymapEditorTitle());
+    adjustSize();
+    positionBesideWindow();
+    refreshCanvas();
+}
+
 void KeymapEditor::addControl(QString type) {
     const auto profile = selectedProfile(mDraft);
     if (!viewportMatches(mWindow, profile)) {
@@ -1384,6 +1596,10 @@ void KeymapEditor::addBinding(QJsonObject action, QJsonObject trigger) {
 }
 
 void KeymapEditor::movePoint(QPointF at, PointEvent event) {
+    if (mMacro) {
+        mMacro->pointer(at, mCanvas->rect(), event);
+        return;
+    }
     if (event == PointEvent::Cancel || mBusy || !viewportMatches(mWindow, selectedProfile(mDraft))) {
         if (mDrag) {
             mDrag.reset();
@@ -1800,6 +2016,18 @@ void KeymapEditor::save(bool enable, const std::function<void(bool)>& next) {
         }
     }
     auto document = mDraft;
+    const bool upgrade = mSaved.value("schemaVersion") == 1 && document.value("schemaVersion") == 2;
+    if (upgrade) {
+        QMessageBox confirm(QMessageBox::Question, windowTitle(),
+                ui("The first macro needs format v2. Manager will back up v1. Older versions cannot read v2.",
+                   "首次保存宏需要升级到 v2。管理器会备份原方案，旧版无法读取升级后的文件。"),
+                QMessageBox::NoButton, this);
+        auto* yes = confirm.addButton(ui("Upgrade and save", "升级并保存"), QMessageBox::AcceptRole);
+        confirm.setDefaultButton(confirm.addButton(ui("Cancel", "取消"), QMessageBox::RejectRole));
+        modavd::keymap::dress(&confirm);
+        confirm.exec();
+        if (confirm.clickedButton() != yes) return;
+    }
     const bool enablesMapping = enable && !profile.isEmpty();
     document.insert("enabled", enablesMapping);
     mBusy = true;
@@ -1833,7 +2061,7 @@ void KeymapEditor::save(bool enable, const std::function<void(bool)>& next) {
             if (next) {
                 next(applied);
             }
-        });
+        }, upgrade);
 }
 
 void KeymapEditor::saveCopy(const std::function<void()>& next) {

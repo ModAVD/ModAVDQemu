@@ -24,6 +24,7 @@ namespace modavd::keymap {
 constexpr qint64 kMaxDocumentBytes = 8 * 1024 * 1024;
 
 bool hasEditorContext();
+bool canEditMacro(bool release = false);
 bool canEditGuestKey(const QString& key);
 #ifdef _WIN32
 QString beginNextSession();
@@ -37,6 +38,6 @@ void saveDraftCopy(QObject* owner, const QString& path, const QJsonObject& docum
                       std::function<void(QString)> finished);
 QJsonObject loadDocument(QString* error);
 void saveDocument(QObject* owner, const QJsonObject& document,
-                  std::function<void(QJsonObject, QString)> finished);
+                  std::function<void(QJsonObject, QString)> finished, bool upgrade = false);
 
 }  // namespace modavd::keymap

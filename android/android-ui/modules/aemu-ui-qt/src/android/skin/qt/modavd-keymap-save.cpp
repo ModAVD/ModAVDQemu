@@ -305,6 +305,11 @@ class SaveProcess : public QProcess {
 
 }  // namespace
 
+bool canEditMacro(bool release) {
+    return nextContext.value("maxSchemaVersion") == 2 &&
+           (!release || nextContext.value("features").toArray().contains("macro.pressRelease.v2"));
+}
+
 bool canEditGuestKey(const QString& key) {
     return windowEditableGuestKeys.contains(modavdKeymapGuestKeyCode(key)) && !isStandaloneSnapshot() &&
            managedProtocol();
@@ -578,7 +583,7 @@ QJsonObject loadDocument(QString* error) {
 }
 
 void saveDocument(QObject* owner, const QJsonObject& document,
-                  std::function<void(QJsonObject, QString)> finished) {
+                  std::function<void(QJsonObject, QString)> finished, bool upgrade) {
 #ifdef _WIN32
     if (const auto error = guestKeyEditError(document); !error.isEmpty()) {
         finished({}, error);
@@ -597,10 +602,10 @@ void saveDocument(QObject* owner, const QJsonObject& document,
             return;
         }
         auto* process = new SaveProcess(owner, std::move(finished));
-        process->begin(cli,
-                       {"--root", root, "keymap", "save", QString::number(instance),
-                        "--expect-revision",
-                        QString::number(document.value("revision").toInteger())},
+        QStringList args{"--root", root, "keymap", "save", QString::number(instance),
+                         "--expect-revision", QString::number(document.value("revision").toInteger())};
+        if (upgrade) args.append("--upgrade-v2");
+        process->begin(cli, args,
                        bytes, 15000);  // The CLI waits up to ten seconds for the instance config lock.
         return;
     }

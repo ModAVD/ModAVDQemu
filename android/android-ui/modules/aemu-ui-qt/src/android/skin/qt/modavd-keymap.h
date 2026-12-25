@@ -40,6 +40,7 @@ public:
 
     using Clock = qint64 (*)();  // monotonic milliseconds
     ModavdKeymap(QString path, Output output, Clock clock = nullptr);
+    static bool validMacro(const QJsonObject& macro);
     bool reload();
     bool reloadSaved(const QJsonObject& saved);
     QJsonObject runtime() const;
