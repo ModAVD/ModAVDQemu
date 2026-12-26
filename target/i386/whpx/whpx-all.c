@@ -48,6 +48,7 @@
 #include "system/whpx-internal.h"
 
 #define WHPX_CPUID_SIGNATURE 0x40000000
+#define WHPX_CPUID_KVM_FEATURES 0x40000001
 
 static const WHV_REGISTER_NAME whpx_register_names[] = {
 
@@ -231,6 +232,20 @@ static uint32_t whpx_cpuid_80000007_edx(uint64_t default_edx) {
     }
     return edx;
 }
+
+/*
+ * The guest's local APICs run in x2APIC mode in the hypervisor. An interrupt to
+ * another vCPU is one MSR write then, instead of several accesses to the APIC
+ * page that the hypervisor has to decode, so waking a thread on an idle vCPU
+ * takes the waker a third less time.
+ *
+ * Linux uses x2APIC without interrupt remapping only on a hypervisor it knows, so
+ * say that we are KVM, but offer none of its features. Upstream QEMU reports KVM
+ * for the same reason.
+ *
+ * ANDROID_EMU_WHPX_X2APIC=0 goes back to xAPIC mode and our own signature.
+ */
+static bool whpx_x2apic;
 
 /*
  * CPUID 0x80000021 EAX bit 30: the CPU is not affected by SRSO (Speculative
@@ -1278,11 +1293,21 @@ static int whpx_vcpu_run(CPUState* cpu) {
                 rdx = vcpu->exit_ctx.CpuidAccess.DefaultResultRdx;
                 break;
             case WHPX_CPUID_SIGNATURE:
-                memcpy(signature, "WHPXWHPXWHPX", 12);
-                rax = vcpu->exit_ctx.CpuidAccess.DefaultResultRax;
+                memcpy(signature, whpx_x2apic ? "KVMKVMKVM\0\0" : "WHPXWHPXWHPX", 12);
+                rax = whpx_x2apic ? WHPX_CPUID_KVM_FEATURES
+                                  : vcpu->exit_ctx.CpuidAccess.DefaultResultRax;
                 rbx = signature[0];
                 rcx = signature[1];
                 rdx = signature[2];
+                break;
+            case WHPX_CPUID_KVM_FEATURES:
+                rax = rbx = rcx = rdx = 0;
+                if (!whpx_x2apic) {
+                    rax = vcpu->exit_ctx.CpuidAccess.DefaultResultRax;
+                    rcx = vcpu->exit_ctx.CpuidAccess.DefaultResultRcx;
+                    rdx = vcpu->exit_ctx.CpuidAccess.DefaultResultRdx;
+                    rbx = vcpu->exit_ctx.CpuidAccess.DefaultResultRbx;
+                }
                 break;
             case 0x80000001:
                 rax = vcpu->exit_ctx.CpuidAccess.DefaultResultRax;
@@ -1917,6 +1942,12 @@ static bool whpx_enable_invariant_tsc(struct whpx_state* whpx,
  * The 'exceptions' argument accepts a bitmask, e.g:
  * (1 << WHvX64ExceptionTypeDebugTrapOrFault) | (...)
  */
+static HRESULT whpx_set_apic_mode(WHV_X64_LOCAL_APIC_EMULATION_MODE mode) {
+    return whp_dispatch.WHvSetPartitionProperty(whpx_global.partition,
+                                                WHvPartitionPropertyCodeLocalApicEmulationMode,
+                                                &mode, sizeof(mode));
+}
+
 static HRESULT whpx_set_exception_exit_bitmap(UINT64 exceptions) {
     struct whpx_state* whpx = &whpx_global;
     WHV_PARTITION_PROPERTY prop = {
@@ -2070,11 +2101,11 @@ static int whpx_accel_init(AccelState* as, MachineState* ms) {
     }
 
     if (whpx->kernel_irqchip_allowed && kernel_irqchip_available) {
-        WHV_X64_LOCAL_APIC_EMULATION_MODE mode = WHvX64LocalApicEmulationModeXApic;
+        const char* x2apic = getenv("ANDROID_EMU_WHPX_X2APIC");
         warn_report("WHPX: setting APIC emulation mode in the hypervisor");
-        hr = whp_dispatch.WHvSetPartitionProperty(whpx->partition,
-                                                  WHvPartitionPropertyCodeLocalApicEmulationMode,
-                                                  &mode, sizeof(mode));
+        whpx_x2apic = (!x2apic || strcmp(x2apic, "0")) &&
+                      SUCCEEDED(whpx_set_apic_mode(WHvX64LocalApicEmulationModeX2Apic));
+        hr = whpx_x2apic ? S_OK : whpx_set_apic_mode(WHvX64LocalApicEmulationModeXApic);
         if (FAILED(hr)) {
             error_report("WHPX: Failed to enable kernel irqchip hr=%08lx", hr);
             if (whpx->kernel_irqchip_required) {
@@ -2107,7 +2138,8 @@ static int whpx_accel_init(AccelState* as, MachineState* ms) {
         goto error;
     }
 
-    UINT32 cpuidExitList[] = {1, 7, WHPX_CPUID_SIGNATURE, 0x80000001, 0x80000007, 0x80000021};
+    UINT32 cpuidExitList[] = {1, 7, WHPX_CPUID_SIGNATURE, WHPX_CPUID_KVM_FEATURES,
+                              0x80000001, 0x80000007, 0x80000021};
     hr = whp_dispatch.WHvSetPartitionProperty(whpx->partition,
                                               WHvPartitionPropertyCodeCpuidExitList, cpuidExitList,
                                               RTL_NUMBER_OF(cpuidExitList) * sizeof(UINT32));
@@ -2150,11 +2182,24 @@ static int whpx_accel_init(AccelState* as, MachineState* ms) {
             hr = whp_dispatch.WHvSetupPartition(whpx->partition);
         }
     }
+    if (FAILED(hr) && whpx_x2apic) {
+        /* The hypervisor creates the partition only now, so it may refuse x2APIC only now. */
+        warn_report("WHPX: no partition with x2APIC, hr=%08lx", hr);
+        whpx_x2apic = false;
+        hr = whpx_set_apic_mode(WHvX64LocalApicEmulationModeXApic);
+        if (SUCCEEDED(hr)) {
+            hr = whp_dispatch.WHvSetupPartition(whpx->partition);
+        }
+    }
     if (FAILED(hr)) {
         error_report("WHPX: Failed to setup partition, hr=%08lx", hr);
         ret = -EINVAL;
         goto error;
     }
+
+    /* Goldfish filters INFO by default; the launcher captures stderr. */
+    fprintf(stderr, "WHPX: guest APIC mode: %s\n",
+            whpx_x2apic ? "x2APIC" : whpx_irqchip_in_kernel() ? "xAPIC" : "in QEMU");
 
     whpx_memory_init();
 

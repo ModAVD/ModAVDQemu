@@ -30,14 +30,22 @@ struct whpx_lapic_state {
 static void whpx_put_apic_state(APICCommonState *s,
                                 struct whpx_lapic_state *kapic)
 {
+    const bool x2apic = s->apicbase & MSR_IA32_APICBASE_EXTD;
+    const uint32_t id = s->initial_apic_id;
     int i;
 
     memset(kapic, 0, sizeof(*kapic));
-    kapic->fields[0x2].data = s->id << 24;
+    kapic->fields[0x2].data = x2apic ? id : s->id << 24;
     kapic->fields[0x3].data = s->version | ((APIC_LVT_NB - 1) << 16);
     kapic->fields[0x8].data = s->tpr;
-    kapic->fields[0xd].data = s->log_dest << 24;
-    kapic->fields[0xe].data = s->dest_mode << 28 | 0x0fffffff;
+    if (x2apic) {
+        /* Follows from the ID, there is no DFR. The hypervisor refuses other values. */
+        kapic->fields[0xd].data = (id >> 4) << 16 | 1u << (id & 0xf);
+        kapic->fields[0xe].data = 0;
+    } else {
+        kapic->fields[0xd].data = s->log_dest << 24;
+        kapic->fields[0xe].data = s->dest_mode << 28 | 0x0fffffff;
+    }
     kapic->fields[0xf].data = s->spurious_vec;
     for (i = 0; i < 8; i++) {
         kapic->fields[0x10 + i].data = s->isr[i];
@@ -61,11 +69,13 @@ static void whpx_get_apic_state(APICCommonState *s,
 {
     int i, v;
 
-    s->id = kapic->fields[0x2].data >> 24;
+    if (!(s->apicbase & MSR_IA32_APICBASE_EXTD)) {
+        s->id = kapic->fields[0x2].data >> 24;
+        s->log_dest = kapic->fields[0xd].data >> 24;
+        s->dest_mode = kapic->fields[0xe].data >> 28;
+    }
     s->tpr = kapic->fields[0x8].data;
     s->arb_id = kapic->fields[0x9].data;
-    s->log_dest = kapic->fields[0xd].data >> 24;
-    s->dest_mode = kapic->fields[0xe].data >> 28;
     s->spurious_vec = kapic->fields[0xf].data;
     for (i = 0; i < 8; i++) {
         s->isr[i] = kapic->fields[0x10 + i].data;
