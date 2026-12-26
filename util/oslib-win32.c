@@ -78,44 +78,22 @@ void qemu_anon_ram_free(void *ptr, size_t size)
 /*
  * Unlike ram_block_discard_range(), a free page report without PAGE_POISON
  * permits undefined contents. Keep the mapping committed for the hypervisor.
- * DiscardVirtualMemory was introduced after our minimum Windows SDK target.
+ *
+ * MEM_RESET says that nobody needs the contents, so Windows does not write them
+ * to the page file, and VirtualUnlock takes the pages out of the working set.
+ * DiscardVirtualMemory does both, but needs several milliseconds for 2 MiB.
  */
 bool qemu_win32_trim_reported_pages(void *addr, size_t size, bool preserve)
 {
-    typedef DWORD WINAPI DiscardFn(PVOID, SIZE_T);
-    static DiscardFn *discard;
-    static gsize once;
-
-    if (!preserve) {
-        DWORD rc = ERROR_PROC_NOT_FOUND;
-
-        if (g_once_init_enter(&once)) {
-            HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
-
-            if (kernel) {
-                discard = (DiscardFn *)GetProcAddress(kernel,
-                                                      "DiscardVirtualMemory");
-            }
-            g_once_init_leave(&once, 1);
-        }
-        if (discard) {
-            rc = discard(addr, size);
-            if (rc == ERROR_SUCCESS) {
-                return true;
-            }
-        }
-        warn_report_once("balloon: DiscardVirtualMemory unavailable or failed "
-                         "(%lu), trying MEM_RESET", (unsigned long)rc);
-        if (!VirtualAlloc(addr, size, MEM_RESET, PAGE_READWRITE)) {
-            warn_report_once("balloon: MEM_RESET failed (%lu)",
-                             (unsigned long)GetLastError());
-            return false;
-        }
+    if (!preserve && !VirtualAlloc(addr, size, MEM_RESET, PAGE_READWRITE)) {
+        warn_report_once("balloon: MEM_RESET failed (%lu)",
+                         (unsigned long)GetLastError());
+        return false;
     }
 
     /*
-     * Also used alone when even zero must be preserved. VirtualUnlock
-     * removes unlocked pages from the working set, returning NOT_LOCKED.
+     * Used alone when even zero must be preserved. VirtualUnlock removes
+     * unlocked pages from the working set, returning NOT_LOCKED.
      */
     if (VirtualUnlock(addr, size) || GetLastError() == ERROR_NOT_LOCKED) {
         return true;
