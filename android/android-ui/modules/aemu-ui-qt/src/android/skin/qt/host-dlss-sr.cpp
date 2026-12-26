@@ -307,7 +307,7 @@ struct HostDlssSrPass::Impl {
 #ifdef MODAVD_CAPTURE_V4_PROTOCOL
  void recordMatched(ID3D12GraphicsCommandList* list,const sl::FrameToken& token,ID3D12Resource* output,
                ID3D12Resource* ci,ID3D12Resource* z,ID3D12Resource* mv,const sl::Constants& c){
-  if(!qaOnly||rw!=iw||rh!=ih||!ci||!output||!z||!mv)throw std::runtime_error("V4 SR source validation");
+  if(rw!=iw||rh!=ih||!ci||!output||!z||!mv)throw std::runtime_error("V4 SR source validation");
   if(rendererOptions){ck(setOptions(viewport,ordinaryOptions),"V4 SR auto exposure options");rendererOptions=false;}
   ck(slSetConstants(c,token,viewport),"V4 SR constants");barrier(list,output,R,U);
   sl::Resource src(sl::ResourceType::eTex2d,ci,R),dst(sl::ResourceType::eTex2d,output,U),

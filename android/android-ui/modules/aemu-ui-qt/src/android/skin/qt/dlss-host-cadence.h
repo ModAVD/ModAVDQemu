@@ -9,12 +9,9 @@ public:
     constexpr DlssCadenceDecision evaluate(float arrivalDeltaMs,bool first) const noexcept {
         if(first||!(arrivalDeltaMs>=1.f&&arrivalDeltaMs<=100.f))
             return {16.667f,true};
-        return {arrivalDeltaMs,expected>0.f&&
-                (arrivalDeltaMs>expected*1.8f||arrivalDeltaMs<expected*.5f)};
+        return {arrivalDeltaMs,false};
     }
     constexpr void accepted(DlssCadenceDecision d) noexcept {
-        // A real cadence change resets history once, then establishes a new
-        // baseline. Never cling to the old pre-overload 60/120 Hz estimate.
         expected=d.reset||expected==0.f?d.periodMs:.85f*expected+.15f*d.periodMs;
     }
     constexpr void clear() noexcept {expected=0.f;}
@@ -26,8 +23,9 @@ constexpr bool dlssCadenceRegression() {
     const auto first=c.evaluate(16.667f,true);
     if(!first.reset)return false;
     c.accepted(first);
+    // Android emulator 30/60 Hz VSync jitter (16ms <-> 50ms) must not storm resets.
     const auto transition=c.evaluate(50.f,false);
-    if(!transition.reset)return false;
+    if(transition.reset)return false;
     c.accepted(transition);
     for(unsigned i=0;i<8;++i){
         const auto stable=c.evaluate(50.f,false);

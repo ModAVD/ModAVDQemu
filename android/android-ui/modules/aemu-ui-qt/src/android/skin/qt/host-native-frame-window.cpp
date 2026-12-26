@@ -659,7 +659,15 @@ struct HostNativeFrameWindow::Impl {
              if(kind==Backend::Dlss&&active)cv.wait_for(lock,std::chrono::milliseconds(8),wake);
              else
 #endif
-             if(ctx&&ctx->asynchronous())cv.wait_for(lock,std::chrono::milliseconds(100),wake);
+             if(retryAt!=NativeClock::time_point{}&&kind!=Backend::Dlss){
+                 const auto now=NativeClock::now();
+                 const auto wait=retryAt>now?std::chrono::duration_cast<std::chrono::milliseconds>(retryAt-now)+std::chrono::milliseconds(1):std::chrono::milliseconds(0);
+                 const auto rejectedSeq=job?job->sequence:0;
+                 cv.wait_for(lock,std::min(wait,std::chrono::milliseconds(4)),[&]{
+                     return stopping||epoch!=currentEpoch||providerUpdate||(job&&job->sequence!=rejectedSeq);
+                 });
+                 retryAt={};
+             }else if(ctx&&ctx->asynchronous())cv.wait_for(lock,std::chrono::milliseconds(100),wake);
              else cv.wait(lock,wake);
              if(stopping)break;
              providerUpdate=false;
@@ -788,6 +796,15 @@ struct HostNativeFrameWindow::Impl {
                         }
                         // Cadence is measured from the last actual SDK anchor.
                         // A single miss need not destroy temporal history.
+                        continue;
+                    }else if(!accepted){
+                        // Retain the latest rejected frame so a static screen
+                        // still shows it once a GPU ring/generation slot frees.
+                        std::lock_guard<std::mutex> lock(mutex);
+                        if(!stopping&&epoch==next->epoch&&!job.has_value()){
+                            job=std::move(*next);
+                            retryAt=NativeClock::now()+std::chrono::milliseconds(4);
+                        }
                         continue;
                     }
                 }

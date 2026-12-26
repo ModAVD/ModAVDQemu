@@ -65,13 +65,13 @@ bool validateSourceTexture(ID3D12Resource* res,
     if (!res || !onDevice(res, device)) return false;
     const auto desc = res->GetDesc();
     const DXGI_FORMAT expectedFmt = (index == 0) ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R32_FLOAT;
+    constexpr D3D12_RESOURCE_FLAGS kAllowedFlags =
+        D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.Format != expectedFmt ||
         desc.Width != b.width || desc.Height != b.height || desc.DepthOrArraySize != 1 ||
         desc.MipLevels != 1 || desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality != 0 ||
         desc.Layout != D3D12_TEXTURE_LAYOUT_UNKNOWN ||
-        (desc.Flags != D3D12_RESOURCE_FLAG_NONE &&
-         desc.Flags != D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET &&
-         desc.Flags != D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) {
+        (desc.Flags & ~kAllowedFlags) != 0) {
         return false;
     }
     D3D12_HEAP_PROPERTIES heap{};
@@ -406,8 +406,10 @@ bool CaptureV4Consumer::consume(const capture_v4::Bundle& b,
     impl_->queue->ExecuteCommandLists(1, lists);
 
     const uint64_t waitVal = ++impl_->localFenceValue;
-    if (FAILED(impl_->queue->Signal(impl_->localFence.Get(), waitVal)) ||
-        FAILED(impl_->queue->Signal(sc.retired.obj.Get(), b.retired.value))) {
+    // Signal the cross-process retired fence BEFORE localFence so the retired
+    // fence is guaranteed completed on the GPU before the Ack is sent.
+    if (FAILED(impl_->queue->Signal(sc.retired.obj.Get(), b.retired.value)) ||
+        FAILED(impl_->queue->Signal(impl_->localFence.Get(), waitVal))) {
         return false;
     }
 
