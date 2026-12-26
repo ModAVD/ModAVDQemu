@@ -10,6 +10,7 @@
 
 #include "qemu/osdep.h"
 #include "cpu.h"
+#include "host-cpu.h"
 #include "system/address-spaces.h"
 #include "system/ioport.h"
 #include "exec/ram_addr.h"
@@ -229,6 +230,30 @@ static uint32_t whpx_cpuid_80000007_edx(uint64_t default_edx) {
                 whpx_invariant_tsc ? "on" : "off (ANDROID_EMU_WHPX_INVTSC=0)");
     }
     return edx;
+}
+
+/*
+ * CPUID 0x80000021 EAX bit 30: the CPU is not affected by SRSO (Speculative
+ * Return Stack Overflow) between user and kernel mode. Zen 5 has the bit, but
+ * the hypervisor hides it. A Linux guest then takes the CPU for a vulnerable one
+ * and uses its default protection, "safe RET", on every return in the kernel: on
+ * a Ryzen AI MAX+ 395, a system call takes four times as long, a page fault or a
+ * switch between processes twice.
+ *
+ * The hypervisor hides the bit from the host's CPUID too, so go by the model.
+ * These are the models that Linux knows as Zen 5. SRSO_NO, bit 29, is another
+ * claim, which Zen 5 does not make.
+ */
+static uint32_t whpx_cpuid_80000021_eax(uint32_t eax) {
+    char vendor[CPUID_VENDOR_SZ + 1];
+    int family, model;
+
+    host_cpu_vendor_fms(vendor, &family, &model, NULL);
+    if (!strcmp(vendor, CPUID_VENDOR_AMD) && family == 0x1a &&
+        (model <= 0x2f || (model >= 0x40 && model <= 0x4f) || (model >= 0x60 && model <= 0x7f))) {
+        eax |= CPUID_8000_0021_EAX_SRSO_USER_KERNEL_NO;
+    }
+    return eax;
 }
 
 /*
@@ -1273,6 +1298,12 @@ static int whpx_vcpu_run(CPUState* cpu) {
                 rdx = whpx_cpuid_80000007_edx(vcpu->exit_ctx.CpuidAccess.DefaultResultRdx);
                 rbx = vcpu->exit_ctx.CpuidAccess.DefaultResultRbx;
                 break;
+            case 0x80000021:
+                rax = whpx_cpuid_80000021_eax(vcpu->exit_ctx.CpuidAccess.DefaultResultRax);
+                rcx = vcpu->exit_ctx.CpuidAccess.DefaultResultRcx;
+                rdx = vcpu->exit_ctx.CpuidAccess.DefaultResultRdx;
+                rbx = vcpu->exit_ctx.CpuidAccess.DefaultResultRbx;
+                break;
             default:
                 rax = vcpu->exit_ctx.CpuidAccess.DefaultResultRax;
                 rcx = vcpu->exit_ctx.CpuidAccess.DefaultResultRcx;
@@ -2076,7 +2107,7 @@ static int whpx_accel_init(AccelState* as, MachineState* ms) {
         goto error;
     }
 
-    UINT32 cpuidExitList[] = {1, 7, WHPX_CPUID_SIGNATURE, 0x80000001, 0x80000007};
+    UINT32 cpuidExitList[] = {1, 7, WHPX_CPUID_SIGNATURE, 0x80000001, 0x80000007, 0x80000021};
     hr = whp_dispatch.WHvSetPartitionProperty(whpx->partition,
                                               WHvPartitionPropertyCodeCpuidExitList, cpuidExitList,
                                               RTL_NUMBER_OF(cpuidExitList) * sizeof(UINT32));
