@@ -123,6 +123,40 @@ TEST(WindowSeen, OnlyADisplayThatIsOffCounts) {
     EXPECT_TRUE(w.seen());
 }
 
+TEST(WindowSeen, SomebodyMayLookAtAVirtualDisplayWhileTheMonitorsAreOff) {
+    WindowSeen w = shownWindow();
+    w.virtualDisplay(true);
+    w.displayChanged(kOff);
+    EXPECT_TRUE(w.seen());
+    EXPECT_FALSE(w.nobodyThere());
+    // It goes away, and comes back.
+    w.virtualDisplay(false);
+    EXPECT_FALSE(w.seen());
+    w.virtualDisplay(true);
+    EXPECT_TRUE(w.seen());
+
+    // Everything else still counts.
+    w.sessionChanged(kLock);
+    EXPECT_FALSE(w.seen());
+    w.sessionChanged(kUnlock);
+    w.windowIs(false, false);
+    EXPECT_FALSE(w.seen());
+}
+
+TEST(WindowSeen, VirtualAdapters) {
+    // Remote control programs, remote desktop, a virtual machine.
+    EXPECT_TRUE(WindowSeen::isVirtualAdapter(L"\\\\?\\ROOT#DISPLAY#0002#{5b}"));
+    EXPECT_TRUE(WindowSeen::isVirtualAdapter(L"\\\\?\\SWD#RemoteDisplayEnum#"));
+    EXPECT_TRUE(WindowSeen::isVirtualAdapter(L"\\\\?\\VMBUS#{da0a7802}"));
+    EXPECT_TRUE(WindowSeen::isVirtualAdapter(L"\\\\?\\PC"));
+    EXPECT_TRUE(WindowSeen::isVirtualAdapter(L""));
+    // Graphics cards, those of ARM PCs, and USB docks.
+    EXPECT_FALSE(WindowSeen::isVirtualAdapter(L"\\\\?\\PCI#VEN_10DE&DEV_2783"));
+    EXPECT_FALSE(WindowSeen::isVirtualAdapter(L"\\\\?\\pci#ven_1002&dev_164e"));
+    EXPECT_FALSE(WindowSeen::isVirtualAdapter(L"\\\\?\\ACPI#QCOM0C36#0"));
+    EXPECT_FALSE(WindowSeen::isVirtualAdapter(L"\\\\?\\USB#VID_17E9&PID_6000"));
+}
+
 TEST(WindowSeen, FirstStateOfTheSession) {
     WindowSeen w;
     w.newWindow(kLocked);

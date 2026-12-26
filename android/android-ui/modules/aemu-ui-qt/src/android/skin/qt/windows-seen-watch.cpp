@@ -21,6 +21,7 @@
 
 #include <cstring>
 #include <utility>
+#include <vector>
 
 using android::WindowSeen;
 
@@ -99,6 +100,50 @@ WindowSeen::Session askSession() {
     return session;
 }
 
+// Whether the desktop is on a virtual display. Not known counts as yes.
+bool onVirtualDisplay() {
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+    LONG result = ERROR_INSUFFICIENT_BUFFER;
+    // The displays can change between the two calls.
+    for (int i = 0; i < 3 && result == ERROR_INSUFFICIENT_BUFFER; ++i) {
+        UINT32 pathCount = 0;
+        UINT32 modeCount = 0;
+        if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount,
+                                        &modeCount) != ERROR_SUCCESS) {
+            return true;
+        }
+        paths.resize(pathCount);
+        modes.resize(modeCount);
+        result = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount,
+                                    paths.data(), &modeCount, modes.data(),
+                                    nullptr);
+        paths.resize(result == ERROR_SUCCESS ? pathCount : 0);
+    }
+    if (result != ERROR_SUCCESS) {
+        return true;
+    }
+    for (const auto& path : paths) {
+        const auto technology = path.targetInfo.outputTechnology;
+        if (technology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST ||
+            technology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED ||
+            technology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL) {
+            return true;
+        }
+        // The driver of a virtual display chooses the technology and may well
+        // say HDMI. The bus of its adapter tells.
+        DISPLAYCONFIG_ADAPTER_NAME adapter = {};
+        adapter.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME;
+        adapter.header.size = sizeof(adapter);
+        adapter.header.adapterId = path.targetInfo.adapterId;
+        if (DisplayConfigGetDeviceInfo(&adapter.header) != ERROR_SUCCESS ||
+            WindowSeen::isVirtualAdapter(adapter.adapterDevicePath)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool inputSince(DWORD tick) {
     LASTINPUTINFO info = {sizeof(info)};
     // Not known counts as somebody being there.
@@ -164,6 +209,7 @@ void WindowsSeenWatch::attach() {
         // Registered first, so that no change gets lost in between.
         notifySession(mHwnd, true);
         mSeen.newWindow(askSession());
+        mSeen.virtualDisplay(onVirtualDisplay());
         mNobodyTick = GetTickCount();
         // Windows answers with the present status at once.
         mDisplayNotify = RegisterPowerSettingNotification(
@@ -192,6 +238,7 @@ void WindowsSeenWatch::askAgain() {
     if (mHwnd) {
         readWindow();
     }
+    mSeen.virtualDisplay(onVirtualDisplay());
     mSeen.askedAgain(
             mSeen.sessionAway() ? askSession() : WindowSeen::Session(),
             mSeen.displayOff() && inputSince(mNobodyTick));
@@ -280,10 +327,15 @@ bool WindowsSeenWatch::nativeEventFilter(const QByteArray& type, void* message,
             std::memcpy(&status, setting->Data, sizeof(status));
             mSeen.displayChanged(status);
             if (mSeen.displayOff()) {
+                mSeen.virtualDisplay(onVirtualDisplay());
                 mNobodyTick = GetTickCount();
             }
             break;
         }
+        case WM_DISPLAYCHANGE:
+            // A virtual display came or went.
+            mSeen.virtualDisplay(onVirtualDisplay());
+            break;
         case WM_DESTROY:
             detach();
             return false;

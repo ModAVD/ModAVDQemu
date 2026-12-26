@@ -13,6 +13,8 @@
 // limitations under the License.
 #pragma once
 
+#include <cstddef>
+
 namespace android {
 
 // Whether anybody can see the window, from what Windows says about the window,
@@ -72,6 +74,28 @@ public:
     // GUID_SESSION_DISPLAY_STATUS: 0 off, 1 on, 2 dimmed.
     void displayChanged(unsigned long status) { mDisplayOff = status == 0; }
 
+    // Windows shows the desktop on a virtual display, such as one that a
+    // remote control program added. It says "off" for all displays together,
+    // so somebody may look at that one while the monitors are off.
+    void virtualDisplay(bool active) { mVirtualDisplay = active; }
+
+    // Whether the display adapter with this device path is something else than
+    // hardware that monitors are plugged into.
+    static bool isVirtualAdapter(const wchar_t* devicePath) {
+        const wchar_t* const hardware[] = {L"\\\\?\\PCI#", L"\\\\?\\ACPI#",
+                                           L"\\\\?\\USB#"};
+        for (const wchar_t* bus : hardware) {
+            size_t i = 0;
+            while (bus[i] && upper(devicePath[i]) == bus[i]) {
+                ++i;
+            }
+            if (!bus[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // Somebody uses the window, whatever Windows said about the session and
     // the display. That holds until Windows reports the next change.
     void used() { mLocked = mDisconnected = mDisplayOff = false; }
@@ -104,18 +128,25 @@ public:
     bool sessionAway() const { return mLocked || mDisconnected; }
     bool displayOff() const { return mDisplayOff; }
     // Nobody is there, so that used() would change something.
-    bool nobodyThere() const { return sessionAway() || mDisplayOff; }
+    bool nobodyThere() const {
+        return sessionAway() || (mDisplayOff && !mVirtualDisplay);
+    }
     bool seen() const {
         return !mHidden && !mCloaked && !nobodyThere();
     }
 
 private:
+    static wchar_t upper(wchar_t c) {
+        return c >= L'a' && c <= L'z' ? c - L'a' + L'A' : c;
+    }
+
     bool mShown = false;
     bool mHidden = false;
     bool mCloaked = false;
     bool mLocked = false;
     bool mDisconnected = false;
     bool mDisplayOff = false;
+    bool mVirtualDisplay = false;
 };
 
 }  // namespace android
