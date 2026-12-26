@@ -380,6 +380,10 @@ static MemoryListener whpx_memory_listener = {
     .priority = MEMORY_LISTENER_PRIORITY_ACCEL,
 };
 
+void whpx_ram_given_back(void *host, size_t size)
+{
+}
+
 void whpx_memory_init(void)
 {
     memory_listener_register(&whpx_memory_listener, &address_space_memory);

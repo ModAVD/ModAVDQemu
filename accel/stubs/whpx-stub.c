@@ -11,3 +11,7 @@
 
 bool whpx_allowed;
 bool whpx_irqchip_in_kernel;
+
+void whpx_ram_given_back(void *host, size_t size)
+{
+}

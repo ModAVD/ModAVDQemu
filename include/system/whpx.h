@@ -28,9 +28,12 @@ extern bool whpx_allowed;
 extern bool whpx_irqchip_in_kernel;
 #define whpx_enabled() (whpx_allowed)
 #define whpx_irqchip_in_kernel() (whpx_irqchip_in_kernel)
+/* The guest gave this part of its RAM back and will not use it until it takes it again. */
+void whpx_ram_given_back(void *host, size_t size);
 #else /* !CONFIG_WHPX_IS_POSSIBLE */
 #define whpx_enabled() 0
 #define whpx_irqchip_in_kernel() (0)
+static inline void whpx_ram_given_back(void *host, size_t size) {}
 #endif /* !CONFIG_WHPX_IS_POSSIBLE */
 
 #endif /* QEMU_WHPX_H */

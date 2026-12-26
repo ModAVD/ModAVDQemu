@@ -28,10 +28,12 @@
 #include "qapi/qapi-types-common.h"
 #include "qapi/qapi-visit-common.h"
 #include "qemu/accel.h"
+#include "qemu/bitmap.h"
 #include "qemu/error-report.h"
 #include "qemu/main-loop.h"
 #include "qemu/queue.h"
 #include "qemu/timer.h"
+#include "qemu/units.h"
 #include "system/cpu-timers.h"
 #include "system/cpus.h"
 #include "system/runstate.h"
@@ -189,6 +191,8 @@ static uint32_t max_vcpu_index;
 static WHV_PROCESSOR_XSAVE_FEATURES whpx_xsave_cap;
 static bool whpx_invariant_tsc = true;
 static char whpx_invariant_tsc_host[64] = "not asked";
+
+static bool whpx_ram_touched(hwaddr pa);
 
 struct whpx_state whpx_global;
 struct WHPDispatch whp_dispatch;
@@ -1205,6 +1209,11 @@ static int whpx_vcpu_run(CPUState* cpu) {
 
         switch (vcpu->exit_ctx.ExitReason) {
         case WHvRunVpExitReasonMemoryAccess:
+            if (vcpu->exit_ctx.MemoryAccess.AccessInfo.GpaUnmapped &&
+                whpx_ram_touched(vcpu->exit_ctx.MemoryAccess.Gpa)) {
+                ret = 0;
+                break;
+            }
             ret = whpx_handle_mmio(cpu, &vcpu->exit_ctx.MemoryAccess);
             break;
 
@@ -1639,6 +1648,183 @@ void whpx_vcpu_kick(CPUState* cpu) {
  * Memory support.
  */
 
+/*
+ * Main memory enters the partition in blocks of 2 MiB, each when the guest first
+ * touches it, and leaves it when the guest gives it back. That way the block's
+ * second-level page table is filled in one go. With all of memory mapped from the
+ * start, the hypervisor does that page by page, as the guest touches them. On a
+ * Ryzen AI MAX+ 395 with Windows 11 26300, Android 17 with 6 GB took 20.6 s to
+ * boot like that, and 17.3 s with the blocks.
+ *
+ * QEMU itself uses the memory through its own mapping, which is always complete.
+ *
+ * ANDROID_EMU_WHPX_MAP_ON_TOUCH=0 maps all of it from the start.
+ */
+#define WHPX_BLOCK_SIZE (2 * MiB)
+
+typedef struct WhpxRam {
+    hwaddr pa;
+    uint64_t size;
+    uint8_t* host;
+    unsigned long* mapped; /* one bit for each block that the range touches */
+    QLIST_ENTRY(WhpxRam) next;
+} WhpxRam;
+
+/* Taken with and without the BQL, so do not take the BQL inside. */
+static SRWLOCK whpx_ram_lock = SRWLOCK_INIT;
+static QLIST_HEAD(, WhpxRam) whpx_ram = QLIST_HEAD_INITIALIZER(whpx_ram);
+
+static WhpxRam* whpx_ram_find(hwaddr pa) {
+    WhpxRam* ram;
+
+    QLIST_FOREACH(ram, &whpx_ram, next) {
+        if (pa >= ram->pa && pa - ram->pa < ram->size) {
+            return ram;
+        }
+    }
+    return NULL;
+}
+
+static uint64_t whpx_ram_blocks(const WhpxRam* ram) {
+    return (ram->pa + ram->size - 1) / WHPX_BLOCK_SIZE - ram->pa / WHPX_BLOCK_SIZE + 1;
+}
+
+/* The part of the block that belongs to the range: its ends need not be aligned. */
+static WHV_MEMORY_RANGE_ENTRY whpx_ram_block(const WhpxRam* ram, uint64_t block) {
+    hwaddr start = (ram->pa / WHPX_BLOCK_SIZE + block) * WHPX_BLOCK_SIZE;
+    hwaddr end = MIN(start + WHPX_BLOCK_SIZE, ram->pa + ram->size);
+
+    start = MAX(start, ram->pa);
+    return (WHV_MEMORY_RANGE_ENTRY){start, end - start};
+}
+
+static void whpx_ram_unmap_block(WhpxRam* ram, uint64_t block) {
+    WHV_MEMORY_RANGE_ENTRY range = whpx_ram_block(ram, block);
+    HRESULT hr;
+
+    if (!test_bit(block, ram->mapped)) {
+        return;
+    }
+    hr = whp_dispatch.WHvUnmapGpaRange(whpx_global.partition, range.GuestAddress,
+                                       range.SizeInBytes);
+    if (FAILED(hr)) {
+        error_report_once("WHPX: Failed to unmap a block of memory, hr=%08lx", hr);
+        return;
+    }
+    clear_bit(block, ram->mapped);
+}
+
+/* Returns true if the guest is to try the access again: it was to main memory. */
+static bool whpx_ram_touched(hwaddr pa) {
+    const WHV_ADVISE_GPA_RANGE_POPULATE populate = {.AccessType = WHvMemoryAccessWrite};
+    WHV_MEMORY_RANGE_ENTRY range;
+    HRESULT hr = S_OK;
+    bool mapped = false;
+    uint64_t block;
+    WhpxRam* ram;
+
+    /* Most exits are for devices. They need not wait for each other. */
+    AcquireSRWLockShared(&whpx_ram_lock);
+    ram = whpx_ram_find(pa);
+    ReleaseSRWLockShared(&whpx_ram_lock);
+    if (!ram) {
+        return false;
+    }
+
+    AcquireSRWLockExclusive(&whpx_ram_lock);
+    ram = whpx_ram_find(pa);
+    if (ram) {
+        block = pa / WHPX_BLOCK_SIZE - ram->pa / WHPX_BLOCK_SIZE;
+        /* Another vCPU may have been faster. */
+        if (!test_bit(block, ram->mapped)) {
+            range = whpx_ram_block(ram, block);
+            hr = whp_dispatch.WHvMapGpaRange(
+                whpx_global.partition, ram->host + (range.GuestAddress - ram->pa),
+                range.GuestAddress, range.SizeInBytes,
+                WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute);
+            if (SUCCEEDED(hr)) {
+                set_bit(block, ram->mapped);
+                mapped = true;
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&whpx_ram_lock);
+
+    if (mapped) {
+        /* If this fails, the pages follow one by one. */
+        whp_dispatch.WHvAdviseGpaRange(whpx_global.partition, &range, 1,
+                                       WHvAdviseGpaRangeCodePopulate, &populate, sizeof(populate));
+    } else if (FAILED(hr)) {
+        /*
+         * The host may be short of memory for the moment. Emulating the access is no way
+         * out: that fails for page tables and for many instructions.
+         */
+        error_report_once("WHPX: Failed to map a block of memory, hr=%08lx", hr);
+        Sleep(1);
+    }
+    return true;
+}
+void whpx_ram_given_back(void* host, size_t size) {
+    uint8_t* start = host;
+    WhpxRam* ram;
+
+    AcquireSRWLockExclusive(&whpx_ram_lock);
+    QLIST_FOREACH(ram, &whpx_ram, next) {
+        if (start < ram->host || start - ram->host >= ram->size) {
+            continue;
+        }
+        hwaddr pa = ram->pa + (start - ram->host);
+        hwaddr end = MIN(pa + size, ram->pa + ram->size);
+
+        for (pa = ROUND_UP(pa, WHPX_BLOCK_SIZE); pa + WHPX_BLOCK_SIZE <= end;
+             pa += WHPX_BLOCK_SIZE) {
+            whpx_ram_unmap_block(ram, pa / WHPX_BLOCK_SIZE - ram->pa / WHPX_BLOCK_SIZE);
+        }
+    }
+    ReleaseSRWLockExclusive(&whpx_ram_lock);
+}
+
+static bool whpx_map_on_touch(const MemoryRegion* mr) {
+    static int enabled = -1;
+
+    if (enabled < 0) {
+        const char* env = getenv("ANDROID_EMU_WHPX_MAP_ON_TOUCH");
+
+        enabled = whp_dispatch.WHvAdviseGpaRange && (!env || strcmp(env, "0"));
+    }
+    return enabled && mr == current_machine->ram;
+}
+
+static void whpx_ram_add(hwaddr pa, uint64_t size, void* host) {
+    WhpxRam* ram = g_new0(WhpxRam, 1);
+
+    ram->pa = pa;
+    ram->size = size;
+    ram->host = host;
+    ram->mapped = bitmap_new(whpx_ram_blocks(ram));
+    AcquireSRWLockExclusive(&whpx_ram_lock);
+    QLIST_INSERT_HEAD(&whpx_ram, ram, next);
+    ReleaseSRWLockExclusive(&whpx_ram_lock);
+}
+
+static void whpx_ram_del(hwaddr pa, uint64_t size) {
+    WhpxRam* ram;
+
+    AcquireSRWLockExclusive(&whpx_ram_lock);
+    QLIST_FOREACH(ram, &whpx_ram, next) {
+        if (ram->pa == pa && ram->size == size) {
+            for (uint64_t block = 0; block < whpx_ram_blocks(ram); block++) {
+                whpx_ram_unmap_block(ram, block);
+            }
+            QLIST_REMOVE(ram, next);
+            g_free(ram->mapped);
+            g_free(ram);
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&whpx_ram_lock);
+}
+
 static void whpx_update_mapping(hwaddr start_pa, ram_addr_t size, void* host_va, int add, int rom,
                                 const char* name) {
     struct whpx_state* whpx = &whpx_global;
@@ -1707,6 +1893,15 @@ static void whpx_process_section(MemoryRegionSection* section, int add) {
     }
 
     host_va = (uintptr_t)memory_region_get_ram_ptr(mr) + section->offset_within_region + delta;
+
+    if (whpx_map_on_touch(mr)) {
+        if (add) {
+            whpx_ram_add(start_pa, size, (void*)(uintptr_t)host_va);
+        } else {
+            whpx_ram_del(start_pa, size);
+        }
+        return;
+    }
 
     whpx_update_mapping(start_pa, size, (void*)(uintptr_t)host_va, add, memory_region_is_romd(mr),
                         mr->name);

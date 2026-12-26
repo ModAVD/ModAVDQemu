@@ -20,6 +20,7 @@
 #include "qemu/madvise.h"
 #ifdef _WIN32
 #include "qemu/main-loop.h"
+#include "system/whpx.h"
 #endif
 #include "hw/virtio/virtio.h"
 #include "hw/mem/pc-dimm.h"
@@ -395,6 +396,9 @@ static void balloon_win32_trim(Win32BalloonReport *job)
     for (unsigned i = 0; i < job->nranges; i++) {
         Win32BalloonRange *r = &job->ranges[i];
 
+        if (whpx_enabled()) {
+            whpx_ram_given_back(r->addr, r->size);
+        }
         if (qemu_win32_trim_reported_pages(r->addr, r->size, job->preserve)) {
             job->bytes += r->size;
         }

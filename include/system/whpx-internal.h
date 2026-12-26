@@ -96,6 +96,10 @@ void whpx_apic_get(APICCommonState *s);
   X(HRESULT, WHvSetVirtualProcessorInterruptControllerState2, \
         (WHV_PARTITION_HANDLE Partition, UINT32 VpIndex, PVOID State, \
          UINT32 StateSize)) \
+  X(HRESULT, WHvAdviseGpaRange, (WHV_PARTITION_HANDLE Partition, \
+        const WHV_MEMORY_RANGE_ENTRY* GpaRanges, UINT32 GpaRangesCount, \
+        WHV_ADVISE_GPA_RANGE_CODE Advice, const VOID* AdviceBuffer, \
+        UINT32 AdviceBufferSizeInBytes)) \
   X(HRESULT, WHvResetPartition, \
         (WHV_PARTITION_HANDLE Partition)) \
   X(HRESULT, WHvGetVirtualProcessorState, \
