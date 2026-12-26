@@ -230,7 +230,7 @@ struct modavd::DlssHostPresenter::Impl{
  // its upload bytes, HUD-less texture, allocator and both last-use fences.
  // The presenting thread still calls the proxy Present and GetState exactly once.
  struct FrameSlot{
-  ComPtr<ID3D12CommandAllocator> allocator;
+  ComPtr<ID3D12CommandAllocator> allocator,postAllocator;
   Tex color,nativeColor;
   uint8_t* mapped=nullptr;
   UINT64 clientValue=0;
@@ -253,7 +253,8 @@ struct modavd::DlssHostPresenter::Impl{
  };
  std::array<FrameSlot,2> slots;
  DWORD presentOwner=0;
- Tex depth,motion,ui;
+ Tex depth,motion,ui,ofDepth;
+ bool ofHistory=false,ofLoggedOpen=false;
  // Independent provider timings; no synthetic output counters.
  struct Timings{
   Clock::time_point report=Clock::now();
@@ -475,7 +476,7 @@ struct modavd::DlssHostPresenter::Impl{
   D3D12_RESOURCE_DESC b{};b.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;b.Width=t.bytes;b.Height=1;b.DepthOrArraySize=1;b.MipLevels=1;b.SampleDesc.Count=1;b.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
   hr(dev->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&b,D3D12_RESOURCE_STATE_GENERIC_READ,nullptr,IID_PPV_ARGS(&t.upload)),"upload buffer");return t;}
  void upload(Tex& t,const void* data,size_t stride){
-  void* ptr{};D3D12_RANGE noRead{0,0};hr(t.upload->Map(0,&noRead,&ptr),"map");for(unsigned y=0;y<H;y++)memcpy(static_cast<uint8_t*>(ptr)+t.fp.Offset+size_t(y)*t.fp.Footprint.RowPitch,static_cast<const uint8_t*>(data)+size_t(y)*stride,stride);t.upload->Unmap(0,nullptr);
+  void* ptr{};D3D12_RANGE noRead{0,0};hr(t.upload->Map(0,&noRead,&ptr),"map");for(unsigned y=0;y<t.fp.Footprint.Height;y++)memcpy(static_cast<uint8_t*>(ptr)+t.fp.Offset+size_t(y)*t.fp.Footprint.RowPitch,static_cast<const uint8_t*>(data)+size_t(y)*stride,stride);t.upload->Unmap(0,nullptr);
   barrier(t.image.Get(),readState,D3D12_RESOURCE_STATE_COPY_DEST);
   D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=t.upload.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;src.PlacedFootprint=t.fp;
   D3D12_TEXTURE_COPY_LOCATION dst{};dst.pResource=t.image.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
@@ -557,11 +558,10 @@ struct modavd::DlssHostPresenter::Impl{
   // once, on this owner, only after the first valid input is ready.
   fprintf(stderr,"HOST_DLSS_MODE session=%llu deferred=1 gen=%u owner=%lu\n",
           (unsigned long long)fgSession,gen,(unsigned long)presentOwner);
-#ifndef MODAVD_CAPTURE_V4_PROTOCOL
   depth=texture(DXGI_FORMAT_R32_FLOAT);ui=texture(DXGI_FORMAT_R8_UNORM);
-  fprintf(stderr,"HOST_DLSS motion=static_host_plane (no game depth/motion supplied)\n");
-  // Static vectors exist only when the optional hardware path was not opened.
-    motion=texture(DXGI_FORMAT_R32G32_FLOAT);
+  fprintf(stderr,"HOST_DLSS motion=static_host_plane (fallback: no V4 3D bundle yet)\n");
+  // Static vectors exist only when no V4 3D bundle has arrived yet.
+  motion=texture(DXGI_FORMAT_R32G32_FLOAT);
   std::vector<float> z(size_t(W)*H,.5f); // Host display plane, not guest geometry.
   std::vector<uint8_t> alpha(size_t(W)*H,0);
   begin(alloc.Get());upload(depth,z.data(),W*4);
@@ -570,17 +570,12 @@ struct modavd::DlssHostPresenter::Impl{
   // These inputs are immutable for the lifetime of this context. Their
   // initialization-only upload buffers can be released after the fence.
   depth.upload.Reset();motion.upload.Reset();ui.upload.Reset();
-#endif
   }
   const bool upscale=W!=inW||H!=inH;
   if(upscale){
       if(useDlssSr){
 #ifdef MODAVD_HOST_DLSS_SR
-#ifdef MODAVD_CAPTURE_V4_PROTOCOL
-          qaUpscale=true; // open SR lazily for authenticated V4 native render extent
-#else
           dlssSr=std::make_unique<HostDlssSrPass>();dlssSr->open(dev.Get(),inW,inH,W,H);
-#endif
 #else
           throw std::runtime_error("official DLSS SR not built");
 #endif
@@ -596,6 +591,7 @@ struct modavd::DlssHostPresenter::Impl{
   for(unsigned index=0;index<slots.size();++index){
    auto& slot=slots[index];
    hr(dev->CreateCommandAllocator(q.Type,IID_PPV_ARGS(&slot.allocator)),"frame allocator");
+  hr(dev->CreateCommandAllocator(q.Type,IID_PPV_ARGS(&slot.postAllocator)),"post allocator");
    // When SR is active only the low-resolution image needs CPU upload.
    slot.color=texture(DXGI_FORMAT_R8G8B8A8_UNORM,W,H,!upscale,useDlssSr&&upscale);
    if(upscale)slot.nativeColor=texture(DXGI_FORMAT_R8G8B8A8_UNORM,inW,inH);
@@ -853,31 +849,26 @@ struct modavd::DlssHostPresenter::Impl{
   if(!pixels||stride<size_t(inW)*(rgb888?3:4)){
    disableFgAfterDrain();throw std::runtime_error("invalid host frame");
   }
-#ifdef MODAVD_CAPTURE_V4_PROTOCOL
-  // Honest RGB bypass: when no active V4 3D bundle exists (e.g. 2D Android UI),
-  // never synthesize 0.5 depth or zero MVs for Streamline; let Qt exposeOriginal().
-  qaAwaiting=true;
-  v4History=false;
-  if(fgMode.enabled)disableFgAfterDrain();
-#ifdef MODAVD_HOST_DLSS_SR
-  if(lastExplicit){lastExplicit=false;if(explicitSession)explicitSession->breakHistory();}
-#endif
-  if(++qaMisses==1)fprintf(stderr,"HOST_DLSS original_rgb=1 sdk_submit=0 reason=awaiting_v4_3d_bundle\n");
-  return {};
-#else
   static const bool strictNative=[](){
    wchar_t f[2]{};
    return GetEnvironmentVariableW(L"MODAVD_HOST_REQUIRE_RENDERER_INPUT",f,2)==1&&f[0]==L'1';
   }();
   qaAwaiting=strictNative;
   if(qaAwaiting){
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+   v4History=false;
+#endif
    if(fgMode.enabled)disableFgAfterDrain();
 #ifdef MODAVD_HOST_DLSS_SR
    if(lastExplicit){lastExplicit=false;if(explicitSession)explicitSession->breakHistory();}
 #endif
-   if(++qaMisses==1)fprintf(stderr,"HOST_DLSS original_rgb=1 sdk_submit=0 reason=no_same_post_token\n");
+   if(++qaMisses==1)fprintf(stderr,"HOST_DLSS original_rgb=1 sdk_submit=0 reason=awaiting_v4_3d_bundle\n");
    return {};
   }
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+  if(v4History){reset=true;v4History=false;}
+  if(++qaMisses==1)fprintf(stderr,"HOST_DLSS mode=fallback_basic_fg reason=awaiting_v4_3d_bundle\n");
+#endif
   uint32_t i=frameId++;
 #ifdef MODAVD_HOST_DLSS_SR
   if(lastExplicit){reset=true;lastExplicit=false;if(explicitSession)explicitSession->breakHistory();}
@@ -900,6 +891,29 @@ struct modavd::DlssHostPresenter::Impl{
   // Constants are submitted after motion estimation so scene resets can be reflected.
   if(fgEnabled){ck(markPCL(sl::PCLMarker::eSimulationEnd,*token),"sim end");ck(markPCL(sl::PCLMarker::eRenderSubmitStart,*token),"render start");}
   ComPtr<ID3D12Resource> back;hr(swap->GetBuffer(swap->GetCurrentBackBufferIndex(),IID_PPV_ARGS(&back)),"proxy back buffer");
+  if(fgEnabled){
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+   if(!opticalFlow||opticalFlow->width()!=inW||opticalFlow->height()!=inH){
+    auto of=std::make_unique<modavd::HostOpticalFlowEngine>();
+    if(of->open(dev.Get(),queue.Get(),inW,inH)){
+     opticalFlow=std::move(of);ofHistory=false;
+     fprintf(stderr,"HOST_DLSS_OF opened=1 backend=%u size=%ux%u grid=%u\n",
+             unsigned(opticalFlow->backend()),opticalFlow->width(),opticalFlow->height(),opticalFlow->gridSize());
+     fflush(stderr);
+    }else if(!ofLoggedOpen){
+     ofLoggedOpen=true;
+     fprintf(stderr,"HOST_DLSS_OF opened=0 fallback=static_host_plane\n");
+     fflush(stderr);
+    }
+   }
+   if(opticalFlow&&(W!=inW||H!=inH)&&!ofDepth.image){
+    ofDepth=texture(DXGI_FORMAT_R32_FLOAT,inW,inH);
+    std::vector<float> oz(size_t(inW)*inH,.5f);
+    begin(alloc.Get());upload(ofDepth,oz.data(),inW*4);execute();sync();
+    ofDepth.upload.Reset();
+   }
+#endif
+  }
   begin(slot.allocator.Get());
   auto& color=slot.color;
   auto& input=slot.nativeColor.upload?slot.nativeColor:color;
@@ -910,8 +924,34 @@ struct modavd::DlssHostPresenter::Impl{
   D3D12_TEXTURE_COPY_LOCATION uploadSrc{};uploadSrc.pResource=input.upload.Get();uploadSrc.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;uploadSrc.PlacedFootprint=input.fp;
   D3D12_TEXTURE_COPY_LOCATION uploadDst{};uploadDst.pResource=input.image.Get();uploadDst.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
   list->CopyTextureRegion(&uploadDst,0,0,0,&uploadSrc,nullptr);
-    barrier(input.image.Get(),D3D12_RESOURCE_STATE_COPY_DEST,readState);
+  barrier(input.image.Get(),D3D12_RESOURCE_STATE_COPY_DEST,readState);
   ID3D12Resource* frameMotion=motion.image.Get();
+  sl::Extent mvExtent{0,0,W,H};
+#ifdef MODAVD_CAPTURE_V4_PROTOCOL
+  if(fgEnabled&&opticalFlow){
+   execute();
+   ID3D12Resource* ofDepthRes=ofDepth.image?ofDepth.image.Get():depth.image.Get();
+   modavd::OpticalFlowOutput ofOut{};
+   if(ofDepthRes&&opticalFlow->compute(i%modavd::HostOpticalFlowEngine::kMaxOutputSlots,
+                                       input.image.Get(),ofDepthRes,false,
+                                       i==0||reset||!ofHistory,ofOut,readState)&&
+      ofOut.motionVectors){
+    frameMotion=ofOut.motionVectors;
+    mvExtent={0,0,inW,inH};
+    c.mvecScale={1.f/inW,1.f/inH};
+    if(ofOut.sceneCut){reset=true;c.reset=sl::eTrue;}
+    ofHistory=true;
+    if(i<=2||i%120==0){
+     fprintf(stderr,"HOST_DLSS_OF frame=%u backend=%u cut=%u lumaDiff=%.4f size=%ux%u\n",
+             i,unsigned(ofOut.backend),unsigned(ofOut.sceneCut),ofOut.meanLumaDiff,inW,inH);
+     fflush(stderr);
+    }
+   }else{
+    ofHistory=false;
+   }
+   begin(slot.postAllocator.Get());
+  }
+#endif
   if(fgEnabled){if(!frameMotion)throw std::runtime_error("motion texture unavailable");
   ck(slSetConstants(c,*token,viewport),"constants");}
 #ifdef MODAVD_HOST_DLSS_SR
@@ -929,7 +969,7 @@ struct modavd::DlssHostPresenter::Impl{
   barrier(back.Get(),D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_COPY_DEST);list->CopyResource(back.Get(),color.image.Get());barrier(back.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PRESENT);barrier(color.image.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,readState);
   if(fgEnabled){sl::Resource rd(sl::ResourceType::eTex2d,depth.image.Get(),readState),rm(sl::ResourceType::eTex2d,frameMotion,readState),rc(sl::ResourceType::eTex2d,color.image.Get(),readState),ru(sl::ResourceType::eTex2d,ui.image.Get(),readState);
   sl::Extent full{0,0,W,H};auto life=sl::ResourceLifecycle::eValidUntilPresent;
-  sl::ResourceTag tags[]={{nullptr,sl::kBufferTypeBackbuffer,life,&full},{&rd,sl::kBufferTypeDepth,life,&full},{&rm,sl::kBufferTypeMotionVectors,life,&full},{&rc,sl::kBufferTypeHUDLessColor,life,&full},{&ru,sl::kBufferTypeUIAlpha,life,&full}};
+  sl::ResourceTag tags[]={{nullptr,sl::kBufferTypeBackbuffer,life,&full},{&rd,sl::kBufferTypeDepth,life,&full},{&rm,sl::kBufferTypeMotionVectors,life,&mvExtent},{&rc,sl::kBufferTypeHUDLessColor,life,&full},{&ru,sl::kBufferTypeUIAlpha,life,&full}};
   ck(slSetTagForFrame(*token,viewport,tags,5,list.Get()),"tag host plane");}execute();
 #ifdef MODAVD_HOST_DLSS_SR
   if(dlssSr)dlssSr->markSubmitted();
@@ -962,7 +1002,6 @@ struct modavd::DlssHostPresenter::Impl{
               ms(reflexEnd,copyStart)+ms(copyEnd,presentStart),ms(presentStart,presentEnd),
               ms(presentEnd,finished),ms(started,finished),state.numFramesActuallyPresented);
   return state;
-#endif
  }
 };
 

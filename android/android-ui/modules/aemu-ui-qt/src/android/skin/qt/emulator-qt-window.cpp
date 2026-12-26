@@ -2387,9 +2387,24 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
             double dpr = 1.0;
             slot_getDevicePixelRatio(&dpr);
             const bool covered = windowsBootCoverActive(mContainer.internalWinId());
-            mHostNative->setViewport(r, pixelSize,
-                isVisible() && !window()->isMinimized() && !covered && !mOverlay.isVisible() &&
-                    mRotatedScreenMaskPixmap.isNull() && turns == 0 && drawSize == pixelSize,
+            const bool nativeVis = isVisible() && !window()->isMinimized() && !covered &&
+                !mOverlay.isVisible() && mRotatedScreenMaskPixmap.isNull() && turns == 0 &&
+                pixelSize.width() >= 64 && pixelSize.height() >= 64;
+            static int lastGate = -1;
+            const int gateKey = (int(nativeVis) << 8) | (int(isVisible()) << 6) |
+                (int(window()->isMinimized()) << 5) | (int(covered) << 4) |
+                (int(mOverlay.isVisible()) << 3) | (int(!mRotatedScreenMaskPixmap.isNull()) << 2) |
+                (int(turns != 0) << 1) | int(drawSize != pixelSize);
+            if (gateKey != lastGate) {
+                lastGate = gateKey;
+                fprintf(stderr, "HOST_NATIVE_GATE vis=%d show=%d min=%d cov=%d ovl=%d mask=%d rot=%d fit=%d draw=%dx%d px=%dx%d\n",
+                        int(nativeVis), int(isVisible()), int(window()->isMinimized()), int(covered),
+                        int(mOverlay.isVisible()), int(!mRotatedScreenMaskPixmap.isNull()), int(turns != 0),
+                        int(drawSize != pixelSize), drawSize.width(), drawSize.height(),
+                        pixelSize.width(), pixelSize.height());
+                fflush(stderr);
+            }
+            mHostNative->setViewport(r, pixelSize, nativeVis,
                 dpr > 0.0 ? dpr : 1.0, mGameFps ? mGameFps->guestRate() : -1,
                 mGameFps && mGameFps->running());
             nativePresenting = mHostNative->presenting();
@@ -2756,7 +2771,11 @@ void EmulatorQtWindow::updateFishtankFrame() {
     const int target = view.display >= 0 ? view.display :
             mFollowGuestRotation ? android::lean_title_bar::guestUserRotation(mOrientation)
                                  : view.attached;
-    presentFishtankFrame(target < 0 ? 0 : fishtank::correction(target, view.current.rotation));
+    const int turns = target < 0 ? 0 : fishtank::correction(target, view.current.rotation);
+    presentFishtankFrame(turns);
+    if (mHostNative && turns == 0 && !mGuestScreen.isNull()) {
+        mHostNative->enqueueOwnedFrame(mGuestScreen.scaledTo(mGuestScreen.frameSize(), 1.0));
+    }
 }
 
 void EmulatorQtWindow::presentFishtankFrame(int turns) {

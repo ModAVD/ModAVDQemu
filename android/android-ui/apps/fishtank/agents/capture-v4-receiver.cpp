@@ -283,11 +283,24 @@ void CaptureV4Receiver::run(EngineExitWatcher& engine) noexcept {
         while (!stopping_.load(std::memory_order_acquire)) {
             std::array<uint8_t, capture_v4::kBundleBytes> wire{};
             capture_v4::Bundle bundle{};
-            const ULONGLONG idleDeadline = GetTickCount64() + (firstBundle ? 300000 : 60000);
-            if (!readBytes(wire.data(), wire.size(), idleDeadline)) {
+            DWORD available = 0;
+            while (!stopping_.load(std::memory_order_acquire)) {
+                if (!PeekNamedPipe(read_, nullptr, 0, nullptr, &available, nullptr)) {
+                    if (!stopping_.load(std::memory_order_acquire)) {
+                        std::fprintf(stderr, "HOST_CAPTURE_V4 receiver_read_ended=pipe_failure\n");
+                        std::fflush(stderr);
+                    }
+                    return;
+                }
+                if (available > 0) break;
+                Sleep(1);
+            }
+            if (stopping_.load(std::memory_order_acquire)) return;
+            const ULONGLONG bundleDeadline = GetTickCount64() + 10000;
+            if (!readBytes(wire.data(), wire.size(), bundleDeadline)) {
                 if (!stopping_.load(std::memory_order_acquire)) {
                     std::fprintf(stderr, "HOST_CAPTURE_V4 receiver_read_ended=%s\n",
-                                 GetTickCount64() >= idleDeadline ? "idle_timeout" : "pipe_failure");
+                                 GetTickCount64() >= bundleDeadline ? "bundle_timeout" : "pipe_failure");
                     std::fflush(stderr);
                 }
                 return;
