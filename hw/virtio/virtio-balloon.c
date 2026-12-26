@@ -42,6 +42,7 @@
 
 #define BALLOON_PAGE_SIZE  (1 << VIRTIO_BALLOON_PFN_SHIFT)
 
+#ifndef _WIN32
 typedef struct PartiallyBalloonedPage {
     ram_addr_t base_gpa;
     unsigned long *bitmap;
@@ -69,6 +70,7 @@ static bool virtio_balloon_pbp_matches(PartiallyBalloonedPage *pbp,
 {
     return pbp->base_gpa == base_gpa;
 }
+#endif
 
 static bool virtio_balloon_inhibited(void)
 {
@@ -80,6 +82,7 @@ static bool virtio_balloon_inhibited(void)
             migration_in_bg_snapshot();
 }
 
+#ifndef _WIN32
 static void balloon_inflate_page(VirtIOBalloon *balloon,
                                  MemoryRegion *mr, hwaddr mr_offset,
                                  PartiallyBalloonedPage *pbp)
@@ -171,6 +174,7 @@ static void balloon_deflate_page(VirtIOBalloon *balloon,
         /* Otherwise ignore, failing to page hint shouldn't be fatal */
     }
 }
+#endif
 
 /*
  * All stats upto VIRTIO_BALLOON_S_NR /must/ have a
@@ -370,14 +374,52 @@ typedef struct Win32BalloonReporter {
 
 static void virtio_balloon_handle_report(VirtIODevice *vdev, VirtQueue *vq);
 
+static bool balloon_win32_private_ram(const RAMBlock *rb)
+{
+    /* Only anonymous private RAM allocated by QEMU, not caller-owned RAM. */
+    return rb->fd == -1 && rb->guest_memfd == -1 &&
+           !(rb->flags & ~(RAM_MIGRATABLE | RAM_RESIZEABLE));
+}
+
 static bool balloon_win32_valid(VirtIODevice *vdev, const RAMBlock *rb,
                                 const void *addr, size_t size)
 {
-    /* Only anonymous private RAM allocated by QEMU, not caller-owned RAM. */
     return virtio_vdev_has_feature(vdev, VIRTIO_BALLOON_F_REPORTING) &&
-           rb->fd == -1 && rb->guest_memfd == -1 &&
-           !(rb->flags & ~(RAM_MIGRATABLE | RAM_RESIZEABLE)) &&
+           balloon_win32_private_ram(rb) &&
            size && QEMU_PTR_IS_ALIGNED(addr, qemu_ram_pagesize(rb));
+}
+
+/* A PFN names one guest page. Only trim that page, synchronously before
+ * acknowledging inflate. The guest can reuse it before deflate completes. */
+static void balloon_win32_inflate_page(VirtIOBalloon *dev,
+                                       const MemoryRegionSection *section,
+                                       hwaddr pa)
+{
+    RAMBlock *rb = section->mr->ram_block;
+    ram_addr_t offset = section->offset_within_region;
+    bool preserve;
+    void *addr;
+
+    if (dev->poison_val || section->readonly ||
+        section->mr != current_machine->ram ||
+        memory_region_is_ram_device(section->mr) ||
+        section->offset_within_address_space != pa ||
+        !int128_eq(section->size, int128_make64(BALLOON_PAGE_SIZE)) ||
+        !offset_in_ramblock(rb, offset) || !balloon_win32_private_ram(rb) ||
+        qemu_ram_pagesize(rb) != BALLOON_PAGE_SIZE ||
+        qemu_real_host_page_size() != BALLOON_PAGE_SIZE ||
+        !QEMU_IS_ALIGNED(offset, BALLOON_PAGE_SIZE) ||
+        qemu_ram_get_used_length(rb) - offset < BALLOON_PAGE_SIZE) {
+        return;
+    }
+    addr = ramblock_ptr(rb, offset);
+    preserve = virtio_vdev_has_feature(VIRTIO_DEVICE(dev),
+                                      VIRTIO_BALLOON_F_PAGE_POISON);
+    if (QEMU_PTR_IS_ALIGNED(addr, BALLOON_PAGE_SIZE) &&
+        ram_block_win32_discard_begin()) {
+        qemu_win32_trim_reported_pages(addr, BALLOON_PAGE_SIZE, preserve);
+        ram_block_win32_discard_end();
+    }
 }
 
 static void balloon_win32_trim(Win32BalloonReport *job)
@@ -737,7 +779,9 @@ static void virtio_balloon_handle_output(VirtIODevice *vdev, VirtQueue *vq)
     MemoryRegionSection section;
 
     for (;;) {
+#ifndef _WIN32
         PartiallyBalloonedPage pbp = {};
+#endif
         size_t offset = 0;
         uint32_t pfn;
 
@@ -770,6 +814,12 @@ static void virtio_balloon_handle_output(VirtIODevice *vdev, VirtQueue *vq)
             trace_virtio_balloon_handle_output(memory_region_name(section.mr),
                                                pa);
             if (!virtio_balloon_inhibited()) {
+#ifdef _WIN32
+                /* Windows has no MADV_WILLNEED hint for deflate. */
+                if (vq == s->ivq) {
+                    balloon_win32_inflate_page(s, &section, pa);
+                }
+#else
                 if (vq == s->ivq) {
                     balloon_inflate_page(s, section.mr,
                                          section.offset_within_region, &pbp);
@@ -778,6 +828,7 @@ static void virtio_balloon_handle_output(VirtIODevice *vdev, VirtQueue *vq)
                 } else {
                     g_assert_not_reached();
                 }
+#endif
             }
             memory_region_unref(section.mr);
         }
@@ -785,7 +836,9 @@ static void virtio_balloon_handle_output(VirtIODevice *vdev, VirtQueue *vq)
         virtqueue_push(vq, elem, 0);
         virtio_notify(vdev, vq);
         g_free(elem);
+#ifndef _WIN32
         virtio_balloon_pbp_free(&pbp);
+#endif
     }
 }
 
