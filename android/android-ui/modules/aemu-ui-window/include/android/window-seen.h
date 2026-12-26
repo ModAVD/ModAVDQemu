@@ -13,16 +13,17 @@
 // limitations under the License.
 #pragma once
 
-#include <cstddef>
-
 namespace android {
 
-// Whether anybody can see the window, from what Windows says about the window,
-// the session and the display. Without any windowing system, so that it can be
-// tested on its own; WindowsSeenWatch feeds it.
+// Whether anybody can see the window, from what Windows says about the window
+// and the session. Without any windowing system, so that it can be tested on
+// its own; WindowsSeenWatch feeds it.
 //
 // A wrong "seen" only costs some work, a wrong "not seen" freezes a picture
-// that somebody looks at. So whatever is not known counts as seen.
+// that somebody looks at. So whatever is not known counts as seen. A display that
+// is off does not count for that reason: Windows says so for all displays
+// together, also while somebody looks at the desktop on a virtual display or
+// through a remote control program.
 class WindowSeen {
 public:
     enum class Answer { Unknown, No, Yes };
@@ -71,40 +72,14 @@ public:
         }
     }
 
-    // GUID_SESSION_DISPLAY_STATUS: 0 off, 1 on, 2 dimmed.
-    void displayChanged(unsigned long status) { mDisplayOff = status == 0; }
-
-    // Windows shows the desktop on a virtual display, such as one that a
-    // remote control program added. It says "off" for all displays together,
-    // so somebody may look at that one while the monitors are off.
-    void virtualDisplay(bool active) { mVirtualDisplay = active; }
-
-    // Whether the display adapter with this device path is something else than
-    // hardware that monitors are plugged into.
-    static bool isVirtualAdapter(const wchar_t* devicePath) {
-        const wchar_t* const hardware[] = {L"\\\\?\\PCI#", L"\\\\?\\ACPI#",
-                                           L"\\\\?\\USB#"};
-        for (const wchar_t* bus : hardware) {
-            size_t i = 0;
-            while (bus[i] && upper(devicePath[i]) == bus[i]) {
-                ++i;
-            }
-            if (!bus[i]) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    // Somebody uses the window, whatever Windows said about the session and
-    // the display. That holds until Windows reports the next change.
-    void used() { mLocked = mDisconnected = mDisplayOff = false; }
+    // Somebody uses the window, whatever Windows said about the session. That
+    // holds until Windows reports the next change.
+    void used() { mLocked = mDisconnected = false; }
 
     // The window was activated, or got a mouse move. Windows also does both by
-    // itself when it shows, hides or closes a window: with the display off, and
-    // on a locked PC, where an active window is not in the foreground. So it
-    // only counts as use if the computer got input since Windows last said
-    // that nobody is there.
+    // itself when it shows, hides or closes a window, also on a locked PC, where
+    // an active window is not in the foreground. So it only counts as use if
+    // the computer got input since Windows last said that nobody is there.
     void activated(bool inForeground, bool inputSince) {
         if (inForeground && inputSince) {
             used();
@@ -117,36 +92,22 @@ public:
     }
 
     // Asked again, in case a notification got lost. This only ends a state,
-    // as used() may have ended it for a good reason. Input turns the display
-    // on.
-    void askedAgain(const Session& session, bool inputSince) {
+    // as used() may have ended it for a good reason.
+    void askedAgain(const Session& session) {
         mLocked = mLocked && session.locked != Answer::No;
         mDisconnected = mDisconnected && session.disconnected != Answer::No;
-        mDisplayOff = mDisplayOff && !inputSince;
     }
 
-    bool sessionAway() const { return mLocked || mDisconnected; }
-    bool displayOff() const { return mDisplayOff; }
     // Nobody is there, so that used() would change something.
-    bool nobodyThere() const {
-        return sessionAway() || (mDisplayOff && !mVirtualDisplay);
-    }
-    bool seen() const {
-        return !mHidden && !mCloaked && !nobodyThere();
-    }
+    bool sessionAway() const { return mLocked || mDisconnected; }
+    bool seen() const { return !mHidden && !mCloaked && !sessionAway(); }
 
 private:
-    static wchar_t upper(wchar_t c) {
-        return c >= L'a' && c <= L'z' ? c - L'a' + L'A' : c;
-    }
-
     bool mShown = false;
     bool mHidden = false;
     bool mCloaked = false;
     bool mLocked = false;
     bool mDisconnected = false;
-    bool mDisplayOff = false;
-    bool mVirtualDisplay = false;
 };
 
 }  // namespace android

@@ -28,10 +28,6 @@ constexpr unsigned long kLogon = 5;
 constexpr unsigned long kLock = 7;
 constexpr unsigned long kUnlock = 8;
 
-constexpr unsigned long kOff = 0;
-constexpr unsigned long kOn = 1;
-constexpr unsigned long kDimmed = 2;
-
 const WindowSeen::Session kUnknown;
 const WindowSeen::Session kInUse = {Answer::No, Answer::No};
 const WindowSeen::Session kLocked = {Answer::Yes, Answer::No};
@@ -109,54 +105,6 @@ TEST(WindowSeen, DisconnectedSession) {
     EXPECT_TRUE(w.seen());
 }
 
-TEST(WindowSeen, OnlyADisplayThatIsOffCounts) {
-    WindowSeen w = shownWindow();
-    w.displayChanged(kDimmed);
-    EXPECT_TRUE(w.seen());
-    w.displayChanged(kOff);
-    EXPECT_FALSE(w.seen());
-    EXPECT_TRUE(w.displayOff());
-    w.displayChanged(kDimmed);
-    EXPECT_TRUE(w.seen());
-    w.displayChanged(kOff);
-    w.displayChanged(kOn);
-    EXPECT_TRUE(w.seen());
-}
-
-TEST(WindowSeen, SomebodyMayLookAtAVirtualDisplayWhileTheMonitorsAreOff) {
-    WindowSeen w = shownWindow();
-    w.virtualDisplay(true);
-    w.displayChanged(kOff);
-    EXPECT_TRUE(w.seen());
-    EXPECT_FALSE(w.nobodyThere());
-    // It goes away, and comes back.
-    w.virtualDisplay(false);
-    EXPECT_FALSE(w.seen());
-    w.virtualDisplay(true);
-    EXPECT_TRUE(w.seen());
-
-    // Everything else still counts.
-    w.sessionChanged(kLock);
-    EXPECT_FALSE(w.seen());
-    w.sessionChanged(kUnlock);
-    w.windowIs(false, false);
-    EXPECT_FALSE(w.seen());
-}
-
-TEST(WindowSeen, VirtualAdapters) {
-    // Remote control programs, remote desktop, a virtual machine.
-    EXPECT_TRUE(WindowSeen::isVirtualAdapter(L"\\\\?\\ROOT#DISPLAY#0002#{5b}"));
-    EXPECT_TRUE(WindowSeen::isVirtualAdapter(L"\\\\?\\SWD#RemoteDisplayEnum#"));
-    EXPECT_TRUE(WindowSeen::isVirtualAdapter(L"\\\\?\\VMBUS#{da0a7802}"));
-    EXPECT_TRUE(WindowSeen::isVirtualAdapter(L"\\\\?\\PC"));
-    EXPECT_TRUE(WindowSeen::isVirtualAdapter(L""));
-    // Graphics cards, those of ARM PCs, and USB docks.
-    EXPECT_FALSE(WindowSeen::isVirtualAdapter(L"\\\\?\\PCI#VEN_10DE&DEV_2783"));
-    EXPECT_FALSE(WindowSeen::isVirtualAdapter(L"\\\\?\\pci#ven_1002&dev_164e"));
-    EXPECT_FALSE(WindowSeen::isVirtualAdapter(L"\\\\?\\ACPI#QCOM0C36#0"));
-    EXPECT_FALSE(WindowSeen::isVirtualAdapter(L"\\\\?\\USB#VID_17E9&PID_6000"));
-}
-
 TEST(WindowSeen, FirstStateOfTheSession) {
     WindowSeen w;
     w.newWindow(kLocked);
@@ -176,15 +124,11 @@ TEST(WindowSeen, UseEndsWhatWindowsSaidUntilItSaysMore) {
     WindowSeen w = shownWindow();
     w.sessionChanged(kLock);
     w.sessionChanged(kRemoteDisconnect);
-    w.displayChanged(kOff);
     w.used();
     EXPECT_TRUE(w.seen());
     // Asking again must not take the picture away from who uses the window.
-    w.askedAgain({Answer::Yes, Answer::Yes}, false);
+    w.askedAgain({Answer::Yes, Answer::Yes});
     EXPECT_TRUE(w.seen());
-    w.displayChanged(kOff);
-    EXPECT_FALSE(w.seen());
-    w.used();
     w.sessionChanged(kLock);
     EXPECT_FALSE(w.seen());
 }
@@ -199,7 +143,7 @@ TEST(WindowSeen, WindowsActivatesItOnALockedPc) {
     EXPECT_FALSE(w.seen());
     w.activated(false, true);
     EXPECT_FALSE(w.seen());
-    w.askedAgain(kLocked, true);
+    w.askedAgain(kLocked);
     EXPECT_FALSE(w.seen());
     w.sessionChanged(kUnlock);
     EXPECT_TRUE(w.seen());
@@ -216,10 +160,10 @@ TEST(WindowSeen, WindowsActivatesItOnALockedPc) {
     EXPECT_TRUE(w.seen());
 }
 
-TEST(WindowSeen, NothingButInputIsUseWhileTheDisplayIsOff) {
-    // Started or activated by a script at night, under a mouse that lies still.
+TEST(WindowSeen, NothingButInputIsUseOnALockedPc) {
+    // Started or activated by a script, under a mouse that lies still.
     WindowSeen w = shownWindow();
-    w.displayChanged(kOff);
+    w.sessionChanged(kLock);
     w.activated(true, false);
     EXPECT_FALSE(w.seen());
     w.mouseMoved(false);
@@ -227,7 +171,7 @@ TEST(WindowSeen, NothingButInputIsUseWhileTheDisplayIsOff) {
     w.mouseMoved(true);
     EXPECT_TRUE(w.seen());
 
-    w.displayChanged(kOff);
+    w.sessionChanged(kLock);
     w.activated(true, true);
     EXPECT_TRUE(w.seen());
 }
@@ -235,32 +179,23 @@ TEST(WindowSeen, NothingButInputIsUseWhileTheDisplayIsOff) {
 TEST(WindowSeen, AskingAgainEndsWhatIsOver) {
     WindowSeen w = shownWindow();
     w.sessionChanged(kLock);
-    w.askedAgain(kLocked, true);
+    w.askedAgain(kLocked);
     EXPECT_FALSE(w.seen());
-    w.askedAgain(kUnknown, true);
+    w.askedAgain(kUnknown);
     EXPECT_FALSE(w.seen());
-    w.askedAgain(kInUse, false);
+    w.askedAgain(kInUse);
     EXPECT_TRUE(w.seen());
 
     w.sessionChanged(kConsoleDisconnect);
-    w.askedAgain({Answer::Unknown, Answer::No}, false);
-    EXPECT_TRUE(w.seen());
-
-    w.displayChanged(kOff);
-    w.askedAgain(kInUse, false);
-    EXPECT_FALSE(w.seen());
-    w.askedAgain(kUnknown, true);
+    w.askedAgain({Answer::Unknown, Answer::No});
     EXPECT_TRUE(w.seen());
 }
 
 TEST(WindowSeen, EveryReasonCountsOnItsOwn) {
     WindowSeen w = shownWindow();
     w.sessionChanged(kLock);
-    w.displayChanged(kOff);
     w.windowIs(false, true);
     w.sessionChanged(kUnlock);
-    EXPECT_FALSE(w.seen());
-    w.displayChanged(kOn);
     EXPECT_FALSE(w.seen());
     w.windowIs(true, true);
     EXPECT_FALSE(w.seen());
@@ -271,7 +206,7 @@ TEST(WindowSeen, EveryReasonCountsOnItsOwn) {
 TEST(WindowSeen, ANewNativeWindowStartsOver) {
     WindowSeen w = shownWindow();
     w.windowIs(false, true);
-    w.displayChanged(kOff);
+    w.sessionChanged(kLock);
     EXPECT_FALSE(w.seen());
     w.newWindow(kInUse);
     EXPECT_TRUE(w.seen());
