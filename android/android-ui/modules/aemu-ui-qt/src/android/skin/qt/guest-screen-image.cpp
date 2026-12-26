@@ -17,6 +17,7 @@ void GuestScreenImage::setFrame(const QImage& frame) {
     mScaledValid = false;
     if (frame.isNull()) {
         mSource = QImage();
+        mScaled = QImage();
         return;
     }
     // RGB888 is the format the screenshot stream uses; convert it with libyuv

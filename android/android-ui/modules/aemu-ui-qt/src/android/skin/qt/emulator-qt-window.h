@@ -81,6 +81,7 @@ class FishtankGameFps;
 class FishtankView;
 class MultiDisplayWidget;
 class SharedMemoryRenderer;
+class WindowsGpuPicture;
 class WindowsSeenWatch;
 namespace android {
 class DecoupledExitPolicy;
@@ -333,6 +334,9 @@ public:
     // there: held on after the menu has closed, it still is not the guest's.
     bool titleBarTakesKey(quint32 scancode, bool repeat);
     bool titleBarTookKey(quint32 scancode) const;
+    // The guest's picture has another place in the window, which painting finds out.
+    // The graphics card does not move it along with the widget.
+    void guestAreaMoved();
     // Says |text| over the top of the guest screen for some seconds.
     void showLeanNotice(const QString& text);
     CarClusterWindow* carClusterWindow() const;
@@ -625,6 +629,11 @@ private:
     void cancelUnmappedTouches(std::optional<quintptr> device);
     void updateFishtankFrame();
     void presentFishtankFrame(int turns);
+    bool takeFishtankFrame();
+    // The guest's picture shown by the graphics card, see WindowsGpuPicture.
+    bool fitsGpuPicture() const;
+    void gpuPictureChanged();
+    void leaveGpuPicture();
     void invalidateFishtankInput();
     void resetFishtankLayout();
     void sampleFishtankLayout();
@@ -637,6 +646,14 @@ private:
 #ifdef _WIN32
     // Knows when nobody can see the window without Qt noticing.
     std::unique_ptr<WindowsSeenWatch> mSeenWatch;
+    std::unique_ptr<WindowsGpuPicture> mGpuPicture;
+    // Whether new frames go to mGpuPicture instead of mGuestScreen, and whether
+    // the last paint has found nothing that speaks against it.
+    bool mGpuShown = false;
+    bool mGpuFits = false;
+    bool mGpuFailed = false;
+    unsigned mGpuUses = 0;
+    qreal mGpuRatio = 0;
 #endif
     std::atomic<uint32_t> mActiveDisplayId{0};
     QPixmap mScreenMaskPixmap;

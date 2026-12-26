@@ -113,6 +113,8 @@ private:
             mWatch.start(100);
         }
         SetPropW(mOwner, kAccepted, mCover);
+        // The picture below it is painted, not shown by the graphics card.
+        mGuest->update();
     }
 
     void release() {

@@ -168,6 +168,7 @@
 #include <windows.h>
 #include "android/skin/qt/modavd-keymap-save.h"
 #include "android/skin/qt/windows-boot-cover.h"
+#include "android/skin/qt/windows-gpu-picture.h"
 #include "android/skin/qt/windows-seen-watch.h"
 #endif
 
@@ -1343,6 +1344,8 @@ EmulatorQtWindow::~EmulatorQtWindow() {
     }
 #ifdef _WIN32
     mSeenWatch.reset();
+    mGpuShown = mGpuFits = false;
+    mGpuPicture.reset();
 #endif
     if (mStreamer) {
         mStreamer.reset();
@@ -2348,7 +2351,11 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
     const QTransform inPixels = toPixels.inverted();
     const QImage* guestScreen = nullptr;
     QRect guestPixels;
-    if (!mGuestScreen.isNull()) {
+    QSize frameSize = mGuestScreen.frameSize();
+#ifdef _WIN32
+    if (mGpuShown) frameSize = mGpuPicture->frameSize();
+#endif
+    if (!frameSize.isEmpty()) {
         // Draw the guest screen to fill the frame's contents rect or device geometry if available.
         // The frame is scaled to the window's size in device pixels here, with a filter that
         // keeps thin lines and small text readable when the window is smaller than the guest
@@ -2359,7 +2366,7 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
         QPointF topLeft = target.topLeft();
 #ifdef _WIN32
         if (mStreamer && !pixelSize.isEmpty()) {
-            const QSize frame = fishtank::turned(mGuestScreen.frameSize(), turns);
+            const QSize frame = fishtank::turned(frameSize, turns);
             const QSize fit = frame.scaled(pixelSize, Qt::KeepAspectRatio);
             if (pixelSize.width() - fit.width() > 1 ||
                 pixelSize.height() - fit.height() > 1) {
@@ -2370,8 +2377,11 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
             drawSize = fishtank::turned(drawSize, turns);
         }
 #endif
-        guestScreen = &mGuestScreen.scaledTo(drawSize, 1.0);
-        QSize shownSize = guestScreen->size();
+        QSize shownSize = drawSize;
+        if (!mGuestScreen.isNull()) {
+            guestScreen = &mGuestScreen.scaledTo(drawSize, 1.0);
+            shownSize = guestScreen->size();
+        }
 #ifdef _WIN32
         shownSize = fishtank::turned(shownSize, turns);
 #endif
@@ -2408,12 +2418,19 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
         }
         painter.restore();
     }
-    if (guestScreen) {
+    if (!guestScreen && !guestPixels.isEmpty()) {
+        // The graphics card shows the picture over this.
+        painter.save();
+        painter.setWorldTransform(inPixels);
+        painter.fillRect(guestPixels, Qt::black);
+        painter.restore();
+    }
+    if (!guestPixels.isEmpty()) {
         painter.save();
 #ifdef _WIN32
         if (mFishtankView) {
             painter.setWorldTransform(fishtank::toDisplay(guestPixels, turns) * inPixels);
-            painter.drawImage(QPoint(), *guestScreen);
+            if (guestScreen) painter.drawImage(QPoint(), *guestScreen);
             auto& view = *mFishtankView;
             // The skin already maps guest coordinates. Do not apply the
             // painter's rotation a second time, or hit bars around old frames.
@@ -2423,7 +2440,7 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
             view.content = area;
         } else
 #endif
-        {
+        if (guestScreen) {
             painter.setWorldTransform(inPixels);
             painter.drawImage(guestPixels.topLeft(), *guestScreen);
         }
@@ -2435,11 +2452,32 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
             painter.drawPixmap(r, mRotatedScreenMaskPixmap);
         }
     }
-    if (mGameFps) {
-        double dpr = 1.0;
-        slot_getDevicePixelRatio(&dpr);
-        mGameFps->paint(painter, r, dpr > 0.0 ? dpr : 1.0, *event);
+    double dpr = 1.0;
+    slot_getDevicePixelRatio(&dpr);
+    if (dpr <= 0.0) dpr = 1.0;
+#ifdef _WIN32
+    if (mFishtankView) {
+        mGpuFits = !guestPixels.isEmpty() && fitsGpuPicture();
+        if (mGpuShown && mGpuFits) {
+            const QRect room(mapFrom(parentWidget(), QPoint()), parentWidget()->size());
+            mGpuPicture->place(window()->internalWinId(), guestPixels, turns,
+                               toPixels.mapRect(QRectF(room & rect())).toAlignedRect());
+            QPoint at;
+            const QPixmap badge = mGameFps ? mGameFps->badge(r, dpr, &at) : QPixmap();
+            mGpuRatio = devicePixelRatioF();
+            mGpuPicture->setBadge(badge, toPixels.map(at));
+            mGpuPicture->present();
+            return;
+        }
+        if (mGpuShown) {
+            // Painting again is not possible in here.
+            QMetaObject::invokeMethod(this, [this] {
+                if (!mGpuFits) leaveGpuPicture();
+            }, Qt::QueuedConnection);
+        }
     }
+#endif
+    if (mGameFps) mGameFps->paint(painter, r, dpr, *event);
 }
 
 void EmulatorQtWindow::raise() {
@@ -2635,7 +2673,7 @@ void EmulatorQtWindow::updateFishtankFrame() {
         if (view.needsNewClockSample(fishtank::captureTime())) resetFishtankLayout();
         return;
     }
-    if (!view.current.install(mGuestScreen)) return;
+    if (!takeFishtankFrame()) return;
     // During adb reconnect, keep presenting at the last applied angle.
     // Coordinates stay disabled until a new snapshot confirms the viewport.
     const int target = view.display >= 0 ? view.display :
@@ -2655,7 +2693,92 @@ void EmulatorQtWindow::presentFishtankFrame(int turns) {
         view.settled = -1;
         applyGuestRotation(static_cast<SkinRotation>((4 - view.display) % 4));
     }
+    // With the same place as the last picture there is nothing to paint, and the
+    // area that takes clicks stays as it is.
+    if (mGpuShown && view.ready() && mGpuPicture->placed(turns) &&
+        mGpuRatio == devicePixelRatioF() &&
+        view.display == android::lean_title_bar::guestUserRotation(mOrientation) &&
+        !GetWindow(reinterpret_cast<HWND>(window()->internalWinId()), GW_CHILD)) {
+        mGpuPicture->present();
+        return;
+    }
     update();
+}
+
+// False when a newer frame has already taken the place of this one.
+bool EmulatorQtWindow::takeFishtankFrame() {
+    const auto& frame = mFishtankView->current;
+    if (!mGpuShown) {
+        if (mGpuFits && !mGpuPicture) {
+            mGpuPicture = std::make_unique<WindowsGpuPicture>(
+                    window()->internalWinId(), [this] { gpuPictureChanged(); });
+        }
+        if (!mGpuFits || !mGpuPicture->ready()) return frame.install(mGuestScreen);
+        if (!frame.install(*mGpuPicture)) return false;
+        mGpuShown = true;
+        // Until the first picture is certainly on the screen, the last painted one
+        // stays below it. Then the window is black there: whoever copies only what
+        // is painted shall not get an old picture.
+        QTimer::singleShot(200, this, [this, use = ++mGpuUses] {
+            if (!mGpuShown || use != mGpuUses) return;
+            mGuestScreen.setFrame({});
+            update();
+        });
+        return true;
+    }
+    return frame.install(*mGpuPicture);
+}
+
+// Only the guest's picture may be in the area that the card fills: it covers what
+// Qt paints there.
+bool EmulatorQtWindow::fitsGpuPicture() const {
+    static const bool wanted = WindowsGpuPicture::wanted();
+    if (!wanted || mGpuFailed || mInZoomMode ||
+        !ToolWindow::inWindowNav() || !mRotatedScreenMaskPixmap.isNull() ||
+        (!mGpuShown && !mFishtankView->fresh)) {
+        return false;
+    }
+    // The cover of the boot is a window of the manager.
+    for (HWND child = GetWindow(reinterpret_cast<HWND>(window()->internalWinId()), GW_CHILD);
+         child; child = GetWindow(child, GW_HWNDNEXT)) {
+        if (IsWindowVisible(child)) return false;
+    }
+    // Notices are widgets.
+    const QRect here(mapTo(window(), QPoint()), size());
+    const auto covers = [&](const QObjectList& widgets, const QRect& area) {
+        return std::any_of(widgets.begin(), widgets.end(), [&](const QObject* object) {
+            const auto* widget = qobject_cast<const QWidget*>(object);
+            return widget && !widget->isWindow() && widget->isVisible() &&
+                   !widget->isAncestorOf(this) &&
+                   widget->geometry().adjusted(1, 1, -1, -1).intersects(area);
+        });
+    };
+    return !covers(window()->children(), here) && !covers(children(), rect());
+}
+
+void EmulatorQtWindow::gpuPictureChanged() {
+    const std::string text = mGpuPicture->description().toStdString();
+    if (mGpuPicture->failed()) {
+        dinfo("Window picture: painted by Qt (%s)", text.c_str());
+        mGpuFailed = true;
+        mGpuFits = false;
+        leaveGpuPicture();
+        // Not in here: the call comes from the object itself.
+        QTimer::singleShot(0, this, [this] { mGpuPicture.reset(); });
+    } else {
+        dinfo("Window picture: shown by %s", text.c_str());
+    }
+}
+
+void EmulatorQtWindow::leaveGpuPicture() {
+    if (!mGpuShown) return;
+    // Paint first, then uncover it.
+    const QImage last = mGpuPicture->frame();
+    mGpuShown = false;
+    if (!last.isNull()) mGuestScreen.setFrame(last);
+    repaint();
+    mGpuPicture->hide();
+    if (last.isNull()) resetFishtankLayout();
 }
 
 void EmulatorQtWindow::lostGuestRotation(int reason) {
@@ -2703,15 +2826,28 @@ void EmulatorQtWindow::sampleFishtankLayout() {
             // No new frame (e.g. a still desktop on attach). screencap is
             // already in display coordinates. Discard earlier stream frames.
             view.after = fishtank::captureTime();
-            mGuestScreen.setFrame(shot);
+            if (mGpuShown) {
+                mGpuPicture->setFrame(shot);
+            } else {
+                mGuestScreen.setFrame(shot);
+            }
             presentFishtankFrame(0);
         }
     });
 }
 #endif
 
+void EmulatorQtWindow::guestAreaMoved() {
+#ifdef _WIN32
+    if (mGpuShown) update();
+#endif
+}
+
 void EmulatorQtWindow::slot_updateGuestScreen(const QImage& frame) {
     // This code runs safely on the UI thread.
+#ifdef _WIN32
+    leaveGpuPicture();
+#endif
     mGuestScreen.setFrame(frame);
     // Trigger a repaint of the window to display the new pixmap.
     update();
@@ -3086,6 +3222,8 @@ void EmulatorQtWindow::slot_clearInstance() {
     }
 #ifdef _WIN32
     mSeenWatch.reset();
+    mGpuShown = mGpuFits = false;
+    mGpuPicture.reset();
 #endif
     if (mStreamer) {
         mStreamer.reset();
@@ -3891,6 +4029,9 @@ void EmulatorQtWindow::updateStreamPaused() {
 #endif
         mStreamer->setPaused(unseen);
     }
+#ifdef _WIN32
+    if (mGpuPicture) mGpuPicture->setPaused(unseen);
+#endif
     if (mGameFps) {
         mGameFps->setPaused(unseen);
     }
@@ -5703,6 +5844,9 @@ bool EmulatorQtWindow::filterFishtankInput(QEvent* event) {
         case QEvent::ScreenChangeInternal:
             invalidateFishtankInput();
             if (event->type() == QEvent::WindowDeactivate) update();
+            return false;
+        case QEvent::Move:
+            guestAreaMoved();
             return false;
         case QEvent::MouseButtonPress:
         case QEvent::MouseButtonDblClick:

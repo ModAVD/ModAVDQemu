@@ -614,6 +614,9 @@ void EmulatorContainer::resizeEvent(QResizeEvent* event) {
 
 bool EmulatorContainer::viewportEvent(QEvent* event) {
     const bool handled = QScrollArea::viewportEvent(event);
+    if (event->type() == QEvent::Resize || event->type() == QEvent::Move) {
+        mEmulatorWindow->guestAreaMoved();
+    }
     if (event->type() == QEvent::Resize && ToolWindow::inWindowNav() &&
         mEmulatorWindow->toolWindow()) {
         mEmulatorWindow->toolWindow()->dockMainWindow();
@@ -933,11 +936,14 @@ bool EmulatorContainer::nativeEvent(const QByteArray& eventType,
          mLeanFrame->handleMessage(message, result))) {
         return true;
     }
-    if (mLeanFullScreen && eventType == "windows_generic_MSG" &&
+    if (eventType == "windows_generic_MSG" &&
         static_cast<const MSG*>(message)->message == WM_DPICHANGED) {
         // Qt has to see it, or it goes on with the old scale. It also gives
         // the window the size Windows suggests, so fill the screen again.
-        refitLeanFullScreenSoon();
+        if (mLeanFullScreen) refitLeanFullScreenSoon();
+        // Without full screen the size in Qt's own units stays, and Qt paints
+        // nothing on its own.
+        QTimer::singleShot(0, this, [this] { mEmulatorWindow->guestAreaMoved(); });
     }
 #endif
     return QScrollArea::nativeEvent(eventType, message, result);

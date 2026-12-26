@@ -59,12 +59,20 @@ public:
         reconcile();
     }
 
-    void paint(QPainter& p, const QRect& guest, qreal dpr, const QPaintEvent&) {
-        if (!mRunning || mRate == guest_present_fps_wire::kUnknownRate || !p.isActive()) return;
+    // What to show over the guest's picture at |at|, null for nothing.
+    QPixmap badge(const QRect& guest, qreal dpr, QPoint* at) {
+        if (!mRunning || mRate == guest_present_fps_wire::kUnknownRate) return {};
         if (mBadge.isNull() || mBadge.devicePixelRatio() != dpr) renderBadge(dpr);
         mBadgeRect = QRect(guest.topLeft() + QPoint(8, 8),
                            mBadge.deviceIndependentSize().toSize());
-        p.drawPixmap(mBadgeRect.topLeft(), mBadge);
+        *at = mBadgeRect.topLeft();
+        return mBadge;
+    }
+
+    void paint(QPainter& p, const QRect& guest, qreal dpr, const QPaintEvent&) {
+        QPoint at;
+        const QPixmap shown = p.isActive() ? badge(guest, dpr, &at) : QPixmap();
+        if (!shown.isNull()) p.drawPixmap(at, shown);
     }
 
 #ifdef _WIN32

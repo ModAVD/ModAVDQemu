@@ -141,6 +141,9 @@ if(WINDOWS_MSVC_X86_64)
                        src/android/skin/qt/next-volume.h
                        src/android/skin/qt/windows-boot-cover.cpp
                        src/android/skin/qt/windows-boot-cover.h
+                       src/android/skin/qt/windows-gpu-picture.cpp
+                       src/android/skin/qt/windows-gpu-picture.h
+                       src/android/skin/qt/windows-gpu-picture-shaders.h
                        src/android/skin/qt/windows-lean-frame.cpp
                        src/android/skin/qt/windows-lean-frame.h
                        src/android/skin/qt/windows-native-window.cpp
