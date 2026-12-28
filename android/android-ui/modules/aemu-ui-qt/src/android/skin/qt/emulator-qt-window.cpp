@@ -2499,7 +2499,7 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
     if (dpr <= 0.0) dpr = 1.0;
 #ifdef _WIN32
     if (mFishtankView) {
-        mGpuFits = !mHostNative && !guestPixels.isEmpty() && fitsGpuPicture();
+        mGpuFits = !guestPixels.isEmpty() && fitsGpuPicture();
         if (mGpuShown && mGpuFits) {
             const QRect room(mapFrom(parentWidget(), QPoint()), parentWidget()->size());
             mGpuPicture->place(window()->internalWinId(), guestPixels, turns,
@@ -2773,7 +2773,7 @@ void EmulatorQtWindow::updateFishtankFrame() {
                                  : view.attached;
     const int turns = target < 0 ? 0 : fishtank::correction(target, view.current.rotation);
     presentFishtankFrame(turns);
-    if (mHostNative && turns == 0 && !mGuestScreen.isNull()) {
+    if (mHostNative && !mHostNative->failed() && turns == 0 && !mGuestScreen.isNull()) {
         mHostNative->enqueueOwnedFrame(mGuestScreen.scaledTo(mGuestScreen.frameSize(), 1.0));
     }
 }
@@ -2829,7 +2829,7 @@ bool EmulatorQtWindow::takeFishtankFrame() {
 // Qt paints there.
 bool EmulatorQtWindow::fitsGpuPicture() const {
     static const bool wanted = WindowsGpuPicture::wanted();
-    if (!wanted || mHostNative || mGpuFailed || mInZoomMode ||
+    if (!wanted || (mHostNative && !mHostNative->failed()) || mGpuFailed || mInZoomMode ||
         !ToolWindow::inWindowNav() || !mRotatedScreenMaskPixmap.isNull() ||
         (!mGpuShown && !mFishtankView->fresh)) {
         return false;

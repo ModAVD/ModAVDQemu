@@ -565,6 +565,8 @@ struct HostNativeFrameWindow::Impl {
              if(epoch!=e)return;
              failed=true;ready=false;active=false;nativeShown=false;++epoch;clearQueuedLocked();
             }
+            // Any child window keeps the graphics card's picture on its slower path.
+            if(hwnd)SetParent(hwnd,HWND_MESSAGE);
             exposeOriginal();cv.notify_one();
             qWarning()<<label(kind)<<"host display fallback:"<<QString::fromStdString(reason);
         },Qt::QueuedConnection);
@@ -889,6 +891,7 @@ void HostNativeFrameWindow::setViewport(const QRect& r,const QSize& size,bool vi
 void HostNativeFrameWindow::enqueueOwnedFrame(const QImage& frame){m->enqueue(frame,NativeClock::now());}
 void HostNativeFrameWindow::enqueueBorrowedFrame(const QImage& frame){const auto arrival=NativeClock::now();m->enqueue(frame.copy(),arrival);}
 void HostNativeFrameWindow::enqueueExplicitRendererFrame(std::shared_ptr<modavd::frame_inputs::PendingRendererFrame> frame){m->enqueueRenderer(std::move(frame),NativeClock::now());}
+bool HostNativeFrameWindow::failed() const noexcept {return !m||m->failed;}
 bool HostNativeFrameWindow::canReceiveExplicitRendererFrame() const noexcept {
 #ifdef MODAVD_HOST_FRAMEGEN_DLSS
     if(!m||m->kind!=Backend::Dlss||!modavd::rendererMetadataConsumerBuilt())return false;
@@ -916,6 +919,7 @@ bool HostNativeFrameWindow::eventFilter(QObject*,QEvent*){return false;}
 void HostNativeFrameWindow::enqueueOwnedFrame(const QImage&){}
 void HostNativeFrameWindow::enqueueBorrowedFrame(const QImage&){}
 void HostNativeFrameWindow::enqueueExplicitRendererFrame(std::shared_ptr<modavd::frame_inputs::PendingRendererFrame>){}
+bool HostNativeFrameWindow::failed() const noexcept{return true;}
 bool HostNativeFrameWindow::canReceiveExplicitRendererFrame() const noexcept{return false;}
 void HostNativeFrameWindow::notifyDisplay(uint32_t){}
 bool HostNativeFrameWindow::presenting() const noexcept{return false;}
