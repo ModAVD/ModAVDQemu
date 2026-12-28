@@ -852,6 +852,10 @@ struct HostNativeFrameWindow::Impl {
                 ctx.reset();last={};lastSequence=0;expectedPeriod=0.f;
             }
         }
+        ctx.reset();
+#ifdef MODAVD_HOST_FRAMEGEN_DLSS
+        if(kind==Backend::Dlss)modavd::DlssHostPresenter::closeRuntime();
+#endif
     }
 
 };

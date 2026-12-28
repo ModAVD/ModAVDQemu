@@ -20,6 +20,8 @@ public:
     struct Result { uint32_t presented=0; uint32_t status=0; bool submitted=true; };
     DlssHostPresenter();
     ~DlssHostPresenter();
+    // On the presenting worker, once no presenter is left.
+    static void closeRuntime() noexcept;
     DlssHostPresenter(const DlssHostPresenter&)=delete;
     void open(HWND hwnd,unsigned w,unsigned h,const std::wstring& dir,unsigned multiplier,unsigned targetShortEdge=0);
     Result present(const uint8_t* pixels,size_t stride,bool reset,bool rgb888);

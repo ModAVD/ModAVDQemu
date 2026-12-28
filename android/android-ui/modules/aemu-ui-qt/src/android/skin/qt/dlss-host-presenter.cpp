@@ -148,6 +148,24 @@ WRAP(slEvaluateFeature,(sl::Feature f,const sl::FrameToken& t,const sl::BaseStru
 WRAP(slFreeResources,(sl::Feature f,const sl::ViewportHandle& v),(f,v))
 #endif
 #undef WRAP
+// Streamline cannot be started again reliably in a process that has presented
+// with it. Hiding the window or changing its input size only ends a session:
+// the runtime and its device stay until the window closes or the device is lost.
+// Used on the worker that owns the presenter, under contextInUse.
+struct SlRuntime {
+    bool active=false,fg=false,sr=false;
+    uint32_t nextFrame=0;
+    ComPtr<ID3D12Device> native,device;
+    bool usable(bool wantFg,bool wantSr) const {
+        return active&&native&&fg==wantFg&&sr==wantSr&&SUCCEEDED(native->GetDeviceRemovedReason());
+    }
+    bool close() {
+        if(!active)return true;
+        if(slShutdown()!=sl::Result::eOk)return false;
+        device.Reset();native.Reset();active=false;return true;
+    }
+};
+static SlRuntime slRuntime;
 static void hr(HRESULT v,const char* name){if(FAILED(v)){fprintf(stderr,"%s HRESULT=%08lx\n",name,(unsigned long)v);throw std::runtime_error(name);}}
 static void ck(sl::Result v,const char* name){if(v!=sl::Result::eOk){fprintf(stderr,"%s SL=%d\n",name,int(v));throw std::runtime_error(name);}}
 static void logMsg(sl::LogType type,const char* msg){if(type!=sl::LogType::eInfo)fprintf(stderr,"SL %d %s",int(type),msg);}
@@ -378,7 +396,9 @@ struct modavd::DlssHostPresenter::Impl{
    try{if(setOptions)fgMode.disable([&](bool enable){applyFgMode(enable);});}
    catch(...){return false;} // retain context if SDK mode/retirement is uncertain
    try{if(queue&&fence&&event&&dev&&SUCCEEDED(dev->GetDeviceRemovedReason()))sync();}catch(...){return false;}
-   swap.Reset();if(slShutdown()!=sl::Result::eOk)return false;active=false;getState=nullptr;setOptions=nullptr;setReflex=nullptr;sleepReflex=nullptr;markPCL=nullptr;
+   swap.Reset();slRuntime.nextFrame=frameId+1;active=false;
+   if(!dev||FAILED(dev->GetDeviceRemovedReason()))if(!slRuntime.close())return false;
+   getState=nullptr;setOptions=nullptr;setReflex=nullptr;sleepReflex=nullptr;markPCL=nullptr;
   }
   return true;
  }
@@ -481,6 +501,16 @@ struct modavd::DlssHostPresenter::Impl{
   D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=t.upload.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;src.PlacedFootprint=t.fp;
   D3D12_TEXTURE_COPY_LOCATION dst{};dst.pResource=t.image.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
   barrier(t.image.Get(),D3D12_RESOURCE_STATE_COPY_DEST,readState);}
+ void openRuntimeDevice(bool useDlssSr){
+  ComPtr<IDXGIFactory6> adapters;hr(CreateDXGIFactory2(0,IID_PPV_ARGS(&adapters)),"adapter factory");ComPtr<IDXGIAdapter1> a;
+  for(UINT i=0;;i++){ComPtr<IDXGIAdapter1> candidate;if(adapters->EnumAdapters1(i,&candidate)==DXGI_ERROR_NOT_FOUND)break;DXGI_ADAPTER_DESC1 d{};candidate->GetDesc1(&d);
+  if(d.VendorId!=0x10de||d.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)continue;sl::AdapterInfo ai{};ai.deviceLUID=(uint8_t*)&d.AdapterLuid;ai.deviceLUIDSizeInBytes=sizeof(LUID);if((!fgEnabled||slIsFeatureSupported(sl::kFeatureDLSS_G,ai)==sl::Result::eOk)&&(!useDlssSr||slIsFeatureSupported(sl::kFeatureDLSS,ai)==sl::Result::eOk)){a=candidate;break;}}
+  if(!a)throw std::runtime_error("no compatible GPU");
+  auto d3d=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);auto create=reinterpret_cast<decltype(&D3D12CreateDevice)>(GetProcAddress(d3d,"D3D12CreateDevice"));
+  if(!create)throw std::runtime_error("D3D12 missing");hr(create(a.Get(),D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(&slRuntime.native)),"device");
+  ck(slSetD3DDevice(slRuntime.native.Get()),"set native device");
+  slRuntime.device=slRuntime.native;upgrade(slRuntime.device);
+ }
  void init(HWND wnd,unsigned w,unsigned h,const std::wstring& dir,unsigned multiplier,unsigned targetShortEdge){
   if(!wnd||!w||!h||multiplier<1||multiplier>6)throw std::runtime_error("invalid DLSS host configuration");
   if(contextInUse.exchange(true))throw std::runtime_error("DLSS accepts only one host swapchain per process");lockHeld=true;W=inW=w;H=inH=h;unsigned gen=multiplier-1;fgEnabled=gen!=0;
@@ -527,16 +557,15 @@ struct modavd::DlssHostPresenter::Impl{
   sl::Preferences p{};p.renderAPI=sl::RenderAPI::eD3D12;p.engine=sl::EngineType::eCustom;p.engineVersion="ModAVD host QA 0.56.0";p.projectId="7d2c53b0-998e-4eb5-a65c-58d9ec641824";
   p.flags=sl::PreferenceFlags::eUseManualHooking|sl::PreferenceFlags::eDisableCLStateTracking|sl::PreferenceFlags::eUseDXGIFactoryProxy|sl::PreferenceFlags::eUseFrameBasedResourceTagging;
   p.featuresToLoad=features.data();p.numFeaturesToLoad=uint32_t(features.size());p.pathsToPlugins=paths;p.numPathsToPlugins=1;p.pathToLogsAndData=nullptr;p.logMessageCallback=logMsg;
-  ck(slInit(p),"SL init");active=true;
-  hr(CreateDXGIFactory2(0,IID_PPV_ARGS(&factory)),"factory");ComPtr<IDXGIAdapter1> a;
-  for(UINT i=0;;i++){ComPtr<IDXGIAdapter1> candidate;if(factory->EnumAdapters1(i,&candidate)==DXGI_ERROR_NOT_FOUND)break;DXGI_ADAPTER_DESC1 d{};candidate->GetDesc1(&d);
-  if(d.VendorId!=0x10de||d.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)continue;sl::AdapterInfo ai{};ai.deviceLUID=(uint8_t*)&d.AdapterLuid;ai.deviceLUIDSizeInBytes=sizeof(LUID);if((!fgEnabled||slIsFeatureSupported(sl::kFeatureDLSS_G,ai)==sl::Result::eOk)&&(!useDlssSr||slIsFeatureSupported(sl::kFeatureDLSS,ai)==sl::Result::eOk)){a=candidate;break;}}
-  if(!a)throw std::runtime_error("no compatible GPU");
-  auto d3d=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);auto create=reinterpret_cast<decltype(&D3D12CreateDevice)>(GetProcAddress(d3d,"D3D12CreateDevice"));
-  if(!create)throw std::runtime_error("D3D12 missing");hr(create(a.Get(),D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(&dev)),"device");
-  ck(slSetD3DDevice(dev.Get()),"set native device");
-  if(fgEnabled)nativeDiagnosticsDevice=dev; // NVAPI receives original device, not SL proxy.
-  upgrade(dev);upgrade(factory);
+  if(!slRuntime.usable(fgEnabled,useDlssSr)){
+   if(!slRuntime.close())throw std::runtime_error("previous Streamline runtime could not retire");
+   ck(slInit(p),"SL init");slRuntime.active=true;slRuntime.fg=fgEnabled;slRuntime.sr=useDlssSr;
+   try{openRuntimeDevice(useDlssSr);}catch(...){(void)slRuntime.close();throw;}
+  }
+  active=true;frameId=slRuntime.nextFrame;
+  hr(CreateDXGIFactory2(0,IID_PPV_ARGS(&factory)),"factory");upgrade(factory);
+  dev=slRuntime.device;
+  if(fgEnabled)nativeDiagnosticsDevice=slRuntime.native; // NVAPI receives original device, not SL proxy.
   if(fgEnabled){feature(sl::kFeatureDLSS_G,"slDLSSGGetState",getState);feature(sl::kFeatureDLSS_G,"slDLSSGSetOptions",setOptions);feature(sl::kFeatureReflex,"slReflexSetOptions",setReflex);feature(sl::kFeatureReflex,"slReflexSleep",sleepReflex);feature(sl::kFeaturePCL,"slPCLSetMarker",markPCL);}
   D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;hr(dev->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"queue");
   hr(dev->CreateCommandAllocator(q.Type,IID_PPV_ARGS(&alloc)),"allocator");
@@ -1008,6 +1037,7 @@ struct modavd::DlssHostPresenter::Impl{
 namespace modavd {
 DlssHostPresenter::DlssHostPresenter()=default;
 DlssHostPresenter::~DlssHostPresenter(){if(impl&&!impl->shutdown())(void)impl.release();}
+void DlssHostPresenter::closeRuntime() noexcept {if(!contextInUse.load())(void)slRuntime.close();}
 void DlssHostPresenter::open(HWND hwnd,unsigned w,unsigned h,const std::wstring& dir,unsigned multiplier,unsigned targetShortEdge){
     if(impl){if(!impl->shutdown())throw std::runtime_error("previous DLSS session could not retire");impl.reset();}
     impl=std::make_unique<Impl>();
