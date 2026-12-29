@@ -3113,7 +3113,8 @@ void EmulatorQtWindow::handleTouchPoints(const QTouchEvent& touch,
         p.x_global = global.x();
         p.y_global = global.y();
         p.id = id;
-        p.pressure = int(elem.pressure() * MTS_PRESSURE_RANGE_MAX);
+        p.pressure = modavdTouchPressure(phase != ModavdKeymap::Touch::Up, elem.pressure(),
+                                         MTS_PRESSURE_RANGE_MAX);
         p.touch_minor = std::min(elem.ellipseDiameters().height(), elem.ellipseDiameters().width());
         p.touch_major = std::max(elem.ellipseDiameters().height(), elem.ellipseDiameters().width());
         p.orientation = elem.rotation();
