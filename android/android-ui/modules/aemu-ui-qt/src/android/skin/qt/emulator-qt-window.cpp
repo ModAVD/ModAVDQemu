@@ -1283,7 +1283,15 @@ EmulatorQtWindow::EmulatorQtWindow(QWidget* parent)
             releaseNativeTouch(id, position);
         };
         output.nativePenUp = [this] { releaseNativePen(); };
-        if (paired) output.snapshot = modavd::keymap::requestSnapshot;
+        if (paired) {
+            output.snapshot = modavd::keymap::requestSnapshot;
+            output.cursorTarget = [this](QPointF from, std::optional<QPoint> eventPosition)
+                    -> std::optional<QPointF> {
+                const QPoint pos = eventPosition ? *eventPosition : mapFromGlobal(QCursor::pos());
+                if (mFishtankView && !mFishtankView->contains(pos)) return {};
+                return modavdKeymapCursorTarget(keymapContentRect(), pos, from);
+            };
+        }
         output.changed = [this, paired] {
             if (paired) reportKeymapCapabilities();
             emit keymapStatusChanged();
@@ -3160,7 +3168,7 @@ bool EmulatorQtWindow::event(QEvent* ev) {
                 if (mFishtankView) inside = inside && mFishtankView->contains(pos);
 #endif
                 const bool used = mKeymap->input(-int(mouse->button()), code, mods, down,
-                    false, inside, qtMods.testFlag(Qt::MetaModifier));
+                    false, inside, qtMods.testFlag(Qt::MetaModifier), false, pos);
                 if (down && mouse->button() == Qt::RightButton) mKeymapSuppressMenu = used;
                 if (used) return true;
                 break;

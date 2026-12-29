@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QMap>
 #include <QPointF>
+#include <QRect>
 #include <optional>
 #include <array>
 #include <QSize>
@@ -17,6 +18,7 @@
 
 std::optional<int> modavdKeymapSequenceRemainingMs(const QJsonObject& action);
 QString modavdKeymapCodeForScan(int scan);
+std::optional<QPointF> modavdKeymapCursorTarget(QRect display, QPoint cursor, QPointF from);
 bool modavdKeymapGuestKeyTrigger(const QJsonObject& trigger);
 int modavdKeymapGuestKeyCode(const QString& key);
 QSet<int> modavdKeymapGuestKeys(const QJsonObject& capabilities, const QString& operation);
@@ -36,6 +38,8 @@ public:
         std::function<void(int, bool)> guestKey;
         // Only paired Next windows load through the validating manager callback.
         std::function<void(QObject*, quint32, std::function<void(QJsonObject)>)> snapshot;
+        // Mouse buttons supply the event position. Keyboard presses sample on demand.
+        std::function<std::optional<QPointF>(QPointF, std::optional<QPoint>)> cursorTarget;
     };
 
     using Clock = qint64 (*)();  // monotonic milliseconds
@@ -71,7 +75,8 @@ public:
     // id identifies the physical switch, including left/right modifiers.
     // Mouse ids are negative. Only a new press in the content area can bind.
     bool input(int id, const QString& code, int mods, bool down, bool repeat,
-               bool inContent, bool reserved, bool otherHeld = false);
+               bool inContent, bool reserved, bool otherHeld = false,
+               std::optional<QPoint> mousePosition = {});
 
 private:
     enum class Action { Tap, Hold, Sequence, Macro, Swipe, Joystick, LdPlayerJoystick, Back, Home, GuestKeyHold, GuestKeyPulse };
@@ -112,6 +117,7 @@ private:
         QVector<Step> steps;
         MacroPlan macro;
         QPointF from, to;
+        bool toCursor = false;
         double radius = 0;
         int duration = 0;
     };
@@ -138,6 +144,7 @@ private:
         QPointF position;
         qint64 start;
         std::optional<WheelMotion> wheel;
+        QPointF swipeEnd;
     };
 
     void requestSnapshot(bool retryHandshake = true);
@@ -146,13 +153,13 @@ private:
     bool parseRules(const QJsonObject& profile, const QJsonArray& macros, QVector<Rule>* rules) const;
     static bool compileMacro(const QJsonObject& macro, MacroPlan* plan);
     static bool compilePhase(const QJsonArray& steps, bool allowHeld, MacroPhase* plan);
-    bool supportsCurrentMacros() const;
+    bool supportsCurrentActions() const;
     bool roomFor(int count) const;
     void stopMacro(int rule);
     void advanceMacros(qint64 now, int* next);
     bool ready() const;
     int match(const QString& code, int mods, int* direction) const;
-    void start(int rule, quint64 order = 0);
+    void start(int rule, quint64 order = 0, std::optional<QPoint> mousePosition = {});
     bool beginContact(int rule, QPointF position, qint64 now);
     void advanceSequence(int rule, qint64 now);
     void end(int rule);
@@ -183,6 +190,7 @@ private:
     bool mSupportsMacros = false;
     bool mSupportsRelease = false;
     bool mNeedsRelease = false;
+    bool mSupportsCursor = false, mNeedsCursor = false;
     QHash<int, qint64> mEarliestWheelDown;
     QVector<Contact> mPendingTouchUps;
     QVector<int> mPendingKeyUps;

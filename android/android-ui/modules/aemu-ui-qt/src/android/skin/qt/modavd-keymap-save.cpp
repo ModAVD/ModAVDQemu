@@ -67,13 +67,17 @@ bool managedProtocol() {
 
 // Owned by the single EmulatorQtWindow on its UI thread.
 QSet<int> windowEditableGuestKeys;
+bool windowEditableSwipeToCursor = false;
 
-QString guestKeyEditError(const QJsonObject& document) {
+QString bindingEditError(const QJsonObject& document) {
     auto profiles = document.value("profiles").toArray();
     profiles.append(document.value("replacementBackup").toObject().value("profile"));
     for (const auto profile : profiles) {
         for (const auto binding : profile.toObject().value("bindings").toArray()) {
             const auto action = binding.toObject().value("action").toObject();
+            if (action.value("type") == "swipeToCursor" && !canEditSwipeToCursor())
+                return message("This window and ModAVD Manager must both support Swipe to cursor.",
+                               "此窗口和 ModAVD 管理器都需要支持“滑动到鼠标位置”。");
             if (action.value("type") == "guestKey" && !canEditGuestKey(action.value("key").toString()))
                 return message("This window and ModAVD Manager must support all Android keys in this keymap.",
                                "此窗口和 ModAVD 管理器需要支持方案中的所有 Android 按键。");
@@ -315,6 +319,10 @@ bool canEditGuestKey(const QString& key) {
            managedProtocol();
 }
 
+bool canEditSwipeToCursor() {
+    return windowEditableSwipeToCursor;
+}
+
 #ifdef _WIN32
 QString beginNextSession() {
     const auto context = QJsonDocument::fromJson(
@@ -366,6 +374,8 @@ QJsonObject windowCapabilities(bool hasKeyboard) {
             auto features = capabilities.value(operation).toArray();
             features.append("keymap.v2");
             features.append("macro.once.v2");
+            if (nextContext.value("features").toArray().contains("swipeToCursor.v1"))
+                features.append("swipeToCursor.v1");
             if (nextContext.value("features").toArray().contains("macro.pressRelease.v2"))
                 features.append("macro.pressRelease.v2");
             capabilities.insert(operation, features);
@@ -376,6 +386,7 @@ QJsonObject windowCapabilities(bool hasKeyboard) {
 
 void reportWindowCapabilities(quintptr window, QJsonObject capabilities, const QJsonObject& runtime) {
     windowEditableGuestKeys.clear();
+    windowEditableSwipeToCursor = false;
     if (!window) return;
     const auto hwnd = reinterpret_cast<HWND>(window);
     constexpr auto property = L"ModAVD.Keymap.Protocol";
@@ -420,6 +431,9 @@ void reportWindowCapabilities(quintptr window, QJsonObject capabilities, const Q
             !SetPropW(hwnd, property, protocol)) return;
     }
     windowEditableGuestKeys = modavdKeymapGuestKeys(capabilities, "edit");
+    windowEditableSwipeToCursor = !nextContext.isEmpty() &&
+            capabilities.value("edit").toArray().contains("swipeToCursor.v1") &&
+            capabilities.value("execute").toArray().contains("swipeToCursor.v1");
 }
 #endif
 
@@ -447,7 +461,7 @@ bool isStandaloneSnapshot() {
 void saveDraftCopy(QObject* owner, const QString& path, const QJsonObject& document,
                       std::function<void(QString)> finished) {
 #ifdef _WIN32
-    if (const auto error = guestKeyEditError(document); !error.isEmpty()) {
+    if (const auto error = bindingEditError(document); !error.isEmpty()) {
         finished(error);
         return;
     }
@@ -573,7 +587,7 @@ QJsonObject loadDocument(QString* error) {
     const auto bytes = file.read(kMaxDocumentBytes + 1);
     const auto document = bytes.size() <= kMaxDocumentBytes
         ? checkedDocument(QJsonDocument::fromJson(bytes).object()) : QJsonObject();
-    *error = guestKeyEditError(document);
+    *error = bindingEditError(document);
     if (!error->isEmpty()) return {};
     if (document.isEmpty()) {
         *error = message("The keymap document has an invalid or unsupported format.",
@@ -585,7 +599,7 @@ QJsonObject loadDocument(QString* error) {
 void saveDocument(QObject* owner, const QJsonObject& document,
                   std::function<void(QJsonObject, QString)> finished, bool upgrade) {
 #ifdef _WIN32
-    if (const auto error = guestKeyEditError(document); !error.isEmpty()) {
+    if (const auto error = bindingEditError(document); !error.isEmpty()) {
         finished({}, error);
         return;
     }

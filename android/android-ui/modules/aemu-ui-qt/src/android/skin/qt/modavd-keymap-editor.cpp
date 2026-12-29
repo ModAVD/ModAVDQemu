@@ -119,6 +119,9 @@ QString localizedActionLabel(const QJsonObject& action, bool guestKeyIsBack) {
     if (type == "swipe") {
         return ui("Swipe", "滑动");
     }
+    if (type == "swipeToCursor") {
+        return ui("Swipe to cursor", "滑动到鼠标位置");
+    }
     if (type == "joystick") {
         return ui("Joystick", "摇杆");
     }
@@ -725,9 +728,15 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
     setRole(mAdd, "tonal");
     auto* addMenu = new QMenu(mAdd);
     modavd::keymap::dress(addMenu);
-    for (const char* type : {"tap", "hold", "swipe", "joystick", "sequence"}) {
-        addMenu->addAction(actionLabel({{"type", type}}), this,
-                           [this, type] { addControl(type); });
+    for (const char* type : {"tap", "hold", "swipe", "swipeToCursor", "joystick", "sequence"}) {
+        auto* item = addMenu->addAction(actionLabel({{"type", type}}), this,
+                                        [this, type] { addControl(type); });
+        if (type == QByteArray("swipeToCursor")) {
+            item->setVisible(false);
+            connect(addMenu, &QMenu::aboutToShow, item, [item] {
+                item->setVisible(modavd::keymap::canEditSwipeToCursor());
+            });
+        }
     }
     auto* macroMenu = addMenu->addMenu(ui("Macro", "宏"));
     modavd::keymap::dress(macroMenu);
@@ -1205,7 +1214,7 @@ void KeymapEditor::refreshBinding() {
         mDown->setEnabled(mStep + 1 < steps.size());
         mRemoveStep->setEnabled(!tap || taps > 1);
     }
-    const bool timed = type == "tap" || type == "swipe" || sequence;
+    const bool timed = type == "tap" || type == "swipe" || type == "swipeToCursor" || sequence;
     mParameterLabel->setVisible(joystick || timed);
     mParameter->setVisible(joystick || timed);
     if (joystick) {
@@ -1582,8 +1591,13 @@ void KeymapEditor::addControl(QString type) {
         return;
     }
     mPlacing = std::move(type);
-    mNotice->setText(ui("Click the Android view to place the control.",
-                        "点击 Android 画面放置控件。"));
+    if (mPlacing == "swipeToCursor") {
+        mNotice->setText(ui("Click to set the start. The swipe ends where the cursor is when you press the key.",
+                            "点击 Android 画面设置起点。按键时的鼠标位置就是终点。"));
+    } else {
+        mNotice->setText(ui("Click the Android view to place the control.",
+                            "点击 Android 画面放置控件。"));
+    }
 }
 
 void KeymapEditor::addBinding(QJsonObject action, QJsonObject trigger) {
@@ -1651,10 +1665,16 @@ void KeymapEditor::movePoint(QPointF at, PointEvent event) {
             for (const auto& direction : kDirections) {
                 trigger.insert(direction.field, direction.defaultCode);
             }
-        } else if (mPlacing == "swipe") {
+        } else if (mPlacing == "swipe" || mPlacing == "swipeToCursor") {
             action.insert("from", pointJson(point));
-            action.insert(
-                "to", pointJson({point.x() + (point.x() > 0.7 ? -0.2 : 0.2), point.y()}));
+            if (mPlacing == "swipe") {
+                action.insert(
+                    "to", pointJson({point.x() + (point.x() > 0.7 ? -0.2 : 0.2), point.y()}));
+            } else if (!modavd::keymap::canEditSwipeToCursor()) {
+                mPlacing.clear();
+                mNotice->setText(ui("Swipe to cursor is unavailable.", "暂时无法使用“滑动到鼠标位置”。"));
+                return;
+            }
             action.insert("durationMs", 250);
         } else {
             action.insert("point", pointJson(point));
@@ -1802,8 +1822,8 @@ void KeymapEditor::recordBinding() {
                                 "请选择单独的字母键、数字键或空格键。"));
             return;
         }
-        if ((action.value("type") == "sequence" || action.value("type") == "macroRef") &&
-            trigger.value("type") == "modifier") {
+        if ((action.value("type") == "sequence" || action.value("type") == "macroRef" ||
+             action.value("type") == "swipeToCursor") && trigger.value("type") == "modifier") {
             mNotice->setText(ui("Choose a regular button for this action.", "请为此动作选择普通按键。"));
             return;
         }
@@ -1896,7 +1916,7 @@ void KeymapEditor::updateSteps(QJsonArray steps, int selected) {
     auto binding = items.at(index).toObject();
     auto action = binding["action"].toObject();
     mStep = selected;
-    if (action["steps"] == steps) {
+    if (action.value("steps") == QJsonValue(steps)) {
         refreshBinding();
         refreshCanvas();
         return;
