@@ -18,7 +18,12 @@
 #include "android/base/system/System.h"
 #include "android/console.h"
 #include "android/emulation/AdbHostServer.h"
+#include "android/guest-control-request.h"
 #include "host-common/vm_operations.h"
+
+#include <functional>
+#include <string>
+#include <utility>
 
 namespace android {
 
@@ -69,6 +74,17 @@ SafeShutdown::Actions emulatorSafeShutdownActions() {
     };
     actions.resumePausedVm = &resumePausedVm;
     actions.registerWithAdbServer = &registerWithAdbServer;
+    const std::string socket = System::get()->envGet("MODAVD_CONTROL_SOCKET");
+    // There is no such file yet if the window opens before QEMU listens, and
+    // none at all for an instance without the port: then asking fails at once.
+    if (!socket.empty()) {
+        actions.guestRequest = [socket](const std::string& verb, int timeoutMs,
+                                        std::function<void(bool)> done) {
+            base::async([socket, verb, timeoutMs, done = std::move(done)] {
+                done(requestFromGuest(socket, verb, timeoutMs));
+            });
+        };
+    }
     return actions;
 }
 

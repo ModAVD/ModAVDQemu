@@ -33,17 +33,21 @@ struct SafeShutdown::Shared {
     std::mutex mutex;
     std::condition_variable syncsDone;
     int syncsInFlight = 0;
+    // The last sync asked for without adb came back and had failed.
+    bool syncFailed = false;
     SafeShutdown* owner = nullptr;
 
     void syncStarted() {
         std::lock_guard<std::mutex> lock(mutex);
         ++syncsInFlight;
+        syncFailed = false;
     }
 
-    void syncFinished() {
+    void syncFinished(bool failed = false) {
         {
             std::lock_guard<std::mutex> lock(mutex);
             --syncsInFlight;
+            syncFailed = failed;
         }
         syncsDone.notify_all();
     }
@@ -160,6 +164,46 @@ void SafeShutdown::start() {
     if (mActions.resumePausedVm()) {
         dinfo("%s: the VM is paused; resuming it first", mName.c_str());
     }
+    const std::vector<std::string> before =
+            mActions.beforeSync ? mActions.beforeSync()
+                                : std::vector<std::string>();
+    // The guest takes no words of its own without adb.
+    if (mActions.guestRequest && before.empty()) {
+        shutDownWithoutAdb();
+        return;
+    }
+    shutDownWithAdb(before);
+}
+
+void SafeShutdown::shutDownWithoutAdb() {
+    const auto shared = mShared;
+    const auto request = mActions.guestRequest;
+    const auto finish = [shared](bool accepted) {
+        Shared::post(shared, [accepted](SafeShutdown& self) {
+            if (self.mState != State::StoppingGuest) {
+                return;
+            }
+            if (accepted) {
+                dinfo("Guest shutdown command accepted without adb; waiting for Android to power off");
+                return;
+            }
+            dwarning("%s: the guest did not answer without adb; using adb",
+                     self.mName.c_str());
+            self.shutDownWithAdb({});
+        });
+    };
+    shared->syncStarted();
+    request("SYNC", kGuestSyncMs, [shared, request, finish](bool synced) {
+        shared->syncFinished();
+        if (!synced) {
+            finish(false);
+            return;
+        }
+        request("SHUTDOWN", kGuestShutdownMs, finish);
+    });
+}
+
+void SafeShutdown::shutDownWithAdb(const std::vector<std::string>& before) {
     auto* adb = mAdb();
     if (!adb) {
         dwarning("%s has no ADB interface; syncing guest", mName.c_str());
@@ -177,14 +221,11 @@ void SafeShutdown::start() {
     // through its framework after this, so the settings it writes have time
     // to reach the disk.
     std::vector<std::string> guestWords;
-    if (mActions.beforeSync) {
-        const std::vector<std::string> before = mActions.beforeSync();
-        if (!before.empty()) {
-            dinfo("%s: running '%s ...' in the guest first", mName.c_str(),
-                  before.front().c_str());
-            guestWords.insert(guestWords.end(), before.begin(), before.end());
-            guestWords.push_back(";");
-        }
+    if (!before.empty()) {
+        dinfo("%s: running '%s ...' in the guest first", mName.c_str(),
+              before.front().c_str());
+        guestWords.insert(guestWords.end(), before.begin(), before.end());
+        guestWords.push_back(";");
     }
     guestWords.insert(guestWords.end(),
                       {"sync", "&&", "getprop", "sys.boot_completed", "0"});
@@ -330,6 +371,29 @@ void SafeShutdown::startSync() {
 
     mState = State::Syncing;
     mHost->stopPowerOffTimer();
+    if (!mActions.guestRequest) {
+        startSyncWithAdb();
+        return;
+    }
+    const auto shared = mShared;
+    shared->syncStarted();
+    mActions.guestRequest("SYNC", kGuestSyncMs, [shared](bool synced) {
+        shared->syncFinished();
+        Shared::post(shared, [synced](SafeShutdown& self) {
+            if (self.mState != State::Syncing) {
+                return;
+            }
+            if (!synced) {
+                self.startSyncWithAdb();
+                return;
+            }
+            dinfo("%s: guest synced; quitting", self.mName.c_str());
+            self.forceQuit();
+        });
+    });
+}
+
+void SafeShutdown::startSyncWithAdb() {
     auto* adb = mAdb();
     if (!adb) {
         dwarning("%s could not run guest sync", mName.c_str());
@@ -411,6 +475,25 @@ void SafeShutdown::syncForSessionEnd() {
             return;
         }
     }
+    if (!mActions.guestRequest) {
+        syncForSessionEndWithAdb();
+        return;
+    }
+    dinfo("%s: syncing the guest once more as Windows ends the session",
+          mName.c_str());
+    const auto shared = mShared;
+    shared->syncStarted();
+    const std::string name = mName;
+    mActions.guestRequest("SYNC", kGuestSyncMs, [shared, name](bool synced) {
+        // Before the owner stops waiting: the process goes right after that.
+        if (!synced) {
+            dwarning("%s: the last guest sync failed", name.c_str());
+        }
+        shared->syncFinished(!synced);
+    });
+}
+
+void SafeShutdown::syncForSessionEndWithAdb() {
     auto* adb = mAdb();
     if (!adb) {
         return;
@@ -441,7 +524,9 @@ void SafeShutdown::syncForSessionEnd() {
 bool SafeShutdown::waitForSyncs(std::chrono::milliseconds timeout) {
     std::unique_lock<std::mutex> lock(mShared->mutex);
     return mShared->syncsDone.wait_for(
-            lock, timeout, [this] { return mShared->syncsInFlight == 0; });
+                   lock, timeout,
+                   [this] { return mShared->syncsInFlight == 0; }) &&
+           !mShared->syncFailed;
 }
 
 }  // namespace android

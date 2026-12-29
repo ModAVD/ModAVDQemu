@@ -44,6 +44,11 @@ public:
     // process if even that does not finish.
     static constexpr int kPowerOffMs = 25000;
     static constexpr int kGuardSec = 35;
+    // How long the program in the guest may take without adb: it answers a
+    // sync within a fraction of a second unless there is a lot to write, and a
+    // shutdown once Android, or else init, has begun it.
+    static constexpr int kGuestSyncMs = 3000;
+    static constexpr int kGuestShutdownMs = 11000;
 
     enum class State {
         Idle,
@@ -91,6 +96,14 @@ public:
         // shell (ModAVD#225: putting the display rotation back); none when
         // empty or not set.
         std::function<std::vector<std::string>()> beforeSync;
+        // Sends "SYNC" or "SHUTDOWN" to the program in the guest that answers
+        // without adb, and calls |done| on some other thread with whether it
+        // did so within |timeoutMs|. Not set when there is no such way
+        // (ModAVD#1043).
+        std::function<void(const std::string& verb,
+                           int timeoutMs,
+                           std::function<void(bool)> done)>
+                guestRequest;
     };
 
     // |name| starts the log lines. |adb| is asked for the interface when the
@@ -129,16 +142,23 @@ public:
     // have written more since: sync once more.
     void syncForSessionEnd();
     // Waits for the guest syncs that have not completed. Returns whether none
-    // is left. Their callbacks run on the AdbInterface's thread, so waiting
+    // is left, and the last one, if it was asked for without adb, has not
+    // failed. Their callbacks run on the AdbInterface's thread, so waiting
     // on the owner's thread does not hold them up.
     bool waitForSyncs(std::chrono::milliseconds timeout);
 
 private:
     struct Shared;
 
+    // The first sync and Android's shutdown without adb, then with it if the
+    // guest does not answer.
+    void shutDownWithoutAdb();
+    void shutDownWithAdb(const std::vector<std::string>& beforeSync);
     void requestGuestPowerOff();
     void requestInitPowerOff();
     void startSync();
+    void startSyncWithAdb();
+    void syncForSessionEndWithAdb();
     // Adds -P <port> to an adb command. Returns false when this is a
     // decoupled client without a port: the command must not run, or adb
     // would fall back to 5037.

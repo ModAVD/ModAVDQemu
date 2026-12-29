@@ -27,7 +27,7 @@ android_add_library(
   LICENSE Apache-2.0
   SOURCE_DIR src
   INCLUDES include
-  SRC android/safe-shutdown.cpp
+  SRC android/guest-control-request.cpp android/safe-shutdown.cpp
   DEPS android-emu-adb-interface android-emu-base android-emu-base-headers
        android-emu-utils)
 

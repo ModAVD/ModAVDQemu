@@ -145,6 +145,12 @@ protected:
         };
         actions.registerWithAdbServer = [this] { ++registrations; };
         actions.beforeSync = [this] { return beforeSync; };
+        if (withGuestRequest) {
+            actions.guestRequest = [this](const std::string& verb, int,
+                                          std::function<void(bool)> done) {
+                requests.push_back({verb, std::move(done)});
+            };
+        }
         if (adbServerPort) {
             actions.adbServerPort = [this] { return *adbServerPort; };
         }
@@ -164,6 +170,12 @@ protected:
     bool vmPaused = false;
     std::vector<std::string> beforeSync;
     std::optional<int> adbServerPort;
+    struct Request {
+        std::string verb;
+        std::function<void(bool)> done;
+    };
+    bool withGuestRequest = false;
+    std::vector<Request> requests;
 };
 
 }  // namespace
@@ -207,6 +219,94 @@ TEST_F(SafeShutdownTest, SyncsThenAsksAndroidToPowerOff) {
     EXPECT_EQ(shutdown->state(), State::Idle);
     EXPECT_EQ(host.timerMs, 0);
     EXPECT_EQ(host.quits, 0);
+}
+
+TEST_F(SafeShutdownTest, NeedsNoAdbWhenTheGuestAnswersWithoutIt) {
+    withGuestRequest = true;
+    adbServerPort = -1;
+    auto shutdown = make();
+    shutdown->start();
+    ASSERT_EQ(requests.size(), 1u);
+    EXPECT_EQ(requests[0].verb, "SYNC");
+    EXPECT_FALSE(shutdown->waitForSyncs(kNoWait));
+    requests[0].done(true);
+    EXPECT_TRUE(shutdown->waitForSyncs(kNoWait));
+    ASSERT_EQ(requests.size(), 2u);
+    EXPECT_EQ(requests[1].verb, "SHUTDOWN");
+    requests[1].done(true);
+    host.runTasks();
+    EXPECT_EQ(shutdown->state(), State::StoppingGuest);
+    EXPECT_EQ(host.timerMs, SafeShutdown::kPowerOffMs);
+    EXPECT_FALSE(shutdown->skippedGuestShutdown());
+
+    // Android did not make it in time: one more sync, then the quit.
+    shutdown->powerOffTimedOut();
+    ASSERT_EQ(requests.size(), 3u);
+    EXPECT_EQ(requests[2].verb, "SYNC");
+    EXPECT_EQ(host.quits, 0);
+    requests[2].done(true);
+    host.runTasks();
+    EXPECT_EQ(host.quits, 1);
+    EXPECT_TRUE(adb.commands.empty());
+    EXPECT_EQ(registrations, 0);
+}
+
+TEST_F(SafeShutdownTest, TurnsToAdbWhenTheGuestDoesNotAnswer) {
+    withGuestRequest = true;
+    for (const bool synced : {false, true}) {
+        requests.clear();
+        adb.commands.clear();
+        auto shutdown = make();
+        shutdown->start();
+        requests.at(0).done(synced);
+        if (synced) {
+            requests.at(1).done(false);
+        }
+        EXPECT_TRUE(adb.commands.empty());
+        host.runTasks();
+        ASSERT_EQ(adb.commands.size(), 1u);
+        EXPECT_EQ(adb.line(0), kFirstSync);
+
+        shutdown->powerOffTimedOut();
+        requests.back().done(false);
+        host.runTasks();
+        ASSERT_EQ(adb.commands.size(), 2u);
+        EXPECT_EQ(adb.line(1), kSync);
+    }
+}
+
+TEST_F(SafeShutdownTest, SessionEndSyncsWithoutAdb) {
+    withGuestRequest = true;
+    auto shutdown = make();
+    shutdown->start();
+    shutdown->syncForSessionEnd();
+    EXPECT_EQ(requests.size(), 1u);  // the first sync is still under way
+    requests[0].done(true);
+    shutdown->syncForSessionEnd();
+    ASSERT_EQ(requests.size(), 3u);
+    EXPECT_EQ(requests[2].verb, "SYNC");
+    EXPECT_FALSE(shutdown->waitForSyncs(kNoWait));
+    requests[2].done(true);
+    EXPECT_TRUE(shutdown->waitForSyncs(kNoWait));
+
+    // One that fails is not taken for a saved guest.
+    shutdown->syncForSessionEnd();
+    ASSERT_EQ(requests.size(), 4u);
+    requests[3].done(false);
+    EXPECT_FALSE(shutdown->waitForSyncs(kNoWait));
+    shutdown->syncForSessionEnd();
+    ASSERT_EQ(requests.size(), 5u);
+    requests[4].done(true);
+    EXPECT_TRUE(shutdown->waitForSyncs(kNoWait));
+}
+
+TEST_F(SafeShutdownTest, WordsForTheGuestNeedAdb) {
+    withGuestRequest = true;
+    beforeSync = {"true"};
+    auto shutdown = make();
+    shutdown->start();
+    EXPECT_TRUE(requests.empty());
+    EXPECT_EQ(adb.commands.size(), 1u);
 }
 
 TEST_F(SafeShutdownTest, StartIsOnce) {
