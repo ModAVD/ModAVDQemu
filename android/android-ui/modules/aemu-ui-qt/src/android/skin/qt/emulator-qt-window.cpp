@@ -3567,6 +3567,42 @@ std::chrono::nanoseconds EmulatorQtWindow::planNextPoll(
 
 void EmulatorQtWindow::queueSkinEvent(SkinEvent event) {
     const auto eventType = event.type;
+#ifdef _WIN32
+    // Observe the final display-0 stream after key mapping consumed its inputs.
+    // The queue also has non-UI producers. Never inspect UI state on their threads.
+    if (QThread::currentThread() == thread() && mKeymap) {
+        auto& recorder = mKeymap->recording();
+        if (recorder.playing() && eventType == kEventMouseButtonDown) recorder.stop();
+        if (recorder.recording()) {
+            const auto capture = [&](qint64 id, int x, int y, bool down, bool up) {
+                const auto view = keymapContentRect();
+                if (view.width() < 2 || view.height() < 2 || (down && !view.contains(x, y))) return;
+                recorder.touch(down ? "touchDown" : up ? "touchUp" : "touchMove", id,
+                    {std::clamp(double(x - view.left()) / (view.width() - 1), 0., 1.),
+                     std::clamp(double(y - view.top()) / (view.height() - 1), 0., 1.)});
+            };
+            if (eventType == kEventTouchBegin || eventType == kEventTouchUpdate ||
+                eventType == kEventTouchEnd) {
+                const auto& p = event.u.multi_touch_point;
+                if (!p.display_id) capture(p.id, p.x, p.y, eventType == kEventTouchBegin,
+                                            eventType == kEventTouchEnd);
+            } else if (eventType == kEventMouseButtonDown || eventType == kEventMouseMotion ||
+                       eventType == kEventMouseButtonUp) {
+                const auto& p = event.u.mouse;
+                // Normal left clicks also carry relative deltas. Only a real
+                // virtio mouse bypasses Android's touch translation.
+                if (!p.display_id && !feature_is_enabled(kFeature_VirtioMouse) &&
+                    !feature_is_enabled(kFeature_VirtioTablet) &&
+                    (eventType == kEventMouseMotion || p.button == kMouseButtonLeft))
+                    capture(qint64(1) << 32, p.x, p.y, eventType == kEventMouseButtonDown,
+                            eventType == kEventMouseButtonUp);
+            } else if (eventType == kEventKeyDown) {
+                if (event.u.key.keycode == LINUX_KEY_BACK) recorder.navigation("BACK");
+                if (event.u.key.keycode == LINUX_KEY_HOME) recorder.navigation("HOME");
+            }
+        }
+    }
+#endif
     const auto rotationEventLayout =
             (eventType == kEventLayoutRotate)
                     ? makeOptional(event.u.layout_rotation.rotation)

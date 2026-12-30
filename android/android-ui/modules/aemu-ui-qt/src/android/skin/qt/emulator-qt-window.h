@@ -415,6 +415,7 @@ public:
     QSize keymapGuestSize() const;
     int keymapGuestRotation() const;
     QString keymapStatus() const;
+    ModavdKeymap* recordingHost() const { return mKeymap.get(); }
     bool hasKeymap() const { return mKeymap != nullptr; }
     bool keymapGuestKeyIsBack() const;
     void setKeymapGuestKeyReplayWindow(int ms);

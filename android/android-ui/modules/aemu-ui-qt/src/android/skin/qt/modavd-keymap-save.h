@@ -31,6 +31,8 @@ bool canEditExtendedKeys();
 bool canEditGuestKey(const QString& key);
 #ifdef _WIN32
 QString beginNextSession();
+void recordingLibrary(QObject* owner, const QJsonObject& draft,
+                      std::function<void(QJsonObject, QString)> finished);
 void requestSnapshot(QObject* owner, quint32 epoch, std::function<void(QJsonObject)> finished);
 QJsonObject windowCapabilities(bool hasKeyboard);
 void reportWindowCapabilities(quintptr window, QJsonObject capabilities,

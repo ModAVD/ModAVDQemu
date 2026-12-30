@@ -178,8 +178,9 @@ class ChildProcessScope {
 
 class SaveProcess : public QProcess {
    public:
-    SaveProcess(QObject* owner, std::function<void(QJsonObject, QString)> finished)
-        : QProcess(owner), mFinished(std::move(finished)) {
+    SaveProcess(QObject* owner, std::function<void(QJsonObject, QString)> finished,
+                bool recordings = false)
+        : QProcess(owner), mFinished(std::move(finished)), mRecordings(recordings) {
         setCreateProcessArgumentsModifier([this](CreateProcessArguments* args) {
             args->applicationName = reinterpret_cast<const wchar_t*>(mExecutable.utf16());
             mChild.restrictHandles(args);
@@ -229,6 +230,11 @@ class SaveProcess : public QProcess {
                     if (status != NormalExit || code != 0) {
                         const auto error = reply.value("error").toObject();
                         const auto reason = error.value("details").toObject().value("reason");
+                        if (mRecordings && reason == "revision_conflict") {
+                            complete({}, message("Recordings changed. Reopen the library and try again.",
+                                                 "录制库已更新，请重新打开后再试。"));
+                            return;
+                        }
                         if (reason == "revision_conflict") {
                             complete({}, message("The saved profiles changed. Save a copy of your draft before reloading.",
                                                  "方案已被其他操作更新。请先另存草稿，再重新加载。"));
@@ -247,8 +253,14 @@ class SaveProcess : public QProcess {
                                          : details);
                         return;
                     }
-                    const QJsonObject saved = reply.value("ok").toBool()
-                        ? checkedDocument(reply.value("data").toObject()) : QJsonObject();
+                    const auto data = reply.value("data").toObject();
+                    QJsonObject saved;
+                    if (reply.value("ok").toBool()) {
+                        if (!mRecordings) saved = checkedDocument(data);
+                        else if (data["format"] == "modavd-record" && data["schemaVersion"] == 1 &&
+                                 data["revision"].isDouble() && data["recordings"].isArray())
+                            saved = data;
+                    }
                     complete(
                         saved,
                         saved.isEmpty()
@@ -307,6 +319,7 @@ class SaveProcess : public QProcess {
 
     ChildProcessScope mChild;
     std::function<void(QJsonObject, QString)> mFinished;
+    const bool mRecordings;
     QTimer mDeadline;
     QString mExecutable;
     QByteArray mOutput;
@@ -355,6 +368,25 @@ QString beginNextSession() {
         return {};
     nextContext = context;
     return document;
+}
+
+void recordingLibrary(QObject* owner, const QJsonObject& draft,
+                      std::function<void(QJsonObject, QString)> finished) {
+    const bool write = !draft.isEmpty();
+    const auto bytes = write ? QJsonDocument(draft).toJson(QJsonDocument::Compact) : QByteArray{};
+    if (nextContext.isEmpty() || !QFileInfo(managerCli()).isFile()) {
+        finished({}, message("Open the window from ModAVD Manager.", "请从管理器打开窗口。"));
+        return;
+    }
+    if (bytes.size() > kMaxDocumentBytes) {
+        finished({}, message("The recording library exceeds 8 MiB.", "录制库超过 8 MiB。"));
+        return;
+    }
+    QStringList args{"--root", managerRoot(), "keymap", write ? "save-recordings" : "recordings",
+                     QString::number(instanceIndex())};
+    if (write) args << "--expect-revision" << QString::number(draft["revision"].toInteger());
+    auto* process = new SaveProcess(owner, std::move(finished), true);
+    process->begin(managerCli(), args, bytes, write ? 30000 : 10000);
 }
 
 void requestSnapshot(QObject* owner, quint32 epoch, std::function<void(QJsonObject)> finished) {

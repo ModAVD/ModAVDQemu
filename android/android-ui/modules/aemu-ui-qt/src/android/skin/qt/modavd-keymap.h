@@ -15,6 +15,7 @@
 #include <functional>
 
 #include "modavd-native-contacts.h"
+#include "modavd-recording.h"
 
 std::optional<int> modavdKeymapSequenceRemainingMs(const QJsonObject& action);
 QString modavdKeymapCodeForScan(int scan);
@@ -61,8 +62,10 @@ public:
     void setCapabilities(const QJsonObject& capabilities);
     void setEditing(bool editing);
     void setPaused(bool paused);
+    ModavdRecording& recording() { return mRecording; }
+    bool startRecording(const QJsonObject& playback = {});
     bool showEmergencyStop() const {
-        return mOutput.snapshot && (mEmergencyStopped || mDocument["enabled"].toBool());
+        return mOutput.snapshot && (mRecording.active() || mEmergencyStopped || mDocument["enabled"].toBool());
     }
     bool looping() const { return mLooping; }
     bool emergencyStopped() const { return mEmergencyStopped; }
@@ -195,6 +198,7 @@ private:
     QTimer mReadRetry;
     QTimer mTimer;
     Clock mNow;
+    ModavdRecording mRecording;
     qint64 mNextTick = 0;
     QJsonObject mDocument, mProfile;
     QVector<Rule> mRules;

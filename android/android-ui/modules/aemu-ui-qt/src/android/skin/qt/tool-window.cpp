@@ -102,6 +102,7 @@
 #include "android/skin/qt/lean-volume.h"
 #ifdef _WIN32
 #include "android/skin/qt/next-title-bar.h"
+#include "android/skin/qt/modavd-recording-dialog.h"
 #endif
 #include "android/skin/qt/posture-selection-dialog.h"
 #include "android/skin/qt/qt-settings.h"
@@ -1090,7 +1091,18 @@ void ToolWindow::createLeanTitleBar() {
             stop->update();
         };
         connect(stop, &QPushButton::pressed, window, [window] {
-            window->setKeymapEmergencyStopped(true);
+            auto* host = window->recordingHost();
+            if (host && host->recording().active()) {
+                const bool save = !host->recording().playing();
+                host->cancel();
+#ifdef _WIN32
+                if (save && !host->recording().draft().isEmpty()) {
+                    QTimer::singleShot(0, window, [window] {
+                        (new modavd::keymap::RecordingDialog(window->containerWindow(), window))->open();
+                    });
+                }
+#endif
+            } else window->setKeymapEmergencyStopped(true);
         });
         connect(window, &EmulatorQtWindow::keymapStatusChanged, mLeanTitleBar, update);
         update();
@@ -1182,6 +1194,35 @@ void ToolWindow::createNextTitleBar(bool volumeShown) {
     mLeanTitleBar = bar;
     EmulatorQtWindow* window = mEmulatorWindow;
     EmulatorContainer* container = mEmulatorWindow->containerWindow();
+    const auto interrupt = [window] {
+        auto* host = window->recordingHost();
+        if (host && host->recording().playing()) host->recording().stop();
+    };
+    connect(bar, &NextTitleBar::appTabActivated, window, interrupt);
+    connect(bar, &NextTitleBar::appTabClosed, window, interrupt);
+    connect(bar, &NextTitleBar::quickSettingsRequested, window, interrupt);
+    connect(bar, &NextTitleBar::recordingsRequested, window, [window, container] {
+        auto* host = window->recordingHost();
+        if (!host) return;
+        host->recording().stop();
+        (new modavd::keymap::RecordingDialog(container, window))->open();
+    });
+    connect(bar, &NextTitleBar::recordingPauseRequested, window, [window] {
+        if (auto* host = window->recordingHost()) host->recording().pause();
+    });
+    if (auto* stop = bar->keymapStopButton()) {
+        connect(window, &EmulatorQtWindow::keymapStatusChanged, stop, [stop, window] {
+            auto* host = window->recordingHost();
+            if (!host) return;
+            const auto& rec = host->recording();
+            QString state;
+            if (rec.active())
+                state = rec.paused() ? leanText("Paused", "已暂停") :
+                        rec.playing() ? leanText("Playing", "回放中") : leanText("Recording", "录制中");
+            stop->setProperty("recordingState", state);
+            stop->setProperty("recordingPaused", rec.paused());
+        });
+    }
     connect(bar, &NextTitleBar::screenshotRequested, window,
             [window] { window->screenshot(); });
     connect(bar, &NextTitleBar::quickSettingsRequested, window, [window] {
@@ -1929,6 +1970,13 @@ void ToolWindow::forwardGenericEventToEmulator(int type, int code, int value) {
 }
 
 void ToolWindow::forwardKeyToEmulator(uint32_t keycode, bool down) {
+#ifdef _WIN32
+    if (down && (keycode == LINUX_KEY_HOME || keycode == LINUX_KEY_BACK ||
+                 keycode == ANDROID_KEY_ALL_APPS || keycode == ANDROID_KEY_APPSWITCH)) {
+        auto* host = mEmulatorWindow->recordingHost();
+        if (host && host->recording().playing()) host->recording().stop();
+    }
+#endif
     SkinEvent skin_event = createSkinEvent(down ? kEventKeyDown : kEventKeyUp);
     skin_event.u.key.keycode = keycode;
     skin_event.u.key.mod = 0;

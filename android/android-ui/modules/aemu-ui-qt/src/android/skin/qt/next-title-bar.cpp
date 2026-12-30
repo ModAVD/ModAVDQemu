@@ -161,7 +161,10 @@ protected:
     }
 
 private:
-    static QString name() { return leanText("Stop", "急停"); }
+    QString name() const {
+        const auto state = property("recordingState").toString();
+        return state.isEmpty() ? leanText("Stop", "急停") : state;
+    }
     QFont nameFont() const { return sized(font(), 13, name(), true); }
     int nameWidth() const {
         return QFontMetrics(nameFont()).horizontalAdvance(name());
@@ -397,6 +400,10 @@ NextTitleBar::NextTitleBar(QWidget* window, bool volumeShown, bool keymapShown)
     };
     if (keymapShown) {
         mKeymap = hidden("modavdKeymapButton");
+        mRecordingPause = addButton(BarButton::Tool, "record_pause", leanText("Pause", "暂停"));
+        mRecordingPause->setFocusPolicy(Qt::NoFocus);
+        mRecordingPause->hide();
+        connect(mRecordingPause, &QPushButton::clicked, this, &NextTitleBar::recordingPauseRequested);
         mKeymapStop = addButton(BarButton::Stop, "stop", modavdKeymapStopTitle(false));
         mKeymapStop->setObjectName(QStringLiteral("modavdKeymapStopButton"));
     }
@@ -473,9 +480,21 @@ void NextTitleBar::setNavigationShown(bool back, bool home) {
 }
 
 void NextTitleBar::setKeymapStopState(bool visible, bool stopped) {
+    if (!mKeymapStop) return;
     LeanTitleBar::setKeymapStopState(visible, stopped);
-    if (mStopShown != visible) {
+    const auto state = mKeymapStop->property("recordingState").toString();
+    if (!state.isEmpty()) {
+        const auto title = leanText("Stop recording or playback", "结束录制或回放");
+        mKeymapStop->setAccessibleName(title);
+        mKeymapStop->setToolTip(title);
+    }
+    if (mStopShown != visible || mRecordingState != state) {
         mStopShown = visible;
+        mRecordingState = state;
+        const bool paused = mKeymapStop->property("recordingPaused").toBool();
+        mRecordingPause->setProperty(kIconProperty, paused ? "record_resume" : "record_pause");
+        mRecordingPause->setAccessibleName(paused ? leanText("Resume", "继续") : leanText("Pause", "暂停"));
+        mRecordingPause->update();
         relayout();
     }
     refreshPanel();
@@ -540,7 +559,7 @@ nb::Buttons NextTitleBar::pickButtons() const {
     // The tabs of the instance and the app in front come before the name of
     // the stop button and before the volume button, which the menu has too.
     const auto single = [this](const nb::Buttons& b) {
-        const int tools = 1 + (mHasHome && b.home) + (mHasBack && b.back) +
+        const int tools = 1 + !mRecordingState.isEmpty() + (mHasHome && b.home) + (mHasBack && b.back) +
                           (mVolume && b.volume);
         const int stop = mStopShown ? stopButton()->widthFor(b.stopName) : 0;
         const int left = width() - 3 * b.window - b.divider - tools * b.tool - stop;
@@ -581,6 +600,7 @@ void NextTitleBar::relayout() {
     if (mKeymapStop) {
         stopButton()->setNamed(mSizes.stopName);
         place(mKeymapStop, stopButton()->widthFor(mSizes.stopName), mStopShown);
+        place(mRecordingPause, mSizes.tool, !mRecordingState.isEmpty());
     }
     mButtonsLeft = x;
     const int drag = mStopShown && !mSizes.divider ? nb::kDragRoomBesideStop
@@ -1001,6 +1021,12 @@ void NextTitleBar::fillMenu(next_ui::Panel* menu) {
         if (mKeymap->isEnabled() && mStopShown && !mKeymapStop->isEnabled()) {
             row->setNote(leanText("Stopped", "已急停"));
         }
+    }
+    if (mKeymapStop) {
+        auto* row = menu->addRow(leanText("Operation recordings", "操作录制"),
+                                 [this] { emit recordingsRequested(); });
+        row->setIconName(QStringLiteral("record"));
+        row->setEnabled(mKeymap->isEnabled());
     }
     next_ui::Row* rotate = add("screen_rotation",
                                mRotating ? leanText("Rotating…", "正在旋转…")

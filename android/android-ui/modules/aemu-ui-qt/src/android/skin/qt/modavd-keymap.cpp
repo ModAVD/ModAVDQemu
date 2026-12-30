@@ -243,7 +243,27 @@ bool modavdKeymapViewportMatches(const QJsonObject& v, QSize size, int rotation)
 }
 
 ModavdKeymap::ModavdKeymap(QString path, Output output, Clock clock)
-    : mPath(std::move(path)), mOutput(std::move(output)), mNow(clock ? clock : monotonicMilliseconds) {
+    : mPath(std::move(path)), mOutput(std::move(output)), mNow(clock ? clock : monotonicMilliseconds),
+      mRecording(mNow, [this](const QString& op, int slot, QPointF point) {
+          if (op == "BACK" || op == "HOME") {
+              const int key = op == "BACK" ? LINUX_KEY_BACK : LINUX_KEY_HOME;
+              mOutput.key(key, true);
+              mOutput.key(key, false);
+              return true;
+          }
+          // Keep replay owners outside the v2 macro owner range.
+          const int owner = -4096 - slot;
+          if (op == "touchDown") {
+              if (!roomFor(1) || !beginContact(owner, point, mNow())) return false;
+              mOutput.touch(Touch::Down, mContacts[owner].id, point);
+          } else if (op == "touchMove") {
+              move(owner, point);
+          } else {
+              if (mContacts.contains(owner)) mContacts[owner].position = point;
+              end(owner);
+          }
+          return true;
+      }, [this] { mOutput.changed(); }) {
     mTimer.setTimerType(Qt::PreciseTimer);
     QObject::connect(&mTimer, &QTimer::timeout, &mTimer, [this] { tick(); });
     if (!mPath.isEmpty()) {
@@ -809,6 +829,18 @@ void ModavdKeymap::guestState(bool running, bool reset) {
     else mOutput.changed();
 }
 
+bool ModavdKeymap::startRecording(const QJsonObject& playback) {
+    if (!mOutput.snapshot || !mGuestRunning || mLoading || mTextMode || mEditing ||
+        mEmergencyStopped || mRecording.active() || mSize.isEmpty() || mNative.count()) return false;
+    if (!playback.isEmpty() &&
+        !modavdKeymapViewportMatches(playback["viewport"].toObject(), mSize, mRotation)) return false;
+    if (playback.isEmpty() && !mRecording.draft().isEmpty()) return false;
+    cancel();
+    if (!playback.isEmpty()) return mRecording.play(playback);
+    return mRecording.start({{"displayId", 0}, {"width", mSize.width()},
+                             {"height", mSize.height()}, {"rotation", mRotation}});
+}
+
 void ModavdKeymap::inputLost() {
     cancelNativeTouches();
     if (mNative.pen(Touch::Up, false)) {
@@ -819,6 +851,7 @@ void ModavdKeymap::inputLost() {
 }
 
 void ModavdKeymap::cancel() {
+    mRecording.stop();
     cancelExcept(-1);
     updateLoopState();
 }
@@ -892,6 +925,7 @@ void ModavdKeymap::cancelNativeTouches(std::optional<quintptr> device) {
 }
 
 void ModavdKeymap::prepareNativeInput() {
+    if (mRecording.playing()) mRecording.stop();
     for (auto it = mPresses.begin(); it != mPresses.end(); ++it) {
         if (it->owner == Owner::Modifier && !it->guestDown &&
             !(it->rule >= 0 && mRules[it->rule].immediate)) {
@@ -905,6 +939,7 @@ void ModavdKeymap::prepareNativeInput() {
 bool ModavdKeymap::input(int id, const QString& code, int mods, bool down,
                          bool repeat, bool inContent, bool reserved, bool otherHeld,
                          std::optional<QPoint> mousePosition) {
+    if (down && mRecording.playing()) mRecording.stop();
     // A physical re-press can arrive before the timer event for an expired UP.
     const int bit = modifier(code);
     // Paired keys share Windows' repeat flag. Recognize a new physical
@@ -1069,7 +1104,8 @@ void ModavdKeymap::start(int rule, quint64 order, std::optional<QPoint> mousePos
         return;
     }
     if (r.action == Action::Back || r.action == Action::Home) {
-        cancel();
+        cancelExcept(-1);
+        updateLoopState();
         const int key = r.action == Action::Home ? LINUX_KEY_HOME : LINUX_KEY_BACK;
         mOutput.key(key, true);
         mOutput.key(key, false);

@@ -68,6 +68,8 @@ public:
 signals:
     // Rows of the menu that are no buttons of LeanTitleBar.
     void screenshotRequested();
+    void recordingsRequested();
+    void recordingPauseRequested();
     void quickSettingsRequested();
     void fullScreenToggled();
     void frameRateToggled();
@@ -120,6 +122,7 @@ private:
     bool moveFocus(QPushButton* from, const QKeyEvent* key);
 
     BarButton* mMore;
+    BarButton* mRecordingPause = nullptr;
     BarButton* mOverflow;
     // How the buttons are laid out now.
     android::next_title_bar::Buttons mSizes = {};
@@ -128,6 +131,7 @@ private:
     int mLineLeft = -1;
     bool mHasBack = true;
     bool mHasHome = true;
+    QString mRecordingState;
     bool mStopShown = false;
 
     // The instance's own tab, or the one tab that lists the apps.
