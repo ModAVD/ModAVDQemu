@@ -40,6 +40,73 @@ int modifierKey(int scan) {
     return 0;
 }
 
+// Bit 8 is the Windows extended scan flag. Keep the keypad separate
+// from both the number row and navigation cluster, even with Num Lock off.
+constexpr struct {
+    int scan;
+    const char* code;
+    const char* label;
+} extendedKeyboard[] = {
+    {0x0c, "Minus", "-"},
+    {0x0d, "Equal", "="},
+    {0x1a, "BracketLeft", "["},
+    {0x1b, "BracketRight", "]"},
+    {0x27, "Semicolon", ";"},
+    {0x28, "Quote", "'"},
+    {0x29, "Backquote", "`"},
+    {0x2b, "Backslash", "\\"},
+    {0x33, "Comma", ","},
+    {0x34, "Period", "."},
+    {0x35, "Slash", "/"},
+    {0x37, "NumpadMultiply", "Num *"},
+    {0x3b, "F1", "F1"},
+    {0x3c, "F2", "F2"},
+    {0x3d, "F3", "F3"},
+    {0x3e, "F4", "F4"},
+    {0x3f, "F5", "F5"},
+    {0x40, "F6", "F6"},
+    {0x41, "F7", "F7"},
+    {0x42, "F8", "F8"},
+    {0x43, "F9", "F9"},
+    {0x44, "F10", "F10"},
+    {0x47, "Numpad7", "Num 7"},
+    {0x48, "Numpad8", "Num 8"},
+    {0x49, "Numpad9", "Num 9"},
+    {0x4a, "NumpadSubtract", "Num -"},
+    {0x4b, "Numpad4", "Num 4"},
+    {0x4c, "Numpad5", "Num 5"},
+    {0x4d, "Numpad6", "Num 6"},
+    {0x4e, "NumpadAdd", "Num +"},
+    {0x4f, "Numpad1", "Num 1"},
+    {0x50, "Numpad2", "Num 2"},
+    {0x51, "Numpad3", "Num 3"},
+    {0x52, "Numpad0", "Num 0"},
+    {0x53, "NumpadDecimal", "Num ."},
+    {0x56, "IntlBackslash", "ISO \\"},
+    {0x57, "F11", "F11"},
+    {0x58, "F12", "F12"},
+    {0x64, "F13", "F13"},
+    {0x65, "F14", "F14"},
+    {0x66, "F15", "F15"},
+    {0x67, "F16", "F16"},
+    {0x68, "F17", "F17"},
+    {0x69, "F18", "F18"},
+    {0x6a, "F19", "F19"},
+    {0x6b, "F20", "F20"},
+    {0x6c, "F21", "F21"},
+    {0x6d, "F22", "F22"},
+    {0x6e, "F23", "F23"},
+    {0x76, "F24", "F24"},
+    {0x11c, "NumpadEnter", "Num Enter"},
+    {0x135, "NumpadDivide", "Num /"},
+    {0x147, "Home", "Home"},
+    {0x149, "PageUp", "PageUp"},
+    {0x14f, "End", "End"},
+    {0x151, "PageDown", "PageDown"},
+    {0x152, "Insert", "Insert"},
+    {0x153, "Delete", "Delete"},
+};
+
 bool ordinaryKey(const QString& code) {
     if (code.size() == 4 && code.startsWith("Key"))
         return code.back() >= 'A' && code.back() <= 'Z';
@@ -47,11 +114,11 @@ bool ordinaryKey(const QString& code) {
         return code.back() >= '0' && code.back() <= '9';
     static const QSet<QString> keys = {"Space", "Enter", "Tab", "Escape",
         "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"};
-    return keys.contains(code);
+    return keys.contains(code) || !modavdExtendedKeyLabel(code).isEmpty();
 }
 
 bool mouseKey(const QString& code) {
-    return code == "MouseBack" || code == "MouseForward" || code == "MouseRight";
+    return code == "MouseMiddle" || code == "MouseBack" || code == "MouseForward" || code == "MouseRight";
 }
 
 bool point(const QJsonValue& value, QPointF* out) {
@@ -98,6 +165,23 @@ std::optional<int> modavdKeymapSequenceRemainingMs(const QJsonObject& action) {
     return remaining;
 }
 
+QString modavdExtendedKeyLabel(const QString& code) {
+    for (const auto& key : extendedKeyboard)
+        if (code == key.code) return QString::fromLatin1(key.label);
+    return {};
+}
+
+bool modavdExtendedKey(const QString& code) {
+    return code == "MouseMiddle" || !modavdExtendedKeyLabel(code).isEmpty();
+}
+
+bool modavdReservedKey(const QString& code, bool control, bool alt, bool shift) {
+    return (code == "F11" && !control && !alt && !shift) ||
+           (code == "Delete" && control && alt) ||
+           (code == "Escape" && (control || alt)) ||
+           (alt && (code == "Tab" || code == "Space" || code == "F4"));
+}
+
 QString modavdKeymapCodeForScan(int scan) {
     const char* row = nullptr;
     if (scan >= 0x10 && scan <= 0x19) row = "QWERTYUIOP" + (scan - 0x10);
@@ -119,7 +203,10 @@ QString modavdKeymapCodeForScan(int scan) {
         case 0x2a: case 0x36: return "Shift";
         case 0x1d: case 0x11d: return "Control";
         case 0x38: case 0x138: return "Alt";
-        default: return {};
+        default:
+            for (const auto& key : extendedKeyboard)
+                if (key.scan == scan) return QString::fromLatin1(key.code);
+            return {};
     }
 }
 
@@ -380,6 +467,7 @@ bool ModavdKeymap::parseRules(const QJsonObject& p, const QJsonArray& macros, QV
             codes.append(r.code);
         } else return false;
         for (const auto& code : codes) {
+            if (modavdReservedKey(code, r.mods & Control, r.mods & Alt, r.mods & Shift)) return false;
             const QString key = QString::number(r.mods) + code;
             if (triggers.contains(key)) return false;
             triggers.insert(key);
@@ -508,8 +596,11 @@ bool ModavdKeymap::applyDocument(const QJsonObject& doc) {
     mDeferredModifiers = 0;
     mRequiredGuestKeys.clear();
     mNeedsCursor = false;
+    mNeedsExtendedKeys = false;
     for (const auto& r : mRules) {
         mNeedsCursor |= r.toCursor;
+        mNeedsExtendedKeys |= modavdExtendedKey(r.code) ||
+                std::any_of(r.directions.cbegin(), r.directions.cend(), modavdExtendedKey);
         mDeferredModifiers |= r.modifier | r.mods;
         if (r.guestKey) mRequiredGuestKeys.insert(r.guestKey);
     }
@@ -523,6 +614,7 @@ bool ModavdKeymap::compatible() const {
 }
 
 bool ModavdKeymap::supportsCurrentActions() const {
+    if (mNeedsExtendedKeys && !mSupportsExtendedKeys) return false;
     if (mNeedsCursor && !mSupportsCursor) return false;
     return mDocument["schemaVersion"] != 2 ||
            (mSupportsMacros && (!mNeedsRelease || mSupportsRelease));
@@ -564,6 +656,8 @@ QString ModavdKeymap::status(bool zh) const {
     if (mPaused || !mDocument["enabled"].toBool())
         return zh ? QStringLiteral("已暂停") : "Paused";
     if (!mGuestRunning) return zh ? QStringLiteral("模拟器已暂停") : "Guest paused";
+    if (mNeedsExtendedKeys && !mSupportsExtendedKeys)
+        return zh ? QStringLiteral("已暂停，当前窗口不支持扩展键位") : "Paused: extended keys unavailable";
     if (mNeedsCursor && !mSupportsCursor)
         return zh ? QStringLiteral("已暂停，当前窗口不支持滑动到鼠标位置") : "Paused: Swipe to cursor unavailable";
     if (!supportsCurrentActions())
@@ -594,8 +688,11 @@ void ModavdKeymap::setCapabilities(const QJsonObject& capabilities) {
     const bool release = macros && execute.contains("macro.pressRelease.v2");
     const bool cursor = mOutput.snapshot && mOutput.cursorTarget && capabilities["protocol"] == 1 &&
                         execute.contains("keymap.v1") && execute.contains("swipeToCursor.v1");
-    if (mAvailableGuestKeys == available && macros == mSupportsMacros &&
+    const bool extended = mOutput.snapshot && capabilities["protocol"] == 1 &&
+                          execute.contains("keymap.v1") && execute.contains("extendedKeys.v1");
+    if (mSupportsExtendedKeys == extended && mAvailableGuestKeys == available && macros == mSupportsMacros &&
         release == mSupportsRelease && cursor == mSupportsCursor) return;
+    mSupportsExtendedKeys = extended;
     mSupportsCursor = cursor;
     mSupportsMacros = macros;
     mSupportsRelease = release;

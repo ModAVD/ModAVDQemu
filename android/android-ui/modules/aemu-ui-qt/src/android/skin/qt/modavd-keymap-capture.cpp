@@ -27,6 +27,7 @@
 
 #include "android/skin/qt/modavd-keymap.h"
 #include "android/skin/qt/modavd-keymap-style.h"
+#include "android/skin/qt/modavd-keymap-save.h"
 
 namespace {
 
@@ -138,17 +139,17 @@ class KeyCaptureDialog : public QDialog {
         }
         mBare.clear();
 #ifdef _WIN32
-        if (event->key() == Qt::Key_F11) {
+        if (event->key() == Qt::Key_F11 && names.isEmpty()) {
             mPrompt->setText(
-                    ui("F11 toggles full screen and cannot be bound here. Try another key.",
-                       "F11 用于切换全屏，无法绑定为游戏按键，请换一个按键。"));
+                    ui("F11 toggles full screen. Hold Ctrl, Shift or Alt to bind it.",
+                       "单按 F11 切换全屏。请搭配 Ctrl、Shift 或 Alt 录入。"));
             return;
         }
 #endif
         const bool alt = names.contains("Alt");
         const bool control = names.contains("Control");
-        const bool reserved = (code == "Escape" && (alt || control)) ||
-                              ((code == "Tab" || code == "Space") && alt);
+        const bool reserved = modavdReservedKey(code, control, alt, names.contains("Shift"));
+        if (modavdExtendedKey(code) && !extendedKeysAvailable()) return;
         if (code.isEmpty() || reserved || (!mDirection.isEmpty() && !names.isEmpty())) {
             unsupported();
             return;
@@ -180,6 +181,10 @@ class KeyCaptureDialog : public QDialog {
         }
         QString code;
         switch (event->button()) {
+            case Qt::MiddleButton:
+                if (!extendedKeysAvailable()) return;
+                code = QStringLiteral("MouseMiddle");
+                break;
             case Qt::RightButton:
                 code = QStringLiteral("MouseRight");
                 break;
@@ -216,6 +221,13 @@ class KeyCaptureDialog : public QDialog {
     }
 
    private:
+    bool extendedKeysAvailable() {
+        if (modavd::keymap::canEditExtendedKeys()) return true;
+        mPrompt->setText(ui("Update the window and ModAVD Manager to use extended keys.",
+                            "请更新窗口和 ModAVD 管理器以使用扩展键位。"));
+        return false;
+    }
+
     void unsupported() {
         mPrompt->setText(ui("This input cannot be bound here. Try another key.",
                             "无法在这里绑定此输入，请换一个按键。"));

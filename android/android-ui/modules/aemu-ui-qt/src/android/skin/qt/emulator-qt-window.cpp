@@ -3152,6 +3152,7 @@ bool EmulatorQtWindow::event(QEvent* ev) {
                 const bool down = ev->type() != QEvent::MouseButtonRelease;
                 QString code;
                 switch (mouse->button()) {
+                    case Qt::MiddleButton: code = "MouseMiddle"; break;
                     case Qt::RightButton: code = "MouseRight"; break;
                     case Qt::BackButton: code = "MouseBack"; break;
                     case Qt::ForwardButton: code = "MouseForward"; break;
@@ -5421,10 +5422,10 @@ bool EmulatorQtWindow::routeKeymapScan(int scan, bool down, bool repeat, bool ta
     const int mods = (pressed(VK_SHIFT) ? ModavdKeymap::Shift : 0) |
                      (pressed(VK_CONTROL) ? ModavdKeymap::Control : 0) |
                      (pressed(VK_MENU) ? ModavdKeymap::Alt : 0);
-    const bool reserved = pressed(VK_LWIN) || pressed(VK_RWIN) ||
-        (scan == 1 && (mods & (ModavdKeymap::Control | ModavdKeymap::Alt))) ||
-        ((scan == 0xf || scan == 0x39) && (mods & ModavdKeymap::Alt));
     const QString code = modavdKeymapCodeForScan(scan);
+    const bool reserved = pressed(VK_LWIN) || pressed(VK_RWIN) ||
+        modavdReservedKey(code, mods & ModavdKeymap::Control, mods & ModavdKeymap::Alt,
+                          mods & ModavdKeymap::Shift);
     bool otherHeld = false;
     if (down && !repeat && (code == "Shift" || code == "Control" || code == "Alt")) {
         BYTE keys[256];

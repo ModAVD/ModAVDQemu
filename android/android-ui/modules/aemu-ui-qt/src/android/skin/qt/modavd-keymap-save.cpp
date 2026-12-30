@@ -68,6 +68,7 @@ bool managedProtocol() {
 // Owned by the single EmulatorQtWindow on its UI thread.
 QSet<int> windowEditableGuestKeys;
 bool windowEditableSwipeToCursor = false;
+bool windowEditableExtendedKeys = false;
 
 QString bindingEditError(const QJsonObject& document) {
     auto profiles = document.value("profiles").toArray();
@@ -75,6 +76,13 @@ QString bindingEditError(const QJsonObject& document) {
     for (const auto profile : profiles) {
         for (const auto binding : profile.toObject().value("bindings").toArray()) {
             const auto action = binding.toObject().value("action").toObject();
+            if (!canEditExtendedKeys()) {
+                const auto trigger = binding.toObject().value("trigger").toObject();
+                for (const auto* name : {"code", "up", "down", "left", "right"})
+                    if (modavdExtendedKey(trigger.value(name).toString()))
+                        return message("Update the window and ModAVD Manager to use extended keys.",
+                                       "请更新窗口和 ModAVD 管理器以使用扩展键位。");
+            }
             if (action.value("type") == "swipeToCursor" && !canEditSwipeToCursor())
                 return message("This window and ModAVD Manager must both support Swipe to cursor.",
                                "此窗口和 ModAVD 管理器都需要支持“滑动到鼠标位置”。");
@@ -319,6 +327,10 @@ bool canEditGuestKey(const QString& key) {
            managedProtocol();
 }
 
+bool canEditExtendedKeys() {
+    return windowEditableExtendedKeys;
+}
+
 bool canEditSwipeToCursor() {
     return windowEditableSwipeToCursor;
 }
@@ -374,6 +386,8 @@ QJsonObject windowCapabilities(bool hasKeyboard) {
             auto features = capabilities.value(operation).toArray();
             features.append("keymap.v2");
             features.append("macro.once.v2");
+            if (nextContext.value("features").toArray().contains("extendedKeys.v1"))
+                features.append("extendedKeys.v1");
             if (nextContext.value("features").toArray().contains("swipeToCursor.v1"))
                 features.append("swipeToCursor.v1");
             if (nextContext.value("features").toArray().contains("macro.pressRelease.v2"))
@@ -387,6 +401,7 @@ QJsonObject windowCapabilities(bool hasKeyboard) {
 void reportWindowCapabilities(quintptr window, QJsonObject capabilities, const QJsonObject& runtime) {
     windowEditableGuestKeys.clear();
     windowEditableSwipeToCursor = false;
+    windowEditableExtendedKeys = false;
     if (!window) return;
     const auto hwnd = reinterpret_cast<HWND>(window);
     constexpr auto property = L"ModAVD.Keymap.Protocol";
@@ -431,6 +446,9 @@ void reportWindowCapabilities(quintptr window, QJsonObject capabilities, const Q
             !SetPropW(hwnd, property, protocol)) return;
     }
     windowEditableGuestKeys = modavdKeymapGuestKeys(capabilities, "edit");
+    windowEditableExtendedKeys = !nextContext.isEmpty() &&
+            capabilities.value("edit").toArray().contains("extendedKeys.v1") &&
+            capabilities.value("execute").toArray().contains("extendedKeys.v1");
     windowEditableSwipeToCursor = !nextContext.isEmpty() &&
             capabilities.value("edit").toArray().contains("swipeToCursor.v1") &&
             capabilities.value("execute").toArray().contains("swipeToCursor.v1");

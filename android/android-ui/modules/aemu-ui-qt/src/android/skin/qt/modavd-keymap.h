@@ -18,6 +18,9 @@
 
 std::optional<int> modavdKeymapSequenceRemainingMs(const QJsonObject& action);
 QString modavdKeymapCodeForScan(int scan);
+QString modavdExtendedKeyLabel(const QString& code);
+bool modavdExtendedKey(const QString& code);
+bool modavdReservedKey(const QString& code, bool control, bool alt, bool shift);
 std::optional<QPointF> modavdKeymapCursorTarget(QRect display, QPoint cursor, QPointF from);
 bool modavdKeymapGuestKeyTrigger(const QJsonObject& trigger);
 int modavdKeymapGuestKeyCode(const QString& key);
@@ -191,6 +194,7 @@ private:
     bool mSupportsRelease = false;
     bool mNeedsRelease = false;
     bool mSupportsCursor = false, mNeedsCursor = false;
+    bool mSupportsExtendedKeys = false, mNeedsExtendedKeys = false;
     QHash<int, qint64> mEarliestWheelDown;
     QVector<Contact> mPendingTouchUps;
     QVector<int> mPendingKeyUps;

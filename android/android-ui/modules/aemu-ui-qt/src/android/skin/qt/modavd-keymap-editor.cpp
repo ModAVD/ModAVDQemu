@@ -157,6 +157,11 @@ QString keyLabel(QString code) {
     if (code == "Control") {
         return QStringLiteral("Ctrl");
     }
+    if (code == "MouseMiddle") {
+        return ui("Middle mouse", "鼠标中键");
+    }
+    const auto extended = modavdExtendedKeyLabel(code);
+    if (!extended.isEmpty()) return extended;
     if (code == "MouseRight") {
         return ui("Right mouse", "鼠标右键");
     }
