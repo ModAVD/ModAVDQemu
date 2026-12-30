@@ -104,6 +104,12 @@ public:
         if (!mPaused) {
             mTimer.stop();
             mPauseAt = mNow();
+            // A queued timer may not have observed the deadline yet. Finish
+            // now so a later resume cannot re-press expired contacts.
+            if (playing() && expired(mPauseAt)) {
+                stop();
+                return;
+            }
             mPaused = true;
             release(playing());
         } else {
@@ -153,7 +159,7 @@ public:
         if (recording()) { limit(); return; }
         for (int batch = 0; batch < 128; ++batch) {
             const qint64 now = mNow();
-            if (mDuration && now >= mStart + mDuration) { stop(); return; }
+            if (expired(now)) { stop(); return; }
             const auto event = mEvents.at(mIndex).toObject();
             const int at = event["atMs"].toInt(-1);
             const auto op = event["op"].toString();
@@ -218,6 +224,7 @@ private:
     double mSpeed = 1;
 
     StopReason mReason = StopReason::Normal;
+    bool expired(qint64 now) const { return mDuration && now >= mStart + mDuration; }
     void limit() { mLimited = true; stop(StopReason::Limit); }
     bool room() {
         // Reserve room to close every live finger, including on interruption.
