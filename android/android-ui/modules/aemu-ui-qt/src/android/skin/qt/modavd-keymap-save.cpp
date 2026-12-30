@@ -386,6 +386,11 @@ void recordingLibrary(QObject* owner, const QJsonObject& draft,
         finished({}, message("Open the window from ModAVD Manager.", "请从管理器打开窗口。"));
         return;
     }
+    if (!nextContext.value("features").toArray().contains("recordings.v1")) {
+        finished({}, message("Update ModAVD Manager to use recordings.",
+                             "请更新 ModAVD 管理器以使用操作录制。"));
+        return;
+    }
     if (bytes.size() > kMaxDocumentBytes) {
         finished({}, message("The recording library exceeds 8 MiB.", "录制库超过 8 MiB。"));
         return;

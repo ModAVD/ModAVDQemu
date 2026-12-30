@@ -567,7 +567,7 @@ void MacroPanel::refresh() {
     const bool looping = mState.macro.contains("loopIntervalMs");
     mRelease->setEnabled(mCanRelease && !looping && mState.macro["reentry"] != "restart");
     if (mRunMode) {
-        const bool paired = !mState.macro["onRelease"].toArray().isEmpty();
+        const bool paired = !mState.macro.value("onRelease").toArray().isEmpty();
         mRunMode->setEnabled(!paired && mPress->isChecked());
         mRunMode->setText(paired ? trText("Two phases", "两段宏") :
                 holdLoop() ? trText("Hold loop", "按住循环") :

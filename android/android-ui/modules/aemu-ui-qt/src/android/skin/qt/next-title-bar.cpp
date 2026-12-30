@@ -407,9 +407,11 @@ NextTitleBar::NextTitleBar(QWidget* window, bool volumeShown, bool keymapShown)
         mKeymap = hidden("modavdKeymapButton");
         mRecordingPause = addButton(BarButton::Tool, "record_pause", leanText("Pause", "暂停"));
         mRecordingPause->setFocusPolicy(Qt::NoFocus);
+        mRecordingPause->installEventFilter(this);
         mRecordingPause->hide();
         mRecordingFinish = addButton(BarButton::Finish, "record_finish", leanText("Finish", "结束"));
         mRecordingFinish->setFocusPolicy(Qt::NoFocus);
+        mRecordingFinish->installEventFilter(this);
         mRecordingFinish->hide();
         connect(mRecordingFinish, &QPushButton::clicked, this, &NextTitleBar::recordingFinishRequested);
         connect(mRecordingPause, &QPushButton::clicked, this, &NextTitleBar::recordingPauseRequested);
@@ -1150,6 +1152,10 @@ QList<QPushButton*> NextTitleBar::tabOrder() const {
         }
     }
     order.append(mOverflow);
+    if (mRecordingActive) {
+        order.append(mRecordingPause);
+        order.append(mRecordingFinish);
+    }
     order.append(mMore);
     order.removeIf([this](QPushButton* button) {
         return !button->isVisibleTo(this) || !button->isEnabled();

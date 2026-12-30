@@ -857,6 +857,16 @@ bool ModavdKeymap::startRecording(const QJsonObject& playback) {
                              {"height", mSize.height()}, {"rotation", mRotation}});
 }
 
+Qt::MouseButtons ModavdKeymap::nativeButtons(Qt::MouseButtons buttons) const {
+    // A mapped button never reaches native touch translation. Ignore its
+    // physical mask until release, even after cancellation (Owner::Wait).
+    for (auto button : {Qt::MiddleButton, Qt::RightButton, Qt::BackButton, Qt::ForwardButton}) {
+        if (buttons.testFlag(button) && mPresses.value(-int(button)).owner != Owner::Native)
+            buttons.setFlag(button, false);
+    }
+    return buttons;
+}
+
 void ModavdKeymap::inputLost() {
     if (mRecording.playing()) mRecording.stop(ModavdRecording::StopReason::InputLost);
     cancelNativeTouches();
@@ -1010,10 +1020,16 @@ bool ModavdKeymap::input(int id, const QString& code, int mods, bool down,
     // already queued. Let the physical input take effect first.
     if (mTimer.isActive() && mNow() >= mNextTick) {
         bool stopping = false;
+        const auto press = mPresses.value(id);
         for (auto it = mMacros.cbegin(); it != mMacros.cend(); ++it) {
             const auto& r = mRules[it.key()];
+            if (!down && !it->releasing && !r.macro.release.isEmpty() &&
+                press.owner == Owner::Action && press.rule == it.key() && press.order == it->order) {
+                stopping = true;
+                break;
+            }
             if (!down && r.macro.holdLoop &&
-                (mPresses.value(id).rule == it.key() || (r.mods & bit && !(mods & bit)))) {
+                (press.rule == it.key() || (r.mods & bit && !(mods & bit)))) {
                 stopping = true;
                 break;
             }
@@ -1541,6 +1557,7 @@ void ModavdKeymap::aim(int rule) {
 void ModavdKeymap::tick() {
     const qint64 now = mNow();
     int next = 10001;
+    QVector<int> dueScroll;
     for (int rule : mContacts.keys()) {
         // Ending a previous contact can synchronously revoke capabilities.
         if (rule < 0 || !mContacts.contains(rule)) continue;
@@ -1579,13 +1596,7 @@ void ModavdKeymap::tick() {
         }
         if (age >= r.duration) {
             end(rule);
-            if (mScrollTaps.value(rule) > 0) {
-                if (--mScrollTaps[rule] == 0) mScrollTaps.remove(rule);
-                if (beginContact(rule, r.from, now)) {
-                    mOutput.touch(Touch::Down, mContacts[rule].id, r.from);
-                    next = std::min(next, r.duration);
-                } else mScrollTaps.remove(rule);
-            }
+            if (mScrollTaps.contains(rule)) dueScroll.append(rule);
         }
         else next = std::min(next, std::min(r.action == Action::Swipe ? 16 : 10000,
                                              int(r.duration - age)));
@@ -1601,6 +1612,16 @@ void ModavdKeymap::tick() {
         end(run.key());
     }
     if (!mMacros.isEmpty()) advanceMacros(now, &next);
+    // A navigation frame can cancel queued wheel taps as well as sequences.
+    for (int rule : dueScroll) {
+        if (!mScrollTaps.contains(rule)) continue;
+        if (--mScrollTaps[rule] == 0) mScrollTaps.remove(rule);
+        const auto& r = mRules[rule];
+        if (beginContact(rule, r.from, now)) {
+            mOutput.touch(Touch::Down, mContacts[rule].id, r.from);
+            next = std::min(next, r.duration);
+        } else mScrollTaps.remove(rule);
+    }
     for (int rule : dueRules) {
         advanceSequence(rule, now);
         const auto run = mSequences.constFind(rule);

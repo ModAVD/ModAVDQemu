@@ -114,13 +114,26 @@ public:
             release(playing());
         } else {
             const auto gap = mNow() - mPauseAt;
+            if (playing()) {
+                // Pause already lifted all fingers. Do not press a finger
+                // again if its queued release was due when we paused.
+                for (int j = mIndex; j < mEvents.size(); ++j) {
+                    const auto event = mEvents.at(j).toObject();
+                    const auto due = mRound + qRound(event["atMs"].toInt() / mSpeed);
+                    if (due > mPauseAt) break;
+                    if (mPauseAt - due > 500) { stop(StopReason::Late); return; }
+                    const int slot = event["slot"].toInt(-1);
+                    if (event["op"] == "touchUp" && slot >= 0 && slot < 8 && mFingers[slot].down)
+                        mFingers[slot].lifted = true;
+                }
+            }
             mStart += gap;
             mPaused = false;
             if (playing()) {
                 mRound += gap;
                 for (int i = 0; i < 8; ++i) {
                     auto& f = mFingers[i];
-                    if (f.down && !mDispatch("touchDown", i, f.point)) {
+                    if (f.down && !f.lifted && !mDispatch("touchDown", i, f.point)) {
                         stop(StopReason::NoContact);
                         return;
                     }
@@ -169,7 +182,7 @@ public:
                 return;
             }
             qint64 due = mRound + qRound(at / mSpeed);
-            if (op == "touchUp") due = std::max(due, mFingers[slot].pressed + 1);
+            if (op == "touchUp" && !mFingers[slot].lifted) due = std::max(due, mFingers[slot].pressed + 1);
             if (due > now) {
                 if (mDuration) due = std::min(due, mStart + mDuration);
                 mTimer.start(int(due - now));
@@ -191,7 +204,9 @@ public:
                 f.point = point;
                 f.down = op != "touchUp";
                 if (op == "touchDown") f.pressed = now;
-                if (!mDispatch(op, slot, point)) {
+                if (f.lifted) {
+                    if (!f.down) f.lifted = false;
+                } else if (!mDispatch(op, slot, point)) {
                     stop(StopReason::NoContact);
                     return;
                 }
@@ -208,7 +223,7 @@ public:
     }
 
 private:
-    struct Finger { bool down = false; qint64 source = 0; QPointF point; qint64 pressed = 0; };
+    struct Finger { bool down = false; qint64 source = 0; QPointF point; qint64 pressed = 0; bool lifted = false; };
     enum { Idle, Record, Play } mMode = Idle;
     static constexpr int maxTime = 3600000;
     Clock mNow;
@@ -239,7 +254,7 @@ private:
     void release(bool keep) {
         for (int i = 0; i < 8; ++i) {
             auto& f = mFingers[i];
-            if (!f.down) continue;
+            if (!f.down || f.lifted) continue;
             if (!keep) f.down = false;
             if (playing()) mDispatch("touchUp", i, f.point);
             else append("touchUp", i, f.point);

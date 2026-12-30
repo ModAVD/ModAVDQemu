@@ -4801,6 +4801,9 @@ void EmulatorQtWindow::forwardKeyEventToEmulator(SkinEventType type,
     Qt::KeyboardModifiers modifiers = event.modifiers();
     keyData.mod = generateModData(modifiers);
 
+    if (type == kEventKeyDown && !event.isAutoRepeat() && keyData.keycode == LINUX_KEY_ESC &&
+        mKeymap && keymapGuestKeyIsBack() && feature_is_enabled(kFeature_QtRawKeyboardInput))
+        mKeymap->recording().navigation("BACK");
     queueSkinEvent(std::move(skin_event));
 }
 
@@ -7111,6 +7114,7 @@ SkinEventType EmulatorQtWindow::translateMouseEventType(
         return type;
     }
 
+    if (mKeymap) buttons = mKeymap->nativeButtons(buttons);
     SkinEventType newType = type;
 
     switch (mMouseTouchState) {

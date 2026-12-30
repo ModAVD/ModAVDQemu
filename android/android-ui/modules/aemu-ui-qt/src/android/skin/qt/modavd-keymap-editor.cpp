@@ -1545,10 +1545,10 @@ void KeymapEditor::openMacro(bool create) {
                    (QJsonObject result) mutable {
         auto recorded = panel->recordedTrigger();
         auto candidate = recorded.isEmpty() ? binding["trigger"].toObject() : recorded;
-        if (modavdWheelKey(candidate["code"].toString()) &&
+        if (modavdWheelKey(candidate.value("code").toString()) &&
             (result["mode"] == "pressRelease" || result["mode"] == "holdLoop"))
             return panel->warn(ui("Choose a key you can hold.", "请换成能按住的按键。"));
-        if (candidate["type"] == "modifier") {
+        if (candidate.value("type") == "modifier") {
             if (result["mode"] == "pressRelease")
                 return panel->warn(ui("Use a regular button for a two-phase macro.", "两段宏请用普通按键。"));
             candidate["mode"] = result["mode"] == "holdLoop" ? "immediateHold" : "isolatedTap";
@@ -1851,7 +1851,7 @@ void KeymapEditor::recordBinding() {
         const auto mode = isMacro ? referencedMacro(action).value("mode").toString() : QString();
         trigger = captureModavdKeymapTrigger(this, {}, action.value("type") == "hold" ||
                                                action.value("type") == "aim" || mode == "holdLoop");
-        if (mode == "pressRelease" && modavdWheelKey(trigger["code"].toString())) {
+        if (mode == "pressRelease" && modavdWheelKey(trigger.value("code").toString())) {
             mNotice->setText(ui("Choose a key you can hold.", "请换成能按住的按键。"));
             return;
         }
