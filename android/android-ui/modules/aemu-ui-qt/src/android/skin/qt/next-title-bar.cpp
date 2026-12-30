@@ -146,6 +146,9 @@ protected:
                                   QRectF(left + 22, 0, nameWidth() + 2, height()),
                                   Qt::AlignLeft | Qt::AlignVCenter, name());
             }
+            if (hasFocus()) {
+                drawFocus(painter, patch.adjusted(1, 1, -1, -1), colors.slider);
+            }
             return;
         }
         const QRectF patch = centered(std::min(kPatch, width() - 2), kPatch);
