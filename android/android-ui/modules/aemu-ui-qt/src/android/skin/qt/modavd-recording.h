@@ -7,6 +7,7 @@
 #include <QTimer>
 #include <array>
 #include <functional>
+#include <utility>
 #include <algorithm>
 #include <cmath>
 
@@ -27,6 +28,9 @@ public:
     bool recording() const { return mMode == Record && !mPaused; }
     bool paused() const { return mPaused; }
     bool limited() const { return mLimited; }
+    enum class StopReason { Normal, Limit, Late, InputLost, NoContact };
+    StopReason takeStopReason() { return std::exchange(mReason, StopReason::Normal); }
+    int stoppedStep() const { return mIndex + 1; }
     int count() const { return playing() ? mIndex : int(mEvents.size()); }
     int elapsed() const { return int((mPaused ? mPauseAt : mNow()) - mStart); }
     const QJsonObject& draft() const { return mDraft; }
@@ -110,7 +114,10 @@ public:
                 mRound += gap;
                 for (int i = 0; i < 8; ++i) {
                     auto& f = mFingers[i];
-                    if (f.down && !mDispatch("touchDown", i, f.point)) { stop(); return; }
+                    if (f.down && !mDispatch("touchDown", i, f.point)) {
+                        stop(StopReason::NoContact);
+                        return;
+                    }
                     if (!playing() || mPaused) return;
                     f.pressed = mNow();
                 }
@@ -120,9 +127,10 @@ public:
         mChanged();
     }
 
-    void stop() {
+    void stop(StopReason reason = StopReason::Normal) {
         if (!active() || mStopping) return;
         mStopping = true;
+        mReason = reason;
         mTimer.stop();
         if (!mPaused) release(false);
         mFingers = {};
@@ -161,7 +169,7 @@ public:
                 mTimer.start(int(due - now));
                 return;
             }
-            if (now - due > 500) { stop(); return; }
+            if (now - due > 500) { stop(StopReason::Late); return; }
             if (op == "systemKey") {
                 const auto key = event["key"].toString();
                 if ((key != "BACK" && key != "HOME") || !mDispatch(key, -1, {})) { stop(); return; }
@@ -177,7 +185,10 @@ public:
                 f.point = point;
                 f.down = op != "touchUp";
                 if (op == "touchDown") f.pressed = now;
-                if (!mDispatch(op, slot, point)) { stop(); return; }
+                if (!mDispatch(op, slot, point)) {
+                    stop(StopReason::NoContact);
+                    return;
+                }
             }
             if (!playing() || mPaused) return;
             if (++mIndex == mEvents.size()) {
@@ -206,7 +217,8 @@ private:
     int mIndex = 0, mCompleted = 0, mCount = 0, mDuration = 0, mInterval = 0;
     double mSpeed = 1;
 
-    void limit() { mLimited = true; stop(); }
+    StopReason mReason = StopReason::Normal;
+    void limit() { mLimited = true; stop(StopReason::Limit); }
     bool room() {
         // Reserve room to close every live finger, including on interruption.
         if (mEvents.size() < 60000 - 8 && elapsed() < maxTime) return true;

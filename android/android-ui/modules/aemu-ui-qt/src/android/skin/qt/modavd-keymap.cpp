@@ -858,6 +858,7 @@ bool ModavdKeymap::startRecording(const QJsonObject& playback) {
 }
 
 void ModavdKeymap::inputLost() {
+    if (mRecording.playing()) mRecording.stop(ModavdRecording::StopReason::InputLost);
     cancelNativeTouches();
     if (mNative.pen(Touch::Up, false)) {
         if (mGuestRunning) mOutput.nativePenUp();

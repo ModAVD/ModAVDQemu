@@ -1213,11 +1213,32 @@ void ToolWindow::createNextTitleBar(bool volumeShown) {
         const auto updateRecording = [bar, window, progress] {
             auto* host = window->recordingHost();
             if (!host) return;
-            const auto& rec = host->recording();
+            auto& rec = host->recording();
             if (!rec.active() || rec.paused()) progress->stop();
             else if (!progress->isActive()) progress->start();
             bar->setRecordingState(rec.active(), rec.playing(), rec.paused(),
                                    rec.active() ? rec.elapsed() / 1000 : 0, rec.count());
+            using Reason = ModavdRecording::StopReason;
+            switch (rec.takeStopReason()) {
+                case Reason::Limit:
+                    bar->showNotice(leanText("Recording limit reached. Open Recordings to save.",
+                                             "已达录制上限，请打开操作录制保存"));
+                    break;
+                case Reason::Late:
+                    bar->showNotice(leanText("Playback fell behind at step %1",
+                                             "回放延迟过大，已停在第 %1 步").arg(rec.stoppedStep()));
+                    break;
+                case Reason::NoContact:
+                    bar->showNotice(leanText("No free touch at step %1",
+                                             "触点已满，回放停在第 %1 步").arg(rec.stoppedStep()));
+                    break;
+                case Reason::InputLost:
+                    bar->showNotice(leanText("Playback interrupted at step %1",
+                                             "回放在第 %1 步中断").arg(rec.stoppedStep()));
+                    break;
+                case Reason::Normal:
+                    break;
+            }
         };
         connect(window, &EmulatorQtWindow::keymapStatusChanged, bar, updateRecording);
         connect(progress, &QTimer::timeout, window, updateRecording);
