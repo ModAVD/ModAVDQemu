@@ -44,6 +44,7 @@ public:
     int buttonsLeft() const override { return mButtonsLeft; }
     void setNavigationShown(bool back, bool home) override;
     void setKeymapStopState(bool visible, bool stopped) override;
+    void setRecordingState(bool active, bool playing, bool paused, int seconds, int count);
     void setRotating(bool rotating) override;
     bool showNotice(const QString& text) override;
     void showHintNotice(const QString& text, const QString& icon);
@@ -70,6 +71,7 @@ signals:
     void screenshotRequested();
     void recordingsRequested();
     void recordingPauseRequested();
+    void recordingFinishRequested();
     void quickSettingsRequested();
     void fullScreenToggled();
     void frameRateToggled();
@@ -123,6 +125,7 @@ private:
 
     BarButton* mMore;
     BarButton* mRecordingPause = nullptr;
+    BarButton* mRecordingFinish = nullptr;
     BarButton* mOverflow;
     // How the buttons are laid out now.
     android::next_title_bar::Buttons mSizes = {};
@@ -131,7 +134,7 @@ private:
     int mLineLeft = -1;
     bool mHasBack = true;
     bool mHasHome = true;
-    QString mRecordingState;
+    bool mRecordingActive = false;
     bool mStopShown = false;
 
     // The instance's own tab, or the one tab that lists the apps.

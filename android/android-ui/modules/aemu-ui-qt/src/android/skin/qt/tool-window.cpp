@@ -1091,18 +1091,7 @@ void ToolWindow::createLeanTitleBar() {
             stop->update();
         };
         connect(stop, &QPushButton::pressed, window, [window] {
-            auto* host = window->recordingHost();
-            if (host && host->recording().active()) {
-                const bool save = !host->recording().playing();
-                host->cancel();
-#ifdef _WIN32
-                if (save && !host->recording().draft().isEmpty()) {
-                    QTimer::singleShot(0, window, [window] {
-                        (new modavd::keymap::RecordingDialog(window->containerWindow(), window))->open();
-                    });
-                }
-#endif
-            } else window->setKeymapEmergencyStopped(true);
+            window->setKeymapEmergencyStopped(true);
         });
         connect(window, &EmulatorQtWindow::keymapStatusChanged, mLeanTitleBar, update);
         update();
@@ -1210,18 +1199,28 @@ void ToolWindow::createNextTitleBar(bool volumeShown) {
     connect(bar, &NextTitleBar::recordingPauseRequested, window, [window] {
         if (auto* host = window->recordingHost()) host->recording().pause();
     });
-    if (auto* stop = bar->keymapStopButton()) {
-        connect(window, &EmulatorQtWindow::keymapStatusChanged, stop, [stop, window] {
+    connect(bar, &NextTitleBar::recordingFinishRequested, window, [window, container] {
+        auto* host = window->recordingHost();
+        if (!host || !host->recording().active()) return;
+        const bool capture = !host->recording().playing();
+        host->cancel();
+        if (capture && !host->recording().draft().isEmpty())
+            (new modavd::keymap::RecordingDialog(container, window))->open();
+    });
+    if (bar->keymapStopButton()) {
+        auto* progress = new QTimer(bar);
+        progress->setInterval(1000);
+        const auto updateRecording = [bar, window, progress] {
             auto* host = window->recordingHost();
             if (!host) return;
             const auto& rec = host->recording();
-            QString state;
-            if (rec.active())
-                state = rec.paused() ? leanText("Paused", "已暂停") :
-                        rec.playing() ? leanText("Playing", "回放中") : leanText("Recording", "录制中");
-            stop->setProperty("recordingState", state);
-            stop->setProperty("recordingPaused", rec.paused());
-        });
+            if (!rec.active() || rec.paused()) progress->stop();
+            else if (!progress->isActive()) progress->start();
+            bar->setRecordingState(rec.active(), rec.playing(), rec.paused(),
+                                   rec.active() ? rec.elapsed() / 1000 : 0, rec.count());
+        };
+        connect(window, &EmulatorQtWindow::keymapStatusChanged, bar, updateRecording);
+        connect(progress, &QTimer::timeout, window, updateRecording);
     }
     connect(bar, &NextTitleBar::screenshotRequested, window,
             [window] { window->screenshot(); });

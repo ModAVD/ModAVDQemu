@@ -48,6 +48,10 @@ constexpr int kSingleMin = 100;
 constexpr int kPatch = 32;
 constexpr int kStopPatch = 28;
 constexpr int kStopMargin = 6;
+// Leave room for a short instance name as well as the menu arrow.
+constexpr int kSingleTabRoom = nb::kMargin + nb::kDragRoomBesideStop + 3 * kTabIcon;
+// Three window buttons, menu and pause, then stop and finish.
+constexpr int kRecordingFullWidth = kSingleTabRoom + 3 * 40 + 2 * 36 + 2 * 40;
 // Android that was already running answers sooner than this.
 constexpr int kSlowStartMs = 1500;
 constexpr int kStartLimitMs = 120000;
@@ -65,7 +69,7 @@ void drawFocus(QPainter& painter, const QRectF& rect, const QColor& color) {
 // the others as a rounded patch.
 class NextTitleBar::BarButton final : public next_ui::BusyButton {
 public:
-    enum Kind { Tool, Arrow, Stop, Window, Close };
+    enum Kind { Tool, Arrow, Stop, Finish, Window, Close };
 
     BarButton(NextTitleBar* bar, int kind, const char* icon, const QString& name)
         : BusyButton(bar), mBar(bar), mKind(kind) {
@@ -117,10 +121,11 @@ protected:
                               red ? QColor(Qt::white) : colors.text, 2.3);
             return;
         }
-        if (mKind == Stop) {
+        if (mKind == Stop || mKind == Finish) {
             const QRectF patch(0, (height() - kStopPatch) / 2.0,
                                width() - kStopMargin, kStopPatch);
-            painter.setBrush(colors.accentTint);
+            const auto ink = mKind == Finish ? colors.text : colors.accentText;
+            painter.setBrush(mKind == Finish ? colors.hover : colors.accentTint);
             painter.drawRoundedRect(patch, 8, 8);
             if (lit) {
                 painter.drawRoundedRect(patch, 8, 8);
@@ -129,13 +134,13 @@ protected:
                 painter.setBrush(colors.accentText);
                 painter.drawEllipse(QPointF(patch.right() - 5, patch.top() + 5), 3, 3);
             }
-            const qreal left = mNamed ? 7 : 8;
+            const qreal left = mNamed ? 7 : (patch.width() - 18) / 2;
             next_ui::drawIcon(painter, icon,
                               QRectF(left, (height() - 18) / 2.0, 18, 18),
-                              colors.accentText, 1.6);
+                              ink, 1.6);
             if (mNamed) {
                 painter.setFont(nameFont());
-                painter.setPen(colors.accentText);
+                painter.setPen(ink);
                 next_ui::drawText(painter,
                                   QRectF(left + 22, 0, nameWidth() + 2, height()),
                                   Qt::AlignLeft | Qt::AlignVCenter, name());
@@ -162,8 +167,7 @@ protected:
 
 private:
     QString name() const {
-        const auto state = property("recordingState").toString();
-        return state.isEmpty() ? leanText("Stop", "急停") : state;
+        return mKind == Finish ? text() : leanText("Stop", "急停");
     }
     QFont nameFont() const { return sized(font(), 13, name(), true); }
     int nameWidth() const {
@@ -403,6 +407,10 @@ NextTitleBar::NextTitleBar(QWidget* window, bool volumeShown, bool keymapShown)
         mRecordingPause = addButton(BarButton::Tool, "record_pause", leanText("Pause", "暂停"));
         mRecordingPause->setFocusPolicy(Qt::NoFocus);
         mRecordingPause->hide();
+        mRecordingFinish = addButton(BarButton::Finish, "record_finish", leanText("Finish", "结束"));
+        mRecordingFinish->setFocusPolicy(Qt::NoFocus);
+        mRecordingFinish->hide();
+        connect(mRecordingFinish, &QPushButton::clicked, this, &NextTitleBar::recordingFinishRequested);
         connect(mRecordingPause, &QPushButton::clicked, this, &NextTitleBar::recordingPauseRequested);
         mKeymapStop = addButton(BarButton::Stop, "stop", modavdKeymapStopTitle(false));
         mKeymapStop->setObjectName(QStringLiteral("modavdKeymapStopButton"));
@@ -482,22 +490,31 @@ void NextTitleBar::setNavigationShown(bool back, bool home) {
 void NextTitleBar::setKeymapStopState(bool visible, bool stopped) {
     if (!mKeymapStop) return;
     LeanTitleBar::setKeymapStopState(visible, stopped);
-    const auto state = mKeymapStop->property("recordingState").toString();
-    if (!state.isEmpty()) {
-        const auto title = leanText("Stop recording or playback", "结束录制或回放");
-        mKeymapStop->setAccessibleName(title);
-        mKeymapStop->setToolTip(title);
-    }
-    if (mStopShown != visible || mRecordingState != state) {
+    if (mStopShown != visible) {
         mStopShown = visible;
-        mRecordingState = state;
-        const bool paused = mKeymapStop->property("recordingPaused").toBool();
-        mRecordingPause->setProperty(kIconProperty, paused ? "record_resume" : "record_pause");
-        mRecordingPause->setAccessibleName(paused ? leanText("Resume", "继续") : leanText("Pause", "暂停"));
-        mRecordingPause->update();
         relayout();
     }
     refreshPanel();
+}
+
+void NextTitleBar::setRecordingState(bool active, bool playing, bool paused, int seconds, int count) {
+    if (!mRecordingFinish || (!active && !mRecordingActive)) return;
+    mRecordingActive = active;
+    if (active) {
+        mRecordingPause->setProperty(kIconProperty, paused ? "record_resume" : "record_pause");
+        mRecordingPause->setAccessibleName(paused ? leanText("Resume", "继续") : leanText("Pause", "暂停"));
+        mRecordingPause->update();
+        const auto finish = playing ? leanText("End playback", "结束回放") : leanText("Finish recording", "结束录制");
+        const auto state = paused ? leanText("Paused", "已暂停") :
+                           playing ? leanText("Playing", "回放中") : leanText("Recording", "录制中");
+        const auto time = QStringLiteral("%1:%2").arg(seconds / 60, 2, 10, QLatin1Char('0'))
+                                                 .arg(seconds % 60, 2, 10, QLatin1Char('0'));
+        mRecordingFinish->setText(state + " " + time);
+        mRecordingFinish->setAccessibleName(finish);
+        mRecordingFinish->setToolTip(finish + " · " + state + " " + time +
+                                     leanText(" · Events: %1", " · %1 个事件").arg(count));
+    }
+    relayout();
 }
 
 void NextTitleBar::setRotating(bool rotating) {
@@ -552,17 +569,24 @@ int NextTitleBar::tabCount() const {
 }
 
 nb::Buttons NextTitleBar::pickButtons() const {
-    const nb::Buttons all = nb::buttonsFor(width());
+    // Reserve the two recording controls before folding Android buttons.
+    auto all = nb::buttonsFor(width() - (mRecordingActive ? 80 : 0));
+    if (mRecordingActive && width() < kRecordingFullWidth) {
+        // Keep seven targets on screen at 200 px. Preserve the single tab
+        // as soon as its name and arrow fit beside the controls.
+        all.tool = all.window = std::clamp((width() - kSingleTabRoom) / 7, 24, 36);
+    }
     if (portrait() || !all.divider) {
         return all;
     }
     // The tabs of the instance and the app in front come before the name of
     // the stop button and before the volume button, which the menu has too.
     const auto single = [this](const nb::Buttons& b) {
-        const int tools = 1 + !mRecordingState.isEmpty() + (mHasHome && b.home) + (mHasBack && b.back) +
+        const int tools = 1 + mRecordingActive + (mHasHome && b.home) + (mHasBack && b.back) +
                           (mVolume && b.volume);
         const int stop = mStopShown ? stopButton()->widthFor(b.stopName) : 0;
-        const int left = width() - 3 * b.window - b.divider - tools * b.tool - stop;
+        const int finish = mRecordingActive ? mRecordingFinish->widthFor(b.stopName) : 0;
+        const int left = width() - 3 * b.window - b.divider - tools * b.tool - stop - finish;
         return nb::tabsFor(left - nb::kDragRoom - nb::kMargin, tabCount(), false)
                 .single;
     };
@@ -599,8 +623,13 @@ void NextTitleBar::relayout() {
     place(mVolume, mSizes.tool, mSizes.volume);
     if (mKeymapStop) {
         stopButton()->setNamed(mSizes.stopName);
-        place(mKeymapStop, stopButton()->widthFor(mSizes.stopName), mStopShown);
-        place(mRecordingPause, mSizes.tool, !mRecordingState.isEmpty());
+        const auto size = [this](BarButton* button) {
+            return mRecordingActive && width() < kRecordingFullWidth ? mSizes.tool : button->widthFor(mSizes.stopName);
+        };
+        place(mKeymapStop, size(stopButton()), mStopShown);
+        mRecordingFinish->setNamed(mSizes.stopName);
+        place(mRecordingFinish, size(mRecordingFinish), mRecordingActive);
+        place(mRecordingPause, mSizes.tool, mRecordingActive);
     }
     mButtonsLeft = x;
     const int drag = mStopShown && !mSizes.divider ? nb::kDragRoomBesideStop

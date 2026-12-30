@@ -1,6 +1,7 @@
 // Copyright 2026 ModAVD contributors. SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "android/skin/qt/lean-title-bar.h"
+#include "android/skin/qt/modavd-keymap-editor.h"
 #include "android/skin/qt/modavd-keymap-save.h"
 #include "android/skin/qt/modavd-keymap-style.h"
 #include "android/skin/qt/emulator-qt-window.h"
@@ -13,6 +14,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -61,6 +63,7 @@ public:
         layout->addLayout(actions);
         auto button = [&](const QString& label, const char* role, auto handler) {
             auto* b = new QPushButton(label);
+            b->setAutoDefault(false);
             setRole(b, role);
             actions->addWidget(b);
             connect(b, &QPushButton::clicked, this, handler);
@@ -69,9 +72,8 @@ public:
         mRecord = button(leanText("Record", "开始录制"), "tonal", [this] { launch({}); });
         actions->addStretch();
         mDelete = button(leanText("Delete", "删除"), "danger", [this] {
-            if (QMessageBox::question(this, windowTitle(),
-                    leanText("Delete this recording?", "删除这条录制？"),
-                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+            if (!confirm(leanText("Delete this recording?", "删除这条录制？"),
+                         leanText("Delete", "删除"))) return;
             if (draftSelected()) {
                 if (auto* host = mWindow->recordingHost()) host->recording().discard();
                 populate(mLibrary);
@@ -79,7 +81,15 @@ public:
         });
         mSave = button(leanText("Save", "保存"), "tonal", [this] { write(false); });
         mPlay = button(leanText("Play", "回放"), "primary", [this] { launch(selected()); });
-        connect(mList, &QComboBox::currentIndexChanged, this, [this] { select(); });
+        mSave->setDefault(true);
+        connect(mList, &QComboBox::currentIndexChanged, this, [this] {
+            if (!canLeave()) {
+                QSignalBlocker block(mList);
+                mList->setCurrentIndex(mSelection);
+                return;
+            }
+            select();
+        });
         setEnabled(false);
         mInfo->setText(leanText("Loading recordings", "正在读取录制"));
         recordingLibrary(this, {}, [this](QJsonObject lib, QString error) {
@@ -92,7 +102,27 @@ public:
         });
     }
 
+    void reject() override {
+        if (!mSaving && canLeave()) QDialog::reject();
+    }
+
 private:
+    bool confirm(const QString& message, const QString& action) {
+        QMessageBox box(QMessageBox::Question, windowTitle(), message, QMessageBox::NoButton, this);
+        auto* proceed = box.addButton(action, QMessageBox::AcceptRole);
+        auto* cancel = box.addButton(leanText("Cancel", "取消"), QMessageBox::RejectRole);
+        box.setDefaultButton(cancel);
+        box.setEscapeButton(cancel);
+        box.exec();
+        return box.clickedButton() == proceed;
+    }
+
+    bool canLeave() {
+        return mSelection < 0 || selected() == mInitial ||
+               confirm(leanText("Discard changes to the recording name and playback settings?",
+                                "放弃对录制名称和回放设置的修改？"), leanText("Discard", "放弃修改"));
+    }
+
     bool draftSelected() const { return mList->currentIndex() >= 0 && mList->currentData().toInt() < 0; }
     void populate(QJsonObject lib, const QString& focus = {}) {
         mLibrary = lib;
@@ -102,7 +132,8 @@ private:
         const auto& draft = host->recording().draft();
         mList->blockSignals(true);
         mList->clear();
-        mRecord->setEnabled(draft.isEmpty() && lib["recordings"].toArray().size() < 128);
+        mRecord->setEnabled(!host->emergencyStopped() && draft.isEmpty() &&
+                            lib["recordings"].toArray().size() < 128);
         if (!draft.isEmpty()) mList->addItem(leanText("Unsaved recording", "未保存的录制"), -1);
         const auto list = lib["recordings"].toArray();
         for (int i = 0; i < list.size(); ++i) {
@@ -114,20 +145,24 @@ private:
         select();
     }
     void select() {
-        const bool enabled = mList->currentIndex() >= 0;
-        for (auto* b : {mPlay, mSave, mDelete}) b->setEnabled(enabled);
+        mSelection = mList->currentIndex();
+        const bool enabled = mSelection >= 0;
+        auto* host = mWindow->recordingHost();
+        if (!host) { QDialog::reject(); return; }
+        mPlay->setEnabled(enabled && !host->emergencyStopped());
+        mSave->setEnabled(enabled);
+        mDelete->setEnabled(enabled);
         for (QWidget* w : QList<QWidget*>{mName, mSpeed, mMode, mInterval, mDuration, mCount})
             w->setEnabled(enabled);
         if (!enabled) {
             mName->clear();
             mSpeed->setCurrentIndex(1);
             mInterval->setValue(500);
-            mInfo->setText(leanText("Record taps, swipes and navigation in the Android window.",
+            mInfo->setText(host->emergencyStopped() ? modavdKeymapStopTitle(true) :
+                           leanText("Record taps, swipes and navigation in the Android window.",
                                     "在安卓画面上录制点按、滑动和导航操作"));
             return;
         }
-        auto* host = mWindow->recordingHost();
-        if (!host) { reject(); return; }
         if (draftSelected()) {
             mItem = host->recording().draft();
             mItem["id"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -144,6 +179,7 @@ private:
         mCount->setValue(p["loopCount"].toInt(1));
         mDuration->setValue(p["loopDurationMs"].toInt(10000));
         mInterval->setValue(p["loopIntervalMs"].toInt());
+        mInitial = selected();
         const auto events = mItem["events"].toArray();
         auto summary = leanText("%1 events · %2 ms", "%1 个事件 · %2 毫秒")
                 .arg(events.size()).arg(events.last().toObject()["atMs"].toInt());
@@ -151,6 +187,7 @@ private:
             summary += leanText(" · Recording limit reached", " · 已达到录制上限");
         if (mLibrary["recordings"].toArray().size() >= 128)
             summary += leanText(" · Library full (128)", " · 录制库已满（128 条）");
+        if (host->emergencyStopped()) summary += " · " + modavdKeymapStopTitle(true);
         mInfo->setText(summary);
     }
     QJsonObject selected() const {
@@ -172,8 +209,10 @@ private:
         else if (index < 0) items.append(item);
         else items.replace(index, item);
         library["recordings"] = items;
+        mSaving = true;
         setEnabled(false);
         recordingLibrary(this, library, [this, index, item](QJsonObject lib, QString error) {
+            mSaving = false;
             setEnabled(true);
             if (!error.isEmpty()) { mInfo->setText(error); return; }
             if (index < 0 && mWindow->recordingHost()) mWindow->recordingHost()->recording().discard();
@@ -181,6 +220,12 @@ private:
         });
     }
     void launch(QJsonObject playback) {
+        if (playback.isEmpty()) {
+            if (!canLeave()) return;
+        } else if (!draftSelected() && playback != mInitial &&
+                   !confirm(leanText("Play with these settings without saving the changes?",
+                                     "使用当前设置回放？本次修改不会保存。"),
+                            leanText("Play without saving", "不保存并回放"))) return;
         if (draftSelected() && !playback.isEmpty() && mWindow->recordingHost())
             mWindow->recordingHost()->recording().rememberOptions(playback);
         accept();
@@ -192,7 +237,9 @@ private:
         });
     }
     EmulatorQtWindow* mWindow;
-    QJsonObject mLibrary, mItem;
+    int mSelection = -1;
+    bool mSaving = false;
+    QJsonObject mLibrary, mItem, mInitial;
     QComboBox *mList = new QComboBox, *mMode = new QComboBox, *mSpeed = new QComboBox;
     QSpinBox *mCount = new QSpinBox, *mDuration = new QSpinBox, *mInterval = new QSpinBox;
     QLineEdit* mName = new QLineEdit;
