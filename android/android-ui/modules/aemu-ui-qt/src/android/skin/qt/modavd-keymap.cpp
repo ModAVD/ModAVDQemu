@@ -907,6 +907,13 @@ bool ModavdKeymap::input(int id, const QString& code, int mods, bool down,
                          std::optional<QPoint> mousePosition) {
     // A physical re-press can arrive before the timer event for an expired UP.
     const int bit = modifier(code);
+    // Paired keys share Windows' repeat flag. Recognize a new physical
+    // press before deciding whether a toggle should stop a due iteration.
+    if (down && repeat && !bit && !mPresses.contains(id)) {
+        const int otherScan = modavdKeymapPairedScan(id);
+        const auto other = mPresses.constFind(otherScan);
+        if (otherScan && other != mPresses.cend() && other->owner != Owner::Wait) repeat = false;
+    }
     // Process stop edges before a due frame. A release or toggle must not
     // start another iteration while the timer event is still queued.
     if (mTimer.isActive() && mNow() >= mNextTick) {
@@ -948,15 +955,9 @@ bool ModavdKeymap::input(int id, const QString& code, int mods, bool down,
         if (it != mPresses.cend()) return it->owner != Owner::Native;
         // Windows sets bit 30 on the second side's first WM_KEYDOWN because
         // VK_SHIFT, VK_CONTROL and VK_MENU describe both physical switches.
-        if (bit) {
-            if (!std::any_of(mPresses.cbegin(), mPresses.cend(), [bit](const Press& p) {
-                    return p.modifier == bit && p.owner == Owner::Modifier;
-                })) return false;
-        } else {
-            const int otherScan = modavdKeymapPairedScan(id);
-            const auto other = mPresses.constFind(otherScan);
-            if (!otherScan || other == mPresses.cend() || other->owner == Owner::Wait) return false;
-        }
+        if (!bit || !std::any_of(mPresses.cbegin(), mPresses.cend(), [bit](const Press& p) {
+                return p.modifier == bit && p.owner == Owner::Modifier;
+            })) return false;
     }
     if (mPresses.contains(id)) release(id, false);  // Key up went to another app.
     if (!inContent || !ready()) return false;
@@ -1136,7 +1137,8 @@ void ModavdKeymap::advanceSequence(int rule, qint64 now) {
     run->due = now + step.duration;
     if (step.point) {
         if (!beginContact(rule, *step.point, now)) {
-            mSequences.erase(run);
+            // Reporting a slot error can synchronously cancel the sequence.
+            mSequences.remove(rule);
             return;
         }
         mOutput.touch(Touch::Down, mContacts[rule].id, *step.point);
