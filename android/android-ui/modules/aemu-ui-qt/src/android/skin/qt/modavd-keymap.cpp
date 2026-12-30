@@ -1381,8 +1381,14 @@ void ModavdKeymap::advanceMacros(qint64 now, int* next) {
         const auto& plan = run->phase(macro);
         if (const int key = plan[run->frame].navigation) {
             cancelExcept(rule);
+            // Releasing a contact can clear a slot error and synchronously
+            // revoke capabilities, including this navigation run.
+            run = mMacros.find(rule);
+            if (run == mMacros.end() || run->order != order) continue;
             mOutput.key(key, true);
             mOutput.key(key, false);
+            run = mMacros.find(rule);
+            if (run == mMacros.end() || run->order != order) continue;
         }
         const auto& downs = plan[run->frame].downs;
         if (!roomFor(int(downs.size()))) {
