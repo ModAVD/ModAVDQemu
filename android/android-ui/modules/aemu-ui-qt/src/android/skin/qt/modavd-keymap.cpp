@@ -880,8 +880,12 @@ void ModavdKeymap::cancelExcept(int keep) {
     for (int rule : mMacros.keys())
         if (rule != keep) mMacros.remove(rule);
     mEarliestWheelDown.clear();
-    mScrollRule = -1;
-    mScrollRemainder = 0;
+    // Navigation may belong to the wheel gesture being dispatched. A real
+    // cancellation keeps no rule, including when it arrives inside a callback.
+    if (keep < 0 || keep != mScrollRule) {
+        mScrollRule = -1;
+        mScrollRemainder = 0;
+    }
     mScrollTaps.clear();
     const auto ids = mContacts.keys();
     for (int i : ids) end(i);
@@ -1166,9 +1170,9 @@ void ModavdKeymap::start(int rule, quint64 order, std::optional<QPoint> mousePos
         return;
     }
     if (r.action == Action::Back || r.action == Action::Home) {
-        cancelExcept(-1);
-        updateLoopState();
         const int key = r.action == Action::Home ? LINUX_KEY_HOME : LINUX_KEY_BACK;
+        cancelExcept(modavdWheelKey(r.code) ? rule : -1);
+        updateLoopState();
         mOutput.key(key, true);
         mOutput.key(key, false);
         return;
