@@ -1080,8 +1080,14 @@ void ToolWindow::createLeanTitleBar() {
     attachModavdKeymapEditor(mLeanTitleBar->keymapButton(), mEmulatorWindow);
     if (auto* stop = mLeanTitleBar->keymapStopButton()) {
         auto* window = mEmulatorWindow;
-        const auto update = [bar = mLeanTitleBar, window] {
+        const auto update = [bar = mLeanTitleBar, window, stop] {
             bar->setKeymapStopState(window->showKeymapStop(), window->keymapEmergencyStopped());
+            stop->setProperty("macroLooping", window->keymapLooping());
+            if (window->keymapLooping()) {
+                stop->setToolTip(window->keymapStatus());
+                stop->setAccessibleDescription(window->keymapStatus());
+            } else stop->setAccessibleDescription({});
+            stop->update();
         };
         connect(stop, &QPushButton::pressed, window, [window] {
             window->setKeymapEmergencyStopped(true);

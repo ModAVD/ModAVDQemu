@@ -317,6 +317,10 @@ class SaveProcess : public QProcess {
 
 }  // namespace
 
+bool canEditMacroControls() {
+    return canEditMacro() && nextContext.value("features").toArray().contains("macro.controls.v2");
+}
+
 bool canEditMacro(bool release) {
     return nextContext.value("maxSchemaVersion") == 2 &&
            (!release || nextContext.value("features").toArray().contains("macro.pressRelease.v2"));
@@ -386,6 +390,7 @@ QJsonObject windowCapabilities(bool hasKeyboard) {
             auto features = capabilities.value(operation).toArray();
             features.append("keymap.v2");
             features.append("macro.once.v2");
+            if (canEditMacroControls()) features.append("macro.controls.v2");
             if (nextContext.value("features").toArray().contains("extendedKeys.v1"))
                 features.append("extendedKeys.v1");
             if (nextContext.value("features").toArray().contains("swipeToCursor.v1"))

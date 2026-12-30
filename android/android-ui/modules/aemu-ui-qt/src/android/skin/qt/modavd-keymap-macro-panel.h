@@ -23,12 +23,13 @@ enum class PointEvent { Press, Move, Release, Cancel };
 
 class MacroPanel final : public QWidget {
 public:
-    MacroPanel(QWidget* parent, QJsonObject macro, bool release, QString trigger, bool shared);
+    MacroPanel(QWidget* parent, QJsonObject macro, bool release, QString trigger, bool shared, bool controls = false);
     std::function<void()> repaintCanvas;
     std::function<void()> cancel;
     std::function<void()> record;
     std::function<void(QJsonObject)> apply;
 
+    bool holdLoop() const { return mState.macro["mode"] == "holdLoop"; }
     void setTrigger(QJsonObject trigger, const QString& text);
     const QJsonObject& recordedTrigger() const { return mRecorded; }
     bool changed() const;
@@ -71,6 +72,7 @@ private:
     void seek(int ms);
     void showTime();
     void commit();
+    void configureRun();
     void commitFields();
     int duration(int count = -1) const;
     const QJsonObject mOriginal;
@@ -88,6 +90,8 @@ private:
     QTimer mTimer;
     QElapsedTimer mClock;
     QLineEdit* mName;
+    QPushButton* mRunMode = nullptr;
+    const bool mCanRelease;
     QPushButton *mKey, *mUndo, *mRedo, *mPress, *mRelease, *mPlay;
     QListWidget* mList;
     QLabel *mHint, *mTimeLabel, *mPositionLabel;

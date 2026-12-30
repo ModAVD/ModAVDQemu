@@ -8,6 +8,9 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -50,6 +53,8 @@ QJsonArray pair(QPointF p) { return {p.x(), p.y()}; }
 const QColor accent(248, 130, 112);
 
 QString operationName(const QJsonObject& step) {
+    if (step["op"] == "systemKey")
+        return step["key"] == "HOME" ? trText("Home", "主页") : trText("Back", "返回");
     for (const auto& op : operations)
         if (step["op"] == op.op) return trText(op.en, op.zh);
     return {};
@@ -198,8 +203,8 @@ protected:
 
 }  // namespace
 
-MacroPanel::MacroPanel(QWidget* parent, QJsonObject macro, bool release, QString trigger, bool shared)
-    : QWidget(parent), mOriginal(macro), mState{std::move(macro)} {
+MacroPanel::MacroPanel(QWidget* parent, QJsonObject macro, bool release, QString trigger, bool shared, bool controls)
+    : QWidget(parent), mOriginal(macro), mState{std::move(macro)}, mCanRelease(release) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 10, 12, 12);
     layout->setSpacing(8);
@@ -238,7 +243,7 @@ MacroPanel::MacroPanel(QWidget* parent, QJsonObject macro, bool release, QString
     mPress = button(phases, trText("On press", "按下时"), [switchTo] { switchTo("onPress"); });
     mRelease = button(phases, trText("On release", "松开时"), [switchTo] { switchTo("onRelease"); });
     for (auto* b : {mPress, mRelease}) b->setCheckable(true);
-    mRelease->setEnabled(release);
+    if (controls) mRunMode = button(phases, {}, [this] { configureRun(); });
     phases->addStretch();
     mUndo = button(phases, trText("Undo", "撤销"), [this] { restore(mPast, mFuture); });
     mRedo = button(phases, trText("Redo", "重做"), [this] { restore(mFuture, mPast); });
@@ -263,6 +268,11 @@ MacroPanel::MacroPanel(QWidget* parent, QJsonObject macro, bool release, QString
         } else {
             more->addAction(text, this, run);
         }
+    }
+    if (controls) {
+        more->addSeparator();
+        more->addAction(trText("Android Back", "安卓返回"), this, [this] { insert("BACK"); });
+        more->addAction(trText("Android Home", "安卓主页"), this, [this] { insert("HOME"); });
     }
     auto* extra = button(tools, trText("More", "更多"), [] {});
     extra->setMenu(more);
@@ -495,7 +505,9 @@ void MacroPanel::place(QString op) {
 
 void MacroPanel::insert(QString op, QPointF p) {
     QJsonObject step{{"op", op}};
-    if (op != "wait" && op != "releaseMacroTouches") step.insert("slot", 0);
+    const bool navigation = op == "BACK" || op == "HOME";
+    if (navigation) step = {{"op", "systemKey"}, {"key", op}};
+    else if (op != "wait" && op != "releaseMacroTouches") step.insert("slot", 0);
     for (const auto& item : operations)
         if (op == item.op && item.ms) step.insert("durationMs", item.ms);
     if (op == "swipe") {
@@ -506,7 +518,7 @@ void MacroPanel::insert(QString op, QPointF p) {
     }
     auto steps = mState.steps();
     steps.insert(mState.row + 1, step);
-    if (op == "wait" || op == "touchUp" || op == "releaseMacroTouches") {
+    if (navigation || op == "wait" || op == "touchUp" || op == "releaseMacroTouches") {
         replace(steps, mState.row + 1);
     } else {
         mDrag = Drag{mState, p, op == "swipe" ? "to" : "point", true};
@@ -552,6 +564,17 @@ void MacroPanel::refresh() {
     const QSignalBlocker block(mList);
     mPress->setChecked(mState.phase == "onPress");
     mRelease->setChecked(!mPress->isChecked());
+    const bool looping = mState.macro.contains("loopIntervalMs");
+    mRelease->setEnabled(mCanRelease && !looping && mState.macro["reentry"] != "restart");
+    if (mRunMode) {
+        const bool paired = !mState.macro["onRelease"].toArray().isEmpty();
+        mRunMode->setEnabled(!paired && mPress->isChecked());
+        mRunMode->setText(paired ? trText("Two phases", "两段宏") :
+                holdLoop() ? trText("Hold loop", "按住循环") :
+                looping ? trText("Toggle loop", "切换循环") :
+                mState.macro["reentry"] == "restart" ? trText("Restart", "重按重启") :
+                trText("Once", "单次"));
+    }
     mUndo->setEnabled(!mPast.isEmpty());
     mRedo->setEnabled(!mFuture.isEmpty());
     mList->clear();
@@ -655,6 +678,79 @@ void MacroPanel::showTime() {
     if (repaintCanvas) repaintCanvas();
 }
 
+void MacroPanel::configureRun() {
+    stop();
+    if (mDrag) return;
+    auto* dialog = new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(trText("Run macro", "宏运行方式"));
+    auto* form = new QFormLayout(dialog);
+    auto* mode = new QComboBox;
+    mode->addItem(trText("Once", "单次"), "once");
+    mode->addItem(trText("Hold to repeat", "按住循环"), "holdLoop");
+    mode->addItem(trText("Press again to stop", "切换循环"), "toggleLoop");
+    const auto initial = mState.macro;
+    mode->setCurrentIndex(std::max(0, mode->findData(initial["mode"].toString())));
+    form->addRow(trText("Mode", "运行方式"), mode);
+    auto* repeat = new QComboBox;
+    repeat->addItems({trText("Ignore", "忽略"), trText("Restart", "重新开始")});
+    repeat->setCurrentIndex(initial["reentry"] == "restart");
+    form->addRow(trText("On re-press", "运行中重按"), repeat);
+    auto* interval = new QSpinBox;
+    interval->setRange(20, 10000);
+    interval->setSuffix(" ms");
+    interval->setValue(initial["loopIntervalMs"].toInt(100));
+    form->addRow(trText("Between runs", "每轮间隔"), interval);
+    auto* limit = new QComboBox;
+    limit->addItems({trText("No limit", "不限制"), trText("Count", "按次数"), trText("Duration", "按时长")});
+    limit->setCurrentIndex(initial.contains("loopCount") ? 1 : initial.contains("loopDurationMs") ? 2 : 0);
+    form->addRow(trText("Stop after", "停止条件"), limit);
+    auto* count = new QSpinBox;
+    count->setRange(1, 10000);
+    count->setValue(initial["loopCount"].toInt(3));
+    form->addRow(trText("Runs", "循环次数"), count);
+    auto* length = new QSpinBox;
+    length->setRange(1, 86400000);
+    length->setSuffix(" ms");
+    length->setValue(initial["loopDurationMs"].toInt(10000));
+    form->addRow(trText("Total time", "总时长"), length);
+    const auto showFields = [=] {
+        const bool loop = mode->currentIndex() != 0;
+        form->setRowVisible(repeat, !loop);
+        form->setRowVisible(interval, loop);
+        form->setRowVisible(limit, loop);
+        form->setRowVisible(count, loop && limit->currentIndex() == 1);
+        form->setRowVisible(length, loop && limit->currentIndex() == 2);
+    };
+    connect(mode, &QComboBox::currentIndexChanged, dialog, showFields);
+    connect(limit, &QComboBox::currentIndexChanged, dialog, showFields);
+    showFields();
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    buttons->button(QDialogButtonBox::Ok)->setText(trText("OK", "确定"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(trText("Cancel", "取消"));
+    connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    form->addRow(buttons);
+    connect(dialog, &QDialog::accepted, this, [=] {
+        if (mDrag || initial != mState.macro) return;
+        auto updated = initial;
+        updated["mode"] = mode->currentData().toString();
+        updated["reentry"] = !mode->currentIndex() && repeat->currentIndex() ? "restart" : "ignore";
+        for (const auto* field : {"loopCount", "loopDurationMs", "loopIntervalMs"}) updated.remove(field);
+        if (mode->currentIndex()) {
+            updated["loopIntervalMs"] = interval->value();
+            if (limit->currentIndex() == 1) updated["loopCount"] = count->value();
+            if (limit->currentIndex() == 2) updated["loopDurationMs"] = length->value();
+        }
+        if (updated == initial) return;
+        remember(mState);
+        mState.macro = updated;
+        refresh();
+    });
+    dress(dialog);
+    dialog->open();
+}
+
 void MacroPanel::commit() {
     stop();
     if (mDrag) return;
@@ -666,10 +762,11 @@ void MacroPanel::commit() {
     macro.insert("name", name);
     const bool paired = !macro.value("onRelease").toArray().isEmpty();
     if (!paired) macro.remove("onRelease");
-    macro.insert("mode", paired ? "pressRelease" : "once");
+    if (!macro.contains("loopIntervalMs"))
+        macro.insert("mode", paired ? "pressRelease" : "once");
     if (!ModavdKeymap::validMacro(macro))
-        return warn(trText("Check touches, swipe endpoints, finger order and the 60 second limit.",
-                           "每段须有触摸动作。请检查滑动端点、指位顺序和 60 秒总时长限制。"));
+        return warn(trText("Check the steps and the 60 s limit. Release all fingers before Back or Home.",
+                           "请检查步骤和 60 秒时长限制。返回或主页前须松开全部指位。"));
     apply(macro);
 }
 

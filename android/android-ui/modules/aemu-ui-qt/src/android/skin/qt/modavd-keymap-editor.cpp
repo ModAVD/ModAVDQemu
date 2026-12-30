@@ -1512,7 +1512,8 @@ void KeymapEditor::openMacro(bool create) {
     auto binding = items.at(index).toObject();
     auto trigger = binding.value("trigger").toObject();
     auto* panel = new modavd::keymap::MacroPanel(this, macro, modavd::keymap::canEditMacro(true),
-            trigger.isEmpty() ? ui("Record binding", "录入按键") : triggerLabel(trigger), shared);
+            trigger.isEmpty() ? ui("Record binding", "录入按键") : triggerLabel(trigger), shared,
+            modavd::keymap::canEditMacroControls());
     mMacro = panel;
     mCanvas->macro = panel;
     panel->repaintCanvas = [this] {
@@ -1520,9 +1521,9 @@ void KeymapEditor::openMacro(bool create) {
     };
     panel->cancel = [this] { closeMacro(); };
     panel->record = [this, panel, index] {
-        const auto next = captureModavdKeymapTrigger(this, {}, false);
+        const auto next = captureModavdKeymapTrigger(this, {}, panel->holdLoop());
         if (next.isEmpty() || mMacro != panel) return;
-        if (next["type"] != "button")
+        if (next["type"] != "button" && !modavd::keymap::canEditMacroControls())
             return panel->warn(ui("Choose a regular button.", "请选择普通按键。"));
         auto existing = bindings();
         for (qsizetype i = 0; i < existing.size(); ++i) {
@@ -1534,7 +1535,17 @@ void KeymapEditor::openMacro(bool create) {
     };
     panel->apply = [this, panel, document, profile, items, index, binding, macro, shared]
                    (QJsonObject result) mutable {
-        const auto recorded = panel->recordedTrigger();
+        auto recorded = panel->recordedTrigger();
+        auto candidate = recorded.isEmpty() ? binding["trigger"].toObject() : recorded;
+        if (candidate["type"] == "modifier") {
+            if (result["mode"] == "pressRelease")
+                return panel->warn(ui("Use a regular button for a two-phase macro.", "两段宏请用普通按键。"));
+            candidate["mode"] = result["mode"] == "holdLoop" ? "immediateHold" : "isolatedTap";
+            for (qsizetype i = 0; i < items.size(); ++i)
+                if (i != index && conflicts(candidate, items.at(i).toObject()["trigger"].toObject()))
+                    return panel->warn(ui("This modifier conflicts with another binding.", "此修饰键与其他绑定冲突。"));
+            recorded = candidate;
+        }
         if (shared && macro == result) {
             // Changing just the key must not fork an otherwise untouched shared definition.
             auto existing = bindings();
@@ -1821,13 +1832,16 @@ void KeymapEditor::recordBinding() {
         }
         trigger.insert(direction.field, code);
     } else {
-        trigger = captureModavdKeymapTrigger(this, {}, action.value("type") == "hold");
+        const bool isMacro = action.value("type") == "macroRef";
+        const auto mode = isMacro ? referencedMacro(action).value("mode").toString() : QString();
+        trigger = captureModavdKeymapTrigger(this, {}, action.value("type") == "hold" || mode == "holdLoop");
         if (action.value("type") == "guestKey" && !trigger.isEmpty() && !modavdKeymapGuestKeyTrigger(trigger)) {
             mNotice->setText(ui("Choose a letter, digit, or Space without modifiers.",
                                 "请选择单独的字母键、数字键或空格键。"));
             return;
         }
-        if ((action.value("type") == "sequence" || action.value("type") == "macroRef" ||
+        if ((action.value("type") == "sequence" ||
+             (isMacro && (!modavd::keymap::canEditMacroControls() || mode == "pressRelease")) ||
              action.value("type") == "swipeToCursor") && trigger.value("type") == "modifier") {
             mNotice->setText(ui("Choose a regular button for this action.", "请为此动作选择普通按键。"));
             return;

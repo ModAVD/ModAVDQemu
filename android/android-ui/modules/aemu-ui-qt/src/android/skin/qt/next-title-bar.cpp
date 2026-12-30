@@ -125,6 +125,10 @@ protected:
             if (lit) {
                 painter.drawRoundedRect(patch, 8, 8);
             }
+            if (property("macroLooping").toBool()) {
+                painter.setBrush(colors.accentText);
+                painter.drawEllipse(QPointF(patch.right() - 5, patch.top() + 5), 3, 3);
+            }
             const qreal left = mNamed ? 7 : 8;
             next_ui::drawIcon(painter, icon,
                               QRectF(left, (height() - 18) / 2.0, 18, 18),

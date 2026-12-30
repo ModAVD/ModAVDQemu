@@ -18,6 +18,12 @@
 
 std::optional<int> modavdKeymapSequenceRemainingMs(const QJsonObject& action);
 QString modavdKeymapCodeForScan(int scan);
+// Windows may mark the other physical switch for a shared VK as a repeat.
+inline int modavdKeymapPairedScan(int scan) {
+    const int base = scan & ~0x100;
+    return base == 0x1c || (base >= 0x47 && base <= 0x53 &&
+           base != 0x4a && base != 0x4c && base != 0x4e) ? scan ^ 0x100 : 0;
+}
 QString modavdExtendedKeyLabel(const QString& code);
 bool modavdExtendedKey(const QString& code);
 bool modavdReservedKey(const QString& code, bool control, bool alt, bool shift);
@@ -58,6 +64,7 @@ public:
     bool showEmergencyStop() const {
         return mOutput.snapshot && (mEmergencyStopped || mDocument["enabled"].toBool());
     }
+    bool looping() const { return mLooping; }
     bool emergencyStopped() const { return mEmergencyStopped; }
     void setEmergencyStopped(bool stopped);
     void setTextMode(bool textMode);
@@ -92,6 +99,7 @@ private:
         qint64 due = 0;
     };
     struct MacroFrame {
+        int navigation = 0;
         int at = 0;
         QVector<std::pair<int, QPointF>> moves, downs;
         QVector<int> ups;
@@ -99,12 +107,17 @@ private:
     using MacroPhase = QVector<MacroFrame>;
     struct MacroPlan {
         MacroPhase press, release;
+        bool holdLoop = false, toggleLoop = false, restart = false, navigation = false;
+        int interval = 0, count = 0, duration = 0;
+        bool needsControls() const { return interval || restart || navigation; }
     };
     struct MacroRun {
         int frame = 0;
         qint64 start = 0, due = 0;
         quint64 order = 0;
         bool releasing = false;
+        int completed = 0;
+        qint64 deadline = 0;
         const MacroPhase& phase(const MacroPlan& plan) const {
             return releasing ? plan.release : plan.press;
         }
@@ -159,6 +172,8 @@ private:
     bool supportsCurrentActions() const;
     bool roomFor(int count) const;
     void stopMacro(int rule);
+    void cancelExcept(int rule);
+    void updateLoopState();
     void advanceMacros(qint64 now, int* next);
     bool ready() const;
     int match(const QString& code, int mods, int* direction) const;
@@ -193,6 +208,8 @@ private:
     bool mSupportsMacros = false;
     bool mSupportsRelease = false;
     bool mNeedsRelease = false;
+    bool mSupportsControls = false, mNeedsControls = false;
+    bool mLooping = false;
     bool mSupportsCursor = false, mNeedsCursor = false;
     bool mSupportsExtendedKeys = false, mNeedsExtendedKeys = false;
     QHash<int, qint64> mEarliestWheelDown;

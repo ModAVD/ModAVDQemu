@@ -426,6 +426,7 @@ public:
     void setKeymapPaused(bool paused);
     bool showKeymapStop() const;
     bool keymapEmergencyStopped() const;
+    bool keymapLooping() const;
     void setKeymapEmergencyStopped(bool stopped);
     void returnToGameControls();
     bool reloadKeymap(const QJsonObject& saved);

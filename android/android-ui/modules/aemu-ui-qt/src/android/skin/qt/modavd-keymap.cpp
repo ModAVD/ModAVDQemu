@@ -265,26 +265,49 @@ bool ModavdKeymap::validMacro(const QJsonObject& macro) {
     return compileMacro(macro, &plan);
 }
 
-// A v2 macro is an immutable, non-reentrant plan. All edges in one frame
+// Each binding runs at most one instance of an immutable plan. All edges in one frame
 // share a deadline. Logical slots belong to the run, never to the guest.
 bool ModavdKeymap::compileMacro(const QJsonObject& macro, MacroPlan* plan) {
     const bool paired = macro["mode"] == "pressRelease";
     const auto press = macro["onPress"].toArray();
     const auto release = macro["onRelease"].toArray();
-    if (macro.size() != (paired ? 7 : 6) || (!paired && macro["mode"] != "once") ||
-        macro["reentry"] != "ignore" || macro["name"].toString().trimmed().isEmpty() ||
+    plan->holdLoop = macro["mode"] == "holdLoop";
+    plan->toggleLoop = macro["mode"] == "toggleLoop";
+    plan->restart = macro["reentry"] == "restart" && macro["mode"] == "once";
+    int fields = paired ? 7 : 6;
+    if (plan->holdLoop || plan->toggleLoop) {
+        plan->interval = macro["loopIntervalMs"].toInt();
+        if (plan->interval < 20 || plan->interval > 10000) return false;
+        ++fields;
+        if (macro.contains("loopCount")) {
+            plan->count = macro["loopCount"].toInt();
+            if (plan->count < 1 || plan->count > 10000) return false;
+            ++fields;
+        } else if (macro.contains("loopDurationMs")) {
+            plan->duration = macro["loopDurationMs"].toInt();
+            if (plan->duration < 1 || plan->duration > 86400000) return false;
+            ++fields;
+        }
+    } else if (!paired && macro["mode"] != "once") return false;
+    if (macro.size() != fields || macro.contains("onRelease") != paired ||
+        macro["id"].toString().isEmpty() || !macro["viewport"].isObject() ||
+        (!plan->restart && macro["reentry"] != "ignore") || macro["name"].toString().trimmed().isEmpty() ||
         press.isEmpty() || (paired && release.isEmpty()) || press.size() + release.size() > 256 ||
         !compilePhase(press, paired, &plan->press))
         return false;
-    return !paired || (compilePhase(release, false, &plan->release) &&
-                       plan->press.last().at + plan->release.last().at <= 60000);
+    if (paired && (!compilePhase(release, false, &plan->release) ||
+                   plan->press.last().at + plan->release.last().at > 60000)) return false;
+    const auto nav = [](const MacroFrame& frame) { return frame.navigation != 0; };
+    plan->navigation = std::any_of(plan->press.cbegin(), plan->press.cend(), nav) ||
+                       std::any_of(plan->release.cbegin(), plan->release.cend(), nav);
+    return true;
 }
 
 bool ModavdKeymap::compilePhase(const QJsonArray& steps, bool allowHeld, MacroPhase* plan) {
     std::array<int, 8> held;
     held.fill(-1);
     int at = 0;
-    bool touched = false;
+    bool hasAction = false;
     plan->append(MacroFrame{});
     auto wait = [&](int ms) {
         at += ms;
@@ -306,6 +329,15 @@ bool ModavdKeymap::compilePhase(const QJsonArray& steps, bool allowHeld, MacroPh
         if (op == "wait") {
             if (step.size() != 2) return false;
             wait(ms);
+            continue;
+        }
+        if (op == "systemKey") {
+            if (step.size() != 2 || (step["key"] != "BACK" && step["key"] != "HOME") ||
+                std::any_of(held.begin(), held.end(), [](int start) { return start >= 0; })) return false;
+            plan->last().navigation = step["key"] == "HOME" ? LINUX_KEY_HOME : LINUX_KEY_BACK;
+            hasAction = true;
+            // Separate subsequent commands from the navigation event, even without a wait.
+            wait(0);
             continue;
         }
         if (op == "releaseMacroTouches") {
@@ -339,7 +371,7 @@ bool ModavdKeymap::compilePhase(const QJsonArray& steps, bool allowHeld, MacroPh
         }
         if ((!timed && op != "touchDown") || held[slot] >= 0) return false;
         held[slot] = at;
-        touched = true;
+        hasAction = true;
         plan->last().downs.append(std::make_pair(slot, from));
         if (!timed) continue;
         if (op == "swipe") {
@@ -352,7 +384,7 @@ bool ModavdKeymap::compilePhase(const QJsonArray& steps, bool allowHeld, MacroPh
         } else wait(ms);
         if (!up(slot)) return false;
     }
-    return touched && (allowHeld ||
+    return hasAction && (allowHeld ||
             std::all_of(held.begin(), held.end(), [](int start) { return start < 0; }));
 }
 
@@ -386,7 +418,7 @@ bool ModavdKeymap::parseRules(const QJsonObject& p, const QJsonArray& macros, QV
         } else if (type == "macroRef") {
             const QString macroId = a["macroId"].toString();
             const auto macro = library.value(macroId);
-            if (trigger != "button" || a.size() != 2 || macro.isEmpty() ||
+            if ((trigger != "button" && trigger != "modifier") || a.size() != 2 || macro.isEmpty() ||
                 macro["viewport"].toObject() != viewport) return false;
             if (!compiled.contains(macroId) && !compileMacro(macro, &compiled[macroId])) return false;
             r.action = Action::Macro;
@@ -462,7 +494,8 @@ bool ModavdKeymap::parseRules(const QJsonObject& p, const QJsonArray& macros, QV
             if (!r.modifier) return false;
             r.immediate = t["mode"] == "immediateHold";
             if (!r.immediate && t["mode"] != "isolatedTap") return false;
-            if (r.immediate != (r.action == Action::Hold)) return false;
+            if (!r.macro.release.isEmpty() ||
+                r.immediate != (r.action == Action::Hold || r.macro.holdLoop)) return false;
             if (r.immediate) immediateMods |= r.modifier;
             codes.append(r.code);
         } else return false;
@@ -597,8 +630,10 @@ bool ModavdKeymap::applyDocument(const QJsonObject& doc) {
     mRequiredGuestKeys.clear();
     mNeedsCursor = false;
     mNeedsExtendedKeys = false;
+    mNeedsControls = false;
     for (const auto& r : mRules) {
         mNeedsCursor |= r.toCursor;
+        mNeedsControls |= r.macro.needsControls() || (r.modifier && r.action == Action::Macro);
         mNeedsExtendedKeys |= modavdExtendedKey(r.code) ||
                 std::any_of(r.directions.cbegin(), r.directions.cend(), modavdExtendedKey);
         mDeferredModifiers |= r.modifier | r.mods;
@@ -614,6 +649,7 @@ bool ModavdKeymap::compatible() const {
 }
 
 bool ModavdKeymap::supportsCurrentActions() const {
+    if (mNeedsControls && !mSupportsControls) return false;
     if (mNeedsExtendedKeys && !mSupportsExtendedKeys) return false;
     if (mNeedsCursor && !mSupportsCursor) return false;
     return mDocument["schemaVersion"] != 2 ||
@@ -668,6 +704,7 @@ QString ModavdKeymap::status(bool zh) const {
     if (mTextMode) return zh ? QStringLiteral("文字输入") : "Text input";
     if (mError == "late") return zh ? QStringLiteral("宏因延迟过大而停止") : "Macro stopped after a delay";
     if (mError == "slots") return zh ? QStringLiteral("触点已满") : "No free touch point";
+    if (mLooping) return zh ? QStringLiteral("宏循环中，点击急停可停止全部映射") : "Macro looping. Stop to cancel all mappings.";
     return zh ? QStringLiteral("已生效 · %1（版本 %2）").arg(mProfile["name"].toString()).arg(mDocument["revision"].toInteger())
               : QStringLiteral("Active · %1 (revision %2)").arg(mProfile["name"].toString()).arg(mDocument["revision"].toInteger());
 }
@@ -685,13 +722,15 @@ void ModavdKeymap::setCapabilities(const QJsonObject& capabilities) {
     const auto execute = capabilities["execute"].toArray();
     const bool macros = mOutput.snapshot && capabilities["protocol"] == 1 &&
                         execute.contains("keymap.v2") && execute.contains("macro.once.v2");
+    const bool controls = macros && execute.contains("macro.controls.v2");
     const bool release = macros && execute.contains("macro.pressRelease.v2");
     const bool cursor = mOutput.snapshot && mOutput.cursorTarget && capabilities["protocol"] == 1 &&
                         execute.contains("keymap.v1") && execute.contains("swipeToCursor.v1");
     const bool extended = mOutput.snapshot && capabilities["protocol"] == 1 &&
                           execute.contains("keymap.v1") && execute.contains("extendedKeys.v1");
-    if (mSupportsExtendedKeys == extended && mAvailableGuestKeys == available && macros == mSupportsMacros &&
+    if (mSupportsControls == controls && mSupportsExtendedKeys == extended && mAvailableGuestKeys == available && macros == mSupportsMacros &&
         release == mSupportsRelease && cursor == mSupportsCursor) return;
+    mSupportsControls = controls;
     mSupportsExtendedKeys = extended;
     mSupportsCursor = cursor;
     mSupportsMacros = macros;
@@ -780,13 +819,26 @@ void ModavdKeymap::inputLost() {
 }
 
 void ModavdKeymap::cancel() {
+    cancelExcept(-1);
+    updateLoopState();
+}
+
+// A navigation step releases other mapped inputs just like a standalone
+// Back/Home binding, but the initiating press still owns its release.
+void ModavdKeymap::cancelExcept(int keep) {
     for (int key : mGuestKeyHolds.keys()) releaseGuestKey(key);
     mSequences.clear();
-    mMacros.clear();
+    for (int rule : mMacros.keys())
+        if (rule != keep) mMacros.remove(rule);
     mEarliestWheelDown.clear();
     const auto ids = mContacts.keys();
     for (int i : ids) end(i);
     for (auto it = mPresses.begin(); it != mPresses.end();) {
+        if (keep >= 0 && (it->rule == keep ||
+            (it->owner == Owner::Modifier && (mRules[keep].mods & it->modifier)))) {
+            ++it;
+            continue;
+        }
         if (it->owner == Owner::Native) {
             it = mPresses.erase(it);
             continue;
@@ -854,8 +906,26 @@ bool ModavdKeymap::input(int id, const QString& code, int mods, bool down,
                          bool repeat, bool inContent, bool reserved, bool otherHeld,
                          std::optional<QPoint> mousePosition) {
     // A physical re-press can arrive before the timer event for an expired UP.
-    if (mTimer.isActive() && mNow() >= mNextTick) tick();
     const int bit = modifier(code);
+    // Process stop edges before a due frame. A release or toggle must not
+    // start another iteration while the timer event is still queued.
+    if (mTimer.isActive() && mNow() >= mNextTick) {
+        bool stopping = false;
+        for (auto it = mMacros.cbegin(); it != mMacros.cend(); ++it) {
+            const auto& r = mRules[it.key()];
+            if (!down && r.macro.holdLoop &&
+                (mPresses.value(id).rule == it.key() || (r.mods & bit && !(mods & bit)))) {
+                stopping = true;
+                break;
+            }
+            if (r.macro.toggleLoop && r.code == code &&
+                ((down && !repeat && !bit) || (!down && bit))) {
+                stopping = true;
+                break;
+            }
+        }
+        if (!stopping) tick();
+    }
     if (!down) {
         const bool consumed = release(id, !(mods & bit));
         // The modifier can have gone down before this window received focus.
@@ -863,12 +933,14 @@ bool ModavdKeymap::input(int id, const QString& code, int mods, bool down,
         if (bit && !(mods & bit)) {
             for (auto& held : mPresses) {
                 if (held.owner == Owner::Action && (mRules[held.rule].mods & bit) &&
-                    mRules[held.rule].action == Action::Hold) {
-                    end(held.rule);
+                    (mRules[held.rule].action == Action::Hold || mRules[held.rule].macro.holdLoop)) {
+                    if (mRules[held.rule].macro.holdLoop) stopMacro(held.rule);
+                    else end(held.rule);
                     held.owner = Owner::Wait;
                 }
             }
         }
+        updateLoopState();
         return consumed;
     }
     if (repeat) {
@@ -876,9 +948,15 @@ bool ModavdKeymap::input(int id, const QString& code, int mods, bool down,
         if (it != mPresses.cend()) return it->owner != Owner::Native;
         // Windows sets bit 30 on the second side's first WM_KEYDOWN because
         // VK_SHIFT, VK_CONTROL and VK_MENU describe both physical switches.
-        if (!bit || !std::any_of(mPresses.cbegin(), mPresses.cend(), [bit](const Press& p) {
-                return p.modifier == bit && p.owner == Owner::Modifier;
-            })) return false;
+        if (bit) {
+            if (!std::any_of(mPresses.cbegin(), mPresses.cend(), [bit](const Press& p) {
+                    return p.modifier == bit && p.owner == Owner::Modifier;
+                })) return false;
+        } else {
+            const int otherScan = modavdKeymapPairedScan(id);
+            const auto other = mPresses.constFind(otherScan);
+            if (!otherScan || other == mPresses.cend() || other->owner == Owner::Wait) return false;
+        }
     }
     if (mPresses.contains(id)) release(id, false);  // Key up went to another app.
     if (!inContent || !ready()) return false;
@@ -912,7 +990,7 @@ bool ModavdKeymap::input(int id, const QString& code, int mods, bool down,
         p.isolated = sameModifierDown ? siblingIsolated : alone;
         mPresses[id] = p;
         if (p.rule >= 0 && mRules[p.rule].immediate) {
-            if (!sameModifierDown) start(p.rule);
+            if (!sameModifierDown) start(p.rule, p.order);
         } else if (nativeHeld) {
             prepareNativeInput();
         }
@@ -952,13 +1030,16 @@ bool ModavdKeymap::release(int id, bool complete) {
             if (other.owner == Owner::Modifier && other.modifier == p.modifier)
                 last = false;
         if (last && p.rule >= 0) {
-            if (mRules[p.rule].immediate) end(p.rule);
-            else if (p.isolated && complete) start(p.rule);
+            if (mRules[p.rule].macro.holdLoop) stopMacro(p.rule);
+            else if (mRules[p.rule].immediate) end(p.rule);
+            else if (p.isolated && complete) start(p.rule, p.order);
         } else if (last && p.rule < 0 && !p.guestDown && p.isolated && complete) {
             mOutput.key(modifierKey(id), true);
             mOutput.key(modifierKey(id), false);
         }
         if (!last) return true;
+    } else if (mRules[p.rule].macro.holdLoop) {
+        stopMacro(p.rule);
     } else if (!mRules[p.rule].macro.release.isEmpty()) {
         // Only the physical press that started the run may trigger its
         // release phase. Stale, ignored and canceled presses have no tail.
@@ -994,11 +1075,20 @@ void ModavdKeymap::start(int rule, quint64 order, std::optional<QPoint> mousePos
         return;
     }
     if (r.action == Action::Macro) {
-        if (mMacros.contains(rule)) return;
+        if (mMacros.contains(rule)) {
+            if (!r.macro.toggleLoop && !r.macro.restart) return;
+            stopMacro(rule);
+            if (r.macro.toggleLoop) {
+                updateLoopState();
+                return;
+            }
+        }
         if (mError == "late" || mError == "slots") setError({});
         if (!ready()) return;  // Reporting the change can revoke capabilities.
         const auto now = mNow();
-        mMacros.insert(rule, MacroRun{0, now, now, order});
+        MacroRun run{0, now, now, order};
+        if (r.macro.duration) run.deadline = now + r.macro.duration;
+        mMacros.insert(rule, run);
         tick();
         return;
     }
@@ -1230,6 +1320,15 @@ bool ModavdKeymap::roomFor(int count) const {
     return mContacts.size() + mNative.count() + count <= 8;
 }
 
+void ModavdKeymap::updateLoopState() {
+    bool looping = false;
+    for (auto it = mMacros.cbegin(); it != mMacros.cend(); ++it)
+        if (mRules[it.key()].macro.interval) { looping = true; break; }
+    if (mLooping == looping) return;
+    mLooping = looping;
+    mOutput.changed();
+}
+
 void ModavdKeymap::stopMacro(int rule) {
     mMacros.remove(rule);
     for (int slot = 0; slot < 8; ++slot) end(macroOwner(rule, slot));
@@ -1243,6 +1342,10 @@ void ModavdKeymap::advanceMacros(qint64 now, int* next) {
         const auto it = mMacros.constFind(rule);
         if (it == mMacros.cend()) continue;
         const auto run = it.value();
+        if (run.deadline && now >= run.deadline) {
+            stopMacro(rule);
+            continue;
+        }
         const auto& phase = run.phase(mRules.at(rule).macro);
         // A completed press phase waits for a genuine release without
         // arming a timer, even if its last frame left contacts held.
@@ -1272,6 +1375,11 @@ void ModavdKeymap::advanceMacros(qint64 now, int* next) {
         if (run == mMacros.end() || run->order != order) continue;
         const auto& macro = mRules[rule].macro;
         const auto& plan = run->phase(macro);
+        if (const int key = plan[run->frame].navigation) {
+            cancelExcept(rule);
+            mOutput.key(key, true);
+            mOutput.key(key, false);
+        }
         const auto& downs = plan[run->frame].downs;
         if (!roomFor(int(downs.size()))) {
             stopMacro(rule);
@@ -1290,10 +1398,17 @@ void ModavdKeymap::advanceMacros(qint64 now, int* next) {
         run = mMacros.find(rule);
         if (run == mMacros.end() || run->order != order) continue;
         if (++run->frame == plan.size()) {
-            if (run->releasing || macro.release.isEmpty()) mMacros.erase(run);
-            continue;
+            if (!macro.interval || (macro.count && ++run->completed >= macro.count)) {
+                if (run->releasing || macro.release.isEmpty()) mMacros.erase(run);
+                continue;
+            }
+            // No catch-up bursts. The interval starts at the actual last release.
+            run->frame = 0;
+            run->start = run->due = now + macro.interval;
+        } else {
+            run->due = std::max(now + 1, run->start + plan[run->frame].at);
         }
-        run->due = std::max(now + 1, run->start + plan[run->frame].at);
+        if (run->deadline) run->due = std::min(run->due, run->deadline);
         *next = std::min(*next, int(run->due - now));
     }
 }
@@ -1355,4 +1470,5 @@ void ModavdKeymap::tick() {
         mNextTick = now + next;
         mTimer.start(next);
     } else mTimer.stop();
+    updateLoopState();
 }

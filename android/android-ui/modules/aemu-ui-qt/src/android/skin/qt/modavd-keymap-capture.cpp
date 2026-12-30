@@ -105,7 +105,8 @@ class KeyCaptureDialog : public QDialog {
     void keyPressEvent(QKeyEvent* event) override {
         event->accept();
         const int scan = event->nativeScanCode();
-        if (!scan || event->isAutoRepeat() || mDown.contains(scan)) {
+        if (!scan || mDown.contains(scan) ||
+            (event->isAutoRepeat() && !mDown.contains(modavdKeymapPairedScan(scan)))) {
             return;
         }
         mDown.insert(scan);

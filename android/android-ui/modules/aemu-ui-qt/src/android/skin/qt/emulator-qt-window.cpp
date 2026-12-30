@@ -5379,6 +5379,10 @@ bool EmulatorQtWindow::showKeymapStop() const {
     return mKeymap && mKeymap->showEmergencyStop();
 }
 
+bool EmulatorQtWindow::keymapLooping() const {
+    return mKeymap && mKeymap->looping();
+}
+
 bool EmulatorQtWindow::keymapEmergencyStopped() const {
     return mKeymap && mKeymap->emergencyStopped();
 }

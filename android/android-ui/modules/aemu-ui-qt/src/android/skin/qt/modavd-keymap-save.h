@@ -25,6 +25,7 @@ constexpr qint64 kMaxDocumentBytes = 8 * 1024 * 1024;
 
 bool hasEditorContext();
 bool canEditMacro(bool release = false);
+bool canEditMacroControls();
 bool canEditSwipeToCursor();
 bool canEditExtendedKeys();
 bool canEditGuestKey(const QString& key);
