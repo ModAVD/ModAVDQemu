@@ -949,8 +949,8 @@ bool ModavdKeymap::input(int id, const QString& code, int mods, bool down,
         const auto other = mPresses.constFind(otherScan);
         if (otherScan && other != mPresses.cend() && other->owner != Owner::Wait) repeat = false;
     }
-    // Process stop edges before a due frame. A release or toggle must not
-    // start another iteration while the timer event is still queued.
+    // A release, toggle or restart can cancel a frame whose timer is
+    // already queued. Let the physical input take effect first.
     if (mTimer.isActive() && mNow() >= mNextTick) {
         bool stopping = false;
         for (auto it = mMacros.cbegin(); it != mMacros.cend(); ++it) {
@@ -960,8 +960,11 @@ bool ModavdKeymap::input(int id, const QString& code, int mods, bool down,
                 stopping = true;
                 break;
             }
-            if (r.macro.toggleLoop && r.code == code &&
-                ((down && !repeat && !bit) || (!down && bit))) {
+            if ((!r.macro.toggleLoop && !r.macro.restart) || r.code != code) continue;
+            int direction = -1;
+            if ((down && !repeat && !bit && inContent && !reserved &&
+                 match(code, mods, &direction) == it.key()) ||
+                (!down && bit && mPresses.value(id).rule == it.key())) {
                 stopping = true;
                 break;
             }
