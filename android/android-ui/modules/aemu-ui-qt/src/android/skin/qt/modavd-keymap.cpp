@@ -1125,6 +1125,8 @@ void ModavdKeymap::start(int rule, quint64 order, std::optional<QPoint> mousePos
 
 void ModavdKeymap::advanceSequence(int rule, qint64 now) {
     auto run = mSequences.find(rule);
+    // A Back or Home macro step can cancel sequences already due this tick.
+    if (run == mSequences.end()) return;
     const auto& steps = mRules[rule].steps;
     if (run->nextStep == steps.size()) {
         mSequences.erase(run);
