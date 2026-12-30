@@ -1396,7 +1396,11 @@ EmulatorQtWindow::~EmulatorQtWindow() {
 }
 
 void EmulatorQtWindow::focusOutEvent(QFocusEvent* event) {
-    if (mKeymap) mKeymap->inputLost();
+    if (mKeymap) {
+        const auto* bar = mToolWindow ? mToolWindow->leanTitleBar() : nullptr;
+        const auto* focus = QApplication::focusWidget();
+        mKeymap->inputLost(isActiveWindow() && bar && focus && bar->isAncestorOf(focus));
+    }
     for (auto& key : mHeldModifiers) {
         SkinEvent skin_event = createSkinEvent(kEventKeyUp);
         skin_event.u.key.keycode = key;

@@ -867,14 +867,18 @@ Qt::MouseButtons ModavdKeymap::nativeButtons(Qt::MouseButtons buttons) const {
     return buttons;
 }
 
-void ModavdKeymap::inputLost() {
+void ModavdKeymap::inputLost(bool toTitleBar) {
     if (mRecording.playing()) mRecording.stop(ModavdRecording::StopReason::InputLost);
     cancelNativeTouches();
     if (mNative.pen(Touch::Up, false)) {
         if (mGuestRunning) mOutput.nativePenUp();
         else mPendingPenUp = true;
     }
-    cancel();
+    // Keyboard navigation to Pause/Finish must release owned inputs without
+    // ending capture. Window deactivation still cancels the recording.
+    if (!toTitleBar) mRecording.stop();
+    cancelExcept(-1);
+    updateLoopState();
 }
 
 void ModavdKeymap::cancel() {
