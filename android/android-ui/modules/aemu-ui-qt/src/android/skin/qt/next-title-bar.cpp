@@ -21,6 +21,7 @@
 #include <QPainterPath>
 #include <QSet>
 #include <QShortcut>
+#include <QTimer>
 #include <QWindow>
 
 #include <algorithm>
@@ -501,6 +502,7 @@ void NextTitleBar::setRecordingState(bool active, bool playing, bool paused, int
     if (!mRecordingFinish || (!active && !mRecordingActive)) return;
     mRecordingActive = active;
     if (active) {
+        mPendingRecordingNotice.clear();
         mRecordingPause->setProperty(kIconProperty, paused ? "record_resume" : "record_pause");
         mRecordingPause->setAccessibleName(paused ? leanText("Resume", "继续") : leanText("Pause", "暂停"));
         mRecordingPause->update();
@@ -521,6 +523,18 @@ void NextTitleBar::setRotating(bool rotating) {
     mRotating = rotating;
     mMore->setBusy(rotating);
     refreshPanel();
+}
+
+void NextTitleBar::showRecordingNotice(const QString& text) {
+    // Input is released before showMinimized() changes the window state.
+    // Wait for that transition before starting the notice's four seconds.
+    mPendingRecordingNotice = text;
+    QTimer::singleShot(0, this, &NextTitleBar::flushRecordingNotice);
+}
+
+void NextTitleBar::flushRecordingNotice() {
+    if (mPendingRecordingNotice.isEmpty() || !mWindow->isVisible() || mWindow->isMinimized()) return;
+    showNotice(std::exchange(mPendingRecordingNotice, QString{}));
 }
 
 bool NextTitleBar::showNotice(const QString& text) {
@@ -1196,6 +1210,10 @@ bool NextTitleBar::moveFocus(QPushButton* from, const QKeyEvent* key) {
 bool NextTitleBar::eventFilter(QObject* watched, QEvent* event) {
     if (watched == mWindow) {
         switch (event->type()) {
+            case QEvent::Show:
+            case QEvent::WindowStateChange:
+                flushRecordingNotice();
+                break;
             case QEvent::Resize:
                 closePanel();
                 // A portrait window is laid out in another way.

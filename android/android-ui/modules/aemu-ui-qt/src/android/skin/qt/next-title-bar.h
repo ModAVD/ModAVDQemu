@@ -45,6 +45,7 @@ public:
     void setNavigationShown(bool back, bool home) override;
     void setKeymapStopState(bool visible, bool stopped) override;
     void setRecordingState(bool active, bool playing, bool paused, int seconds, int count);
+    void showRecordingNotice(const QString& text);
     void setRotating(bool rotating) override;
     bool showNotice(const QString& text) override;
     void showHintNotice(const QString& text, const QString& icon);
@@ -111,6 +112,7 @@ private:
     void openPanel(Shown what, QPushButton* anchor);
     void showAnchorOpen(bool open);
     void placeNotice();
+    void flushRecordingNotice();
     void fillPanel();
     // After a change of what the open panel shows.
     void refreshPanel();
@@ -135,6 +137,7 @@ private:
     bool mHasBack = true;
     bool mHasHome = true;
     bool mRecordingActive = false;
+    QString mPendingRecordingNotice;
     bool mStopShown = false;
 
     // The instance's own tab, or the one tab that lists the apps.
