@@ -5099,7 +5099,7 @@ bool EmulatorQtWindow::hostImeKeyPress(const QKeyEvent& event) {
         mHostImeReleaseAfterPress = true;
     }
     if (hasNative && native.deferred) {
-        hostImeForwardNativeKey(native.forwardScancode);
+        forwardNativeKey(native.forwardScancode, newPress);
     }
     return false;
 }
@@ -5276,9 +5276,8 @@ bool EmulatorQtWindow::hostImeTakeNativeKey(const QKeyEvent& event,
     return false;
 }
 
-// Sends a WM_KEYDOWN the native event filter left to the key event, the way
-// the filter forwards keys.
-void EmulatorQtWindow::hostImeForwardNativeKey(quint32 scancode) {
+// Both immediate and IME-deferred WM_KEYDOWNs use the same forwarding path.
+void EmulatorQtWindow::forwardNativeKey(quint32 scancode, bool newPress) {
     if (!getConsoleAgents()->settings->use_keycode_forwarding()) {
         return;
     }
@@ -5289,6 +5288,13 @@ void EmulatorQtWindow::hostImeForwardNativeKey(quint32 scancode) {
     std::optional<SkinEvent> maybeEvent =
             NativeKeyboardEventHandler::getInstance()->handleKeyEvent(keyEv);
     if (maybeEvent.has_value()) {
+        // Only the forwarded keycode path sends this text event as an Evdev
+        // Escape. Other text events and key repeats are not navigation steps.
+        if (newPress && mKeymap && maybeEvent->type == kEventTextInput &&
+            maybeEvent->u.text.keycode == LINUX_KEY_ESC && keymapGuestKeyIsBack() &&
+            !feature_is_enabled(kFeature_QtRawKeyboardInput)) {
+            mKeymap->recording().navigation("BACK");
+        }
         queueSkinEvent(std::move(maybeEvent.value()));
     }
 }
@@ -6049,7 +6055,7 @@ void EmulatorQtWindow::wheelEvent(QWheelEvent* event) {
 #ifdef _WIN32
             (!mFishtankView || mFishtankView->contains(pos)) &&
 #endif
-            mKeymap->wheelInput(event->angleDelta().y(), mods, pos)) {
+            mKeymap->wheelInput(modavdWheelDelta(event->angleDelta(), state), mods, pos)) {
             event->accept();
             return;
         }

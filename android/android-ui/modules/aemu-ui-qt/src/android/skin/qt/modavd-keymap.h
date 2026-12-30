@@ -28,6 +28,15 @@ inline int modavdKeymapPairedScan(int scan) {
 QString modavdExtendedKeyLabel(const QString& code);
 bool modavdExtendedKey(const QString& code);
 bool modavdWheelKey(const QString& code);
+inline int modavdWheelDelta(QPoint angle, Qt::KeyboardModifiers modifiers) {
+#ifdef _WIN32
+    // Qt on Windows puts Alt + vertical wheel on the horizontal axis.
+    if (!angle.y() && modifiers.testFlag(Qt::AltModifier)) return angle.x();
+#else
+    Q_UNUSED(modifiers);
+#endif
+    return angle.y();
+}
 bool modavdReservedKey(const QString& code, bool control, bool alt, bool shift);
 std::optional<QPointF> modavdKeymapCursorTarget(QRect display, QPoint cursor, QPointF from);
 bool modavdKeymapGuestKeyTrigger(const QJsonObject& trigger);

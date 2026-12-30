@@ -177,16 +177,17 @@ class KeyCaptureDialog : public QDialog {
 
     void wheelEvent(QWheelEvent* event) override {
         event->accept();
-        if (!mTrigger.isEmpty() || !event->angleDelta().y()) return;
-        mBare.clear();
         const auto mods = event->modifiers();
+        const int delta = modavdWheelDelta(event->angleDelta(), mods);
+        if (!mTrigger.isEmpty() || !delta) return;
+        mBare.clear();
         if (!mDirection.isEmpty() || mHold || !modavd::keymap::canEditWheelAim() ||
             mods.testFlag(Qt::MetaModifier) || mods.testFlag(Qt::GroupSwitchModifier)) {
             unsupported();
             return;
         }
         mTrigger = {{"type", "button"}, {"device", "mouse"},
-                    {"code", event->angleDelta().y() > 0 ? "MouseWheelUp" : "MouseWheelDown"},
+                    {"code", delta > 0 ? "MouseWheelUp" : "MouseWheelDown"},
                     {"modifiers", modifierNames(mods)}};
         finishWhenReleased();
     }

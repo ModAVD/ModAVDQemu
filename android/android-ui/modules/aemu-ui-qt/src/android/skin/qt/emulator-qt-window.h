@@ -396,6 +396,7 @@ public:
     // guest. True in text mode, and for a key whose press went to the host
     // IME or was dropped when text mode started.
     bool hostImeDefersNativeKey(quint32 nativeScancode) const;
+    void forwardNativeKey(quint32 scancode, bool newPress);
     // A WM_KEYDOWN or WM_SYSKEYDOWN to this window that the native event
     // filter saw, except one the host input method took: whether the key was
     // up before it, whether it is a modifier, and, with keycode forwarding,
@@ -714,7 +715,6 @@ private:
     struct HostImeNativeKey;
     void hostImeExpireNativeKeys();
     bool hostImeTakeNativeKey(const QKeyEvent& event, HostImeNativeKey* key);
-    void hostImeForwardNativeKey(quint32 scancode);
     struct HostImeKey;
     bool hostImeKeyIsDown(const HostImeKey& key) const;
     void hostImeReleaseRawKey(const HostImeKey& key);

@@ -242,17 +242,7 @@ public:
                         // see EmulatorQtWindow::hostImeKeyPress().
                         deferred = window->hostImeDefersNativeKey(nativeScancode);
                         if (!deferred) {
-                            NativeKeyboardEventHandler::KeyEvent keyEv;
-                            keyEv.scancode = scancode;
-                            keyEv.eventType = kEventKeyDown;
-                            std::optional<SkinEvent> maybeEvent =
-                                    NativeKeyboardEventHandler::getInstance()
-                                            ->handleKeyEvent(keyEv);
-                            if (maybeEvent.has_value()) {
-                                EmulatorQtWindow::getInstance()
-                                        ->queueSkinEvent(
-                                                std::move(maybeEvent.value()));
-                            }
+                            window->forwardNativeKey(scancode, !heldDown);
                             forwarded = true;
                         }
                     }
