@@ -118,7 +118,7 @@ bool ordinaryKey(const QString& code) {
 }
 
 bool mouseKey(const QString& code) {
-    return code == "MouseMiddle" || code == "MouseBack" || code == "MouseForward" || code == "MouseRight";
+    return modavdWheelKey(code) || code == "MouseMiddle" || code == "MouseBack" || code == "MouseForward" || code == "MouseRight";
 }
 
 bool point(const QJsonValue& value, QPointF* out) {
@@ -169,6 +169,10 @@ QString modavdExtendedKeyLabel(const QString& code) {
     for (const auto& key : extendedKeyboard)
         if (code == key.code) return QString::fromLatin1(key.label);
     return {};
+}
+
+bool modavdWheelKey(const QString& code) {
+    return code == "MouseWheelUp" || code == "MouseWheelDown";
 }
 
 bool modavdExtendedKey(const QString& code) {
@@ -462,8 +466,10 @@ bool ModavdKeymap::parseRules(const QJsonObject& p, const QJsonArray& macros, QV
             if (r.toCursor) {
                 if (trigger != "button" || a.size() != 3) return false;
             } else if (!point(a["to"], &r.to)) return false;
-        } else if (type == "joystick" || type == "ldPlayerJoystick") {
-            r.action = type == "joystick" ? Action::Joystick : Action::LdPlayerJoystick;
+        } else if (type == "joystick" || type == "ldPlayerJoystick" || type == "aim") {
+            if (type == "aim" && (a.size() != 3 || trigger != "button")) return false;
+            r.action = type == "aim" ? Action::Aim :
+                       type == "joystick" ? Action::Joystick : Action::LdPlayerJoystick;
             r.radius = a["radius"].toDouble();
             if (!point(a["center"], &r.from) || r.radius <= 0 || r.radius > .5)
                 return false;
@@ -493,6 +499,8 @@ bool ModavdKeymap::parseRules(const QJsonObject& p, const QJsonArray& macros, QV
             r.code = t["code"].toString();
             if (t["device"] == "mouse" ? !mouseKey(r.code) :
                 t["device"] != "keyboard" || !ordinaryKey(r.code)) return false;
+            if (modavdWheelKey(r.code) && (r.action == Action::Hold || r.action == Action::Aim ||
+                r.macro.holdLoop || !r.macro.release.isEmpty())) return false;
             if (t.contains("modifiers") && !t["modifiers"].isArray()) return false;
             for (const auto v : t["modifiers"].toArray()) {
                 const int bit = modifier(v.toString());
@@ -649,10 +657,12 @@ bool ModavdKeymap::applyDocument(const QJsonObject& doc) {
     mDeferredModifiers = 0;
     mRequiredGuestKeys.clear();
     mNeedsCursor = false;
+    mNeedsWheelAim = false;
     mNeedsExtendedKeys = false;
     mNeedsControls = false;
     for (const auto& r : mRules) {
         mNeedsCursor |= r.toCursor;
+        mNeedsWheelAim |= r.action == Action::Aim || modavdWheelKey(r.code);
         mNeedsControls |= r.macro.needsControls() || (r.modifier && r.action == Action::Macro);
         mNeedsExtendedKeys |= modavdExtendedKey(r.code) ||
                 std::any_of(r.directions.cbegin(), r.directions.cend(), modavdExtendedKey);
@@ -671,6 +681,7 @@ bool ModavdKeymap::compatible() const {
 bool ModavdKeymap::supportsCurrentActions() const {
     if (mNeedsControls && !mSupportsControls) return false;
     if (mNeedsExtendedKeys && !mSupportsExtendedKeys) return false;
+    if (mNeedsWheelAim && !mSupportsWheelAim) return false;
     if (mNeedsCursor && !mSupportsCursor) return false;
     return mDocument["schemaVersion"] != 2 ||
            (mSupportsMacros && (!mNeedsRelease || mSupportsRelease));
@@ -714,6 +725,8 @@ QString ModavdKeymap::status(bool zh) const {
     if (!mGuestRunning) return zh ? QStringLiteral("模拟器已暂停") : "Guest paused";
     if (mNeedsExtendedKeys && !mSupportsExtendedKeys)
         return zh ? QStringLiteral("已暂停，当前窗口不支持扩展键位") : "Paused: extended keys unavailable";
+    if (mNeedsWheelAim && !mSupportsWheelAim)
+        return zh ? QStringLiteral("已暂停，当前窗口不支持滚轮映射和方向技能") : "Paused: wheel and aim unavailable";
     if (mNeedsCursor && !mSupportsCursor)
         return zh ? QStringLiteral("已暂停，当前窗口不支持滑动到鼠标位置") : "Paused: Swipe to cursor unavailable";
     if (!supportsCurrentActions())
@@ -744,12 +757,15 @@ void ModavdKeymap::setCapabilities(const QJsonObject& capabilities) {
                         execute.contains("keymap.v2") && execute.contains("macro.once.v2");
     const bool controls = macros && execute.contains("macro.controls.v2");
     const bool release = macros && execute.contains("macro.pressRelease.v2");
+    const bool wheelAim = mOutput.snapshot && mOutput.cursorTarget && capabilities["protocol"] == 1 &&
+                          execute.contains("keymap.v1") && execute.contains("wheelAim.v1");
     const bool cursor = mOutput.snapshot && mOutput.cursorTarget && capabilities["protocol"] == 1 &&
                         execute.contains("keymap.v1") && execute.contains("swipeToCursor.v1");
     const bool extended = mOutput.snapshot && capabilities["protocol"] == 1 &&
                           execute.contains("keymap.v1") && execute.contains("extendedKeys.v1");
     if (mSupportsControls == controls && mSupportsExtendedKeys == extended && mAvailableGuestKeys == available && macros == mSupportsMacros &&
-        release == mSupportsRelease && cursor == mSupportsCursor) return;
+        release == mSupportsRelease && cursor == mSupportsCursor && wheelAim == mSupportsWheelAim) return;
+    mSupportsWheelAim = wheelAim;
     mSupportsControls = controls;
     mSupportsExtendedKeys = extended;
     mSupportsCursor = cursor;
@@ -864,6 +880,9 @@ void ModavdKeymap::cancelExcept(int keep) {
     for (int rule : mMacros.keys())
         if (rule != keep) mMacros.remove(rule);
     mEarliestWheelDown.clear();
+    mScrollRule = -1;
+    mScrollRemainder = 0;
+    mScrollTaps.clear();
     const auto ids = mContacts.keys();
     for (int i : ids) end(i);
     for (auto it = mPresses.begin(); it != mPresses.end();) {
@@ -936,12 +955,45 @@ void ModavdKeymap::prepareNativeInput() {
     }
 }
 
+bool ModavdKeymap::wheelInput(int delta, int mods, QPoint position) {
+    if (!delta || !ready() || mTextMode || !mSupportsWheelAim) return false;
+    const QString code = delta > 0 ? "MouseWheelUp" : "MouseWheelDown";
+    int direction = -1;
+    const int rule = match(code, mods, &direction);
+    if (rule != mScrollRule) {
+        mScrollRule = rule;
+        mScrollRemainder = 0;
+    }
+    if (rule < 0) return false;
+    if (mRecording.playing()) mRecording.stop();
+    // Even a partial notch breaks the isolation of a held modifier.
+    for (auto& press : mPresses) press.isolated = false;
+    // Qt reports eighths of a degree. Accumulate smooth wheels per binding.
+    const qint64 total = mScrollRemainder + std::abs(qint64(delta));
+    mScrollRemainder = int(total % 120);
+    const int notches = int(std::min<qint64>(32, total / 120));
+    for (int i = 0; i < notches && mScrollRule == rule && ready(); ++i) {
+        if (mRules[rule].action == Action::Tap && mContacts.contains(rule)) {
+            mScrollTaps[rule] = std::min(32, mScrollTaps.value(rule) + 1);
+            continue;
+        }
+        constexpr int wheelId = -0x10000;
+        input(wheelId, code, mods, true, false, true, false, false, position);
+        input(wheelId, code, mods, false, false, true, false);
+    }
+    return true;
+}
+
 bool ModavdKeymap::input(int id, const QString& code, int mods, bool down,
                          bool repeat, bool inContent, bool reserved, bool otherHeld,
                          std::optional<QPoint> mousePosition) {
     if (down && mRecording.playing()) mRecording.stop();
     // A physical re-press can arrive before the timer event for an expired UP.
     const int bit = modifier(code);
+    if (bit && !repeat && mScrollRemainder) {
+        mScrollRule = -1;
+        mScrollRemainder = 0;
+    }
     // Paired keys share Windows' repeat flag. Recognize a new physical
     // press before deciding whether a toggle should stop a due iteration.
     if (down && repeat && !bit && !mPresses.contains(id)) {
@@ -978,9 +1030,13 @@ bool ModavdKeymap::input(int id, const QString& code, int mods, bool down,
         if (bit && !(mods & bit)) {
             for (auto& held : mPresses) {
                 if (held.owner == Owner::Action && (mRules[held.rule].mods & bit) &&
-                    (mRules[held.rule].action == Action::Hold || mRules[held.rule].macro.holdLoop)) {
+                    (mRules[held.rule].action == Action::Hold || mRules[held.rule].action == Action::Aim ||
+                     mRules[held.rule].macro.holdLoop)) {
                     if (mRules[held.rule].macro.holdLoop) stopMacro(held.rule);
-                    else end(held.rule);
+                    else {
+                        if (mRules[held.rule].action == Action::Aim) aim(held.rule);
+                        end(held.rule);
+                    }
                     held.owner = Owner::Wait;
                 }
             }
@@ -1091,6 +1147,9 @@ bool ModavdKeymap::release(int id, bool complete) {
                 tick();
             }
         }
+    } else if (mRules[p.rule].action == Action::Aim) {
+        if (complete) aim(p.rule);
+        end(p.rule);
     } else if (mRules[p.rule].action == Action::Hold || mRules[p.rule].action == Action::GuestKeyHold) end(p.rule);
     else if (p.direction >= 0) updateJoystick(p.rule);
     return true;
@@ -1160,7 +1219,7 @@ void ModavdKeymap::start(int rule, quint64 order, std::optional<QPoint> mousePos
         c.wheel->due = c.start;
     } else mOutput.touch(Touch::Down, mContacts[rule].id, r.from);
     if (!r.directions.isEmpty()) updateJoystick(rule);
-    if (r.duration || r.action == Action::LdPlayerJoystick) tick();
+    if (r.duration || r.action == Action::LdPlayerJoystick || r.action == Action::Aim) tick();
 }
 
 void ModavdKeymap::advanceSequence(int rule, qint64 now) {
@@ -1462,11 +1521,24 @@ void ModavdKeymap::advanceMacros(qint64 now, int* next) {
     }
 }
 
+void ModavdKeymap::aim(int rule) {
+    if (!mContacts.contains(rule)) return;
+    const auto& r = mRules[rule];
+    // Unlike a timed swipe, moving back onto the origin is a valid aim.
+    const auto target = mOutput.cursorTarget({-1, -1}, {});
+    if (!target) return;
+    const QPointF delta = *target - r.from;
+    const double distance = std::hypot(delta.x() * mSize.width(), delta.y() * mSize.height());
+    const double radius = r.radius * std::min(mSize.width(), mSize.height());
+    move(rule, distance > radius ? r.from + delta * (radius / distance) : *target);
+}
+
 void ModavdKeymap::tick() {
     const qint64 now = mNow();
     int next = 10001;
     for (int rule : mContacts.keys()) {
-        if (rule < 0) continue;
+        // Ending a previous contact can synchronously revoke capabilities.
+        if (rule < 0 || !mContacts.contains(rule)) continue;
         const auto& r = mRules[rule];
         auto& c = mContacts[rule];
         if (c.wheel) {
@@ -1489,13 +1561,27 @@ void ModavdKeymap::tick() {
                     if (due) next = std::min(next, int(due - now));
             }
         }
+        if (r.action == Action::Aim) {
+            aim(rule);
+            next = std::min(next, 16);
+            continue;
+        }
         if (!r.duration) continue;
         const qint64 age = now - mContacts[rule].start;
         if (r.action == Action::Swipe) {
             const double t = std::min(1., double(age) / r.duration);
             move(rule, r.from + (mContacts[rule].swipeEnd - r.from) * t);
         }
-        if (age >= r.duration) end(rule);
+        if (age >= r.duration) {
+            end(rule);
+            if (mScrollTaps.value(rule) > 0) {
+                if (--mScrollTaps[rule] == 0) mScrollTaps.remove(rule);
+                if (beginContact(rule, r.from, now)) {
+                    mOutput.touch(Touch::Down, mContacts[rule].id, r.from);
+                    next = std::min(next, r.duration);
+                } else mScrollTaps.remove(rule);
+            }
+        }
         else next = std::min(next, std::min(r.action == Action::Swipe ? 16 : 10000,
                                              int(r.duration - age)));
     }

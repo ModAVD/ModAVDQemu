@@ -69,6 +69,7 @@ bool managedProtocol() {
 QSet<int> windowEditableGuestKeys;
 bool windowEditableSwipeToCursor = false;
 bool windowEditableExtendedKeys = false;
+bool windowEditableWheelAim = false;
 
 QString bindingEditError(const QJsonObject& document) {
     auto profiles = document.value("profiles").toArray();
@@ -76,6 +77,10 @@ QString bindingEditError(const QJsonObject& document) {
     for (const auto profile : profiles) {
         for (const auto binding : profile.toObject().value("bindings").toArray()) {
             const auto action = binding.toObject().value("action").toObject();
+            const auto code = binding.toObject().value("trigger").toObject().value("code").toString();
+            if (!canEditWheelAim() && (action.value("type") == "aim" || modavdWheelKey(code)))
+                return message("Update the window and ModAVD Manager to use wheel and aim bindings.",
+                               "请更新窗口和 ModAVD 管理器以使用滚轮映射和方向技能。");
             if (!canEditExtendedKeys()) {
                 const auto trigger = binding.toObject().value("trigger").toObject();
                 for (const auto* name : {"code", "up", "down", "left", "right"})
@@ -347,6 +352,9 @@ bool canEditGuestKey(const QString& key) {
 bool canEditExtendedKeys() {
     return windowEditableExtendedKeys;
 }
+bool canEditWheelAim() {
+    return windowEditableWheelAim;
+}
 
 bool canEditSwipeToCursor() {
     return windowEditableSwipeToCursor;
@@ -425,6 +433,8 @@ QJsonObject windowCapabilities(bool hasKeyboard) {
             if (canEditMacroControls()) features.append("macro.controls.v2");
             if (nextContext.value("features").toArray().contains("extendedKeys.v1"))
                 features.append("extendedKeys.v1");
+            if (nextContext.value("features").toArray().contains("wheelAim.v1"))
+                features.append("wheelAim.v1");
             if (nextContext.value("features").toArray().contains("swipeToCursor.v1"))
                 features.append("swipeToCursor.v1");
             if (nextContext.value("features").toArray().contains("macro.pressRelease.v2"))
@@ -439,6 +449,7 @@ void reportWindowCapabilities(quintptr window, QJsonObject capabilities, const Q
     windowEditableGuestKeys.clear();
     windowEditableSwipeToCursor = false;
     windowEditableExtendedKeys = false;
+    windowEditableWheelAim = false;
     if (!window) return;
     const auto hwnd = reinterpret_cast<HWND>(window);
     constexpr auto property = L"ModAVD.Keymap.Protocol";
@@ -486,6 +497,9 @@ void reportWindowCapabilities(quintptr window, QJsonObject capabilities, const Q
     windowEditableExtendedKeys = !nextContext.isEmpty() &&
             capabilities.value("edit").toArray().contains("extendedKeys.v1") &&
             capabilities.value("execute").toArray().contains("extendedKeys.v1");
+    windowEditableWheelAim = !nextContext.isEmpty() &&
+            capabilities.value("edit").toArray().contains("wheelAim.v1") &&
+            capabilities.value("execute").toArray().contains("wheelAim.v1");
     windowEditableSwipeToCursor = !nextContext.isEmpty() &&
             capabilities.value("edit").toArray().contains("swipeToCursor.v1") &&
             capabilities.value("execute").toArray().contains("swipeToCursor.v1");

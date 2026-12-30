@@ -28,6 +28,7 @@ bool canEditMacro(bool release = false);
 bool canEditMacroControls();
 bool canEditSwipeToCursor();
 bool canEditExtendedKeys();
+bool canEditWheelAim();
 bool canEditGuestKey(const QString& key);
 #ifdef _WIN32
 QString beginNextSession();

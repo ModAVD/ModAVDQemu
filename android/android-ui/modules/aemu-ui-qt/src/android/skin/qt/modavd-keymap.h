@@ -27,6 +27,7 @@ inline int modavdKeymapPairedScan(int scan) {
 }
 QString modavdExtendedKeyLabel(const QString& code);
 bool modavdExtendedKey(const QString& code);
+bool modavdWheelKey(const QString& code);
 bool modavdReservedKey(const QString& code, bool control, bool alt, bool shift);
 std::optional<QPointF> modavdKeymapCursorTarget(QRect display, QPoint cursor, QPointF from);
 bool modavdKeymapGuestKeyTrigger(const QJsonObject& trigger);
@@ -85,6 +86,8 @@ public:
     const QJsonObject& document() const { return mDocument; }
     QString status(bool chinese) const;
 
+    bool wheelInput(int delta, int mods, QPoint position);
+
     // id identifies the physical switch, including left/right modifiers.
     // Mouse ids are negative. Only a new press in the content area can bind.
     bool input(int id, const QString& code, int mods, bool down, bool repeat,
@@ -92,7 +95,7 @@ public:
                std::optional<QPoint> mousePosition = {});
 
 private:
-    enum class Action { Tap, Hold, Sequence, Macro, Swipe, Joystick, LdPlayerJoystick, Back, Home, GuestKeyHold, GuestKeyPulse };
+    enum class Action { Tap, Hold, Aim, Sequence, Macro, Swipe, Joystick, LdPlayerJoystick, Back, Home, GuestKeyHold, GuestKeyPulse };
     struct Step {
         std::optional<QPointF> point;  // empty for a wait
         int duration;
@@ -187,6 +190,7 @@ private:
     void releaseGuestKey(int key);
     void move(int rule, QPointF position);
     void updateJoystick(int rule);
+    void aim(int rule);
     void advanceWheel(int rule, qint64 now);
     void tick();
     bool release(int id, bool complete);
@@ -215,6 +219,9 @@ private:
     bool mSupportsControls = false, mNeedsControls = false;
     bool mLooping = false;
     bool mSupportsCursor = false, mNeedsCursor = false;
+    bool mSupportsWheelAim = false, mNeedsWheelAim = false;
+    int mScrollRule = -1, mScrollRemainder = 0;
+    QHash<int, int> mScrollTaps;
     bool mSupportsExtendedKeys = false, mNeedsExtendedKeys = false;
     QHash<int, qint64> mEarliestWheelDown;
     QVector<Contact> mPendingTouchUps;

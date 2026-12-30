@@ -107,6 +107,10 @@ bool joystickAction(const QJsonObject& action) {
     return type == "joystick" || type == "ldPlayerJoystick";
 }
 
+bool radialAction(const QJsonObject& action) {
+    return joystickAction(action) || action.value("type") == "aim";
+}
+
 QString localizedActionLabel(const QJsonObject& action, bool guestKeyIsBack) {
     const QString type = action.value("type").toString();
     if (type == "sequence") return ui("Tap sequence", "连续点按");
@@ -122,6 +126,7 @@ QString localizedActionLabel(const QJsonObject& action, bool guestKeyIsBack) {
     if (type == "swipeToCursor") {
         return ui("Swipe to cursor", "滑动到鼠标位置");
     }
+    if (type == "aim") return ui("Directional skill", "方向技能");
     if (type == "joystick") {
         return ui("Joystick", "摇杆");
     }
@@ -157,6 +162,8 @@ QString keyLabel(QString code) {
     if (code == "Control") {
         return QStringLiteral("Ctrl");
     }
+    if (code == "MouseWheelUp") return ui("Wheel up", "滚轮向上");
+    if (code == "MouseWheelDown") return ui("Wheel down", "滚轮向下");
     if (code == "MouseMiddle") {
         return ui("Middle mouse", "鼠标中键");
     }
@@ -368,7 +375,7 @@ class Canvas : public QWidget {
                 painter.drawLine(pixelPoint(rect(), action.value("from")),
                                  pixelPoint(rect(), action.value("to")));
             }
-            if (mEditing && joystickAction(action)) {
+            if (mEditing && radialAction(action)) {
                 const qreal radius =
                     action.value("radius").toDouble() * std::min(width(), height());
                 painter.drawEllipse(pixelPoint(rect(), action.value("center")), radius,
@@ -733,13 +740,14 @@ KeymapEditor::KeymapEditor(EmulatorQtWindow* window)
     setRole(mAdd, "tonal");
     auto* addMenu = new QMenu(mAdd);
     modavd::keymap::dress(addMenu);
-    for (const char* type : {"tap", "hold", "swipe", "swipeToCursor", "joystick", "sequence"}) {
+    for (const char* type : {"tap", "hold", "swipe", "swipeToCursor", "aim", "joystick", "sequence"}) {
         auto* item = addMenu->addAction(actionLabel({{"type", type}}), this,
                                         [this, type] { addControl(type); });
-        if (type == QByteArray("swipeToCursor")) {
+        if (type == QByteArray("swipeToCursor") || type == QByteArray("aim")) {
             item->setVisible(false);
-            connect(addMenu, &QMenu::aboutToShow, item, [item] {
-                item->setVisible(modavd::keymap::canEditSwipeToCursor());
+            connect(addMenu, &QMenu::aboutToShow, item, [item, type] {
+                item->setVisible(type == QByteArray("aim") ? modavd::keymap::canEditWheelAim()
+                                                          : modavd::keymap::canEditSwipeToCursor());
             });
         }
     }
@@ -1187,7 +1195,7 @@ void KeymapEditor::refreshBinding() {
     mSequenceError->setVisible(invalidSequence);
     mRecord->setEnabled(selected >= 0 && !invalidSequence);
     mDeleteBinding->setEnabled(selected >= 0);
-    const bool joystick = joystickAction(action);
+    const bool joystick = radialAction(action);
     const auto steps = action.value("steps").toArray();
     const bool sequence = remaining.has_value();
     mSteps->setVisible(sequence);
@@ -1223,7 +1231,7 @@ void KeymapEditor::refreshBinding() {
     mParameterLabel->setVisible(joystick || timed);
     mParameter->setVisible(joystick || timed);
     if (joystick) {
-        mParameterLabel->setText(ui("Joystick &radius", "摇杆半径"));
+        mParameterLabel->setText(type == "aim" ? ui("Skill &radius", "技能半径") : ui("Joystick &radius", "摇杆半径"));
         mParameter->setRange(1, 50);
         mParameter->setSuffix(QStringLiteral(" %"));
         mParameter->setValue(qRound(action.value("radius").toDouble() * 100));
@@ -1537,6 +1545,9 @@ void KeymapEditor::openMacro(bool create) {
                    (QJsonObject result) mutable {
         auto recorded = panel->recordedTrigger();
         auto candidate = recorded.isEmpty() ? binding["trigger"].toObject() : recorded;
+        if (modavdWheelKey(candidate["code"].toString()) &&
+            (result["mode"] == "pressRelease" || result["mode"] == "holdLoop"))
+            return panel->warn(ui("Choose a key you can hold.", "请换成能按住的按键。"));
         if (candidate["type"] == "modifier") {
             if (result["mode"] == "pressRelease")
                 return panel->warn(ui("Use a regular button for a two-phase macro.", "两段宏请用普通按键。"));
@@ -1607,7 +1618,10 @@ void KeymapEditor::addControl(QString type) {
         return;
     }
     mPlacing = std::move(type);
-    if (mPlacing == "swipeToCursor") {
+    if (mPlacing == "aim") {
+        mNotice->setText(ui("Place the skill center. Hold to aim with the mouse, release to cast.",
+                            "点击放置技能中心。按住按键移动鼠标瞄准，松开施放。"));
+    } else if (mPlacing == "swipeToCursor") {
         mNotice->setText(ui("Click to set the start. The swipe ends where the cursor is when you press the key.",
                             "点击 Android 画面设置起点。按键时的鼠标位置就是终点。"));
     } else {
@@ -1672,14 +1686,15 @@ void KeymapEditor::movePoint(QPointF at, PointEvent event) {
         QJsonObject trigger;
         if (mPlacing == "sequence") {
             action.insert("steps", QJsonArray{sequenceTap(point, 50)});
-        } else if (mPlacing == "joystick") {
+        } else if (mPlacing == "joystick" || mPlacing == "aim") {
             constexpr qreal radius = 0.12;
             action.insert("center", pointJson(joystickPoint(point, radius,
                                                             mWindow->keymapGuestSize())));
             action.insert("radius", radius);
-            trigger.insert("type", "directional");
-            for (const auto& direction : kDirections) {
-                trigger.insert(direction.field, direction.defaultCode);
+            if (mPlacing == "joystick") {
+                trigger.insert("type", "directional");
+                for (const auto& direction : kDirections)
+                    trigger.insert(direction.field, direction.defaultCode);
             }
         } else if (mPlacing == "swipe" || mPlacing == "swipeToCursor") {
             action.insert("from", pointJson(point));
@@ -1775,7 +1790,7 @@ void KeymapEditor::movePoint(QPointF at, PointEvent event) {
             action.insert("steps", steps);
         }
     } else {
-        const QPointF adjusted = joystickAction(action)
+        const QPointF adjusted = radialAction(action)
                                      ? joystickPoint(point, action.value("radius").toDouble(),
                                                      mWindow->keymapGuestSize())
                                      : point;
@@ -1834,7 +1849,12 @@ void KeymapEditor::recordBinding() {
     } else {
         const bool isMacro = action.value("type") == "macroRef";
         const auto mode = isMacro ? referencedMacro(action).value("mode").toString() : QString();
-        trigger = captureModavdKeymapTrigger(this, {}, action.value("type") == "hold" || mode == "holdLoop");
+        trigger = captureModavdKeymapTrigger(this, {}, action.value("type") == "hold" ||
+                                               action.value("type") == "aim" || mode == "holdLoop");
+        if (mode == "pressRelease" && modavdWheelKey(trigger["code"].toString())) {
+            mNotice->setText(ui("Choose a key you can hold.", "请换成能按住的按键。"));
+            return;
+        }
         if (action.value("type") == "guestKey" && !trigger.isEmpty() && !modavdKeymapGuestKeyTrigger(trigger)) {
             mNotice->setText(ui("Choose a letter, digit, or Space without modifiers.",
                                 "请选择单独的字母键、数字键或空格键。"));
@@ -1842,7 +1862,7 @@ void KeymapEditor::recordBinding() {
         }
         if ((action.value("type") == "sequence" ||
              (isMacro && (!modavd::keymap::canEditMacroControls() || mode == "pressRelease")) ||
-             action.value("type") == "swipeToCursor") && trigger.value("type") == "modifier") {
+             action.value("type") == "aim" || action.value("type") == "swipeToCursor") && trigger.value("type") == "modifier") {
             mNotice->setText(ui("Choose a regular button for this action.", "请为此动作选择普通按键。"));
             return;
         }
@@ -1964,7 +1984,7 @@ void KeymapEditor::changeParameter(int value) {
         updateSteps(steps, mStep);
         return;
     }
-    if (joystickAction(action)) {
+    if (radialAction(action)) {
         const qreal radius = value / 100.0;
         const auto viewport = selectedProfile(mDraft).value("viewport").toObject();
         const QSize size(viewport.value("width").toInt(),

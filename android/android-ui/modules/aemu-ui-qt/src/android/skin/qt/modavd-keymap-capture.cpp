@@ -19,6 +19,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QWheelEvent>
 #include <QPushButton>
 #include <QSet>
 #include <QVBoxLayout>
@@ -171,6 +172,22 @@ class KeyCaptureDialog : public QDialog {
                         {"key", mBare},
                         {"mode", mHold ? "immediateHold" : "isolatedTap"}};
         }
+        finishWhenReleased();
+    }
+
+    void wheelEvent(QWheelEvent* event) override {
+        event->accept();
+        if (!mTrigger.isEmpty() || !event->angleDelta().y()) return;
+        mBare.clear();
+        const auto mods = event->modifiers();
+        if (!mDirection.isEmpty() || mHold || !modavd::keymap::canEditWheelAim() ||
+            mods.testFlag(Qt::MetaModifier) || mods.testFlag(Qt::GroupSwitchModifier)) {
+            unsupported();
+            return;
+        }
+        mTrigger = {{"type", "button"}, {"device", "mouse"},
+                    {"code", event->angleDelta().y() > 0 ? "MouseWheelUp" : "MouseWheelDown"},
+                    {"modifiers", modifierNames(mods)}};
         finishWhenReleased();
     }
 

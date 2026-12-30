@@ -6039,6 +6039,20 @@ void EmulatorQtWindow::wheelEvent(QWheelEvent* event) {
     if (mKeymap && isActiveWindow() &&
         (!event->angleDelta().isNull() || !event->pixelDelta().isNull()) &&
         keymapContentRect().contains(event->position().toPoint())) {
+        const auto pos = event->position().toPoint();
+        const auto state = event->modifiers();
+        const int mods = (state.testFlag(Qt::ShiftModifier) ? ModavdKeymap::Shift : 0) |
+                         (state.testFlag(Qt::ControlModifier) ? ModavdKeymap::Control : 0) |
+                         (state.testFlag(Qt::AltModifier) ? ModavdKeymap::Alt : 0);
+        if (!mIgnoreWheelEvent && mBackingSurface && !state.testFlag(Qt::MetaModifier) &&
+            !state.testFlag(Qt::GroupSwitchModifier) &&
+#ifdef _WIN32
+            (!mFishtankView || mFishtankView->contains(pos)) &&
+#endif
+            mKeymap->wheelInput(event->angleDelta().y(), mods, pos)) {
+            event->accept();
+            return;
+        }
         mKeymap->prepareNativeInput();
     }
     if (mIgnoreWheelEvent) {
