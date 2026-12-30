@@ -3599,6 +3599,10 @@ void EmulatorQtWindow::queueSkinEvent(SkinEvent event) {
             } else if (eventType == kEventKeyDown) {
                 if (event.u.key.keycode == LINUX_KEY_BACK) recorder.navigation("BACK");
                 if (event.u.key.keycode == LINUX_KEY_HOME) recorder.navigation("HOME");
+            } else if (eventType == kEventKeymapGuestKeyDown &&
+                       event.u.key.keycode == LINUX_KEY_ESC && keymapGuestKeyIsBack()) {
+                // Next maps guest Escape to Android Back without a second kEventKeyDown.
+                recorder.navigation("BACK");
             }
         }
     }
