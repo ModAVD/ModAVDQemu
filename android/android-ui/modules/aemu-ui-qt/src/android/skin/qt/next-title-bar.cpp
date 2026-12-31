@@ -927,11 +927,18 @@ void NextTitleBar::closeTab(const QString& id) {
         mHeldWidth = tab->width();
         mHold.start(200);
     }
+    leaveScreen(id == mActive);
     emit appTabClosed(id);
+}
+
+void NextTitleBar::leaveScreen(bool leaving) {
+    if (leaving) emit guestScreenLeft();
 }
 
 void NextTitleBar::activate(const QString& id) {
     if (guestReady() && (id.isEmpty() ? mHasHome : mTabsReady)) {
+        // Which app is in front may not be known while adb is away.
+        leaveScreen(id.isEmpty() || id != mActive);
         emit appTabActivated(id);
     }
 }
@@ -1136,7 +1143,10 @@ void NextTitleBar::fillApps(next_ui::Panel* list) {
         row->setChosen(app.id == mActive);
         if (app.closeable) {
             row->setCross(leanText("Close %1", "关闭 %1").arg(name),
-                          [this, id = app.id] { emit appTabClosed(id); });
+                          [this, id = app.id] {
+                        leaveScreen(id == mActive);
+                        emit appTabClosed(id);
+                    });
         }
     }
     if (mHidden.isEmpty() && !mSingle) {

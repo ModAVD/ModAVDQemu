@@ -4688,6 +4688,7 @@ void EmulatorQtWindow::handleMouseEvent(SkinEventType type,
                  !feature_is_enabled(kFeature_VirtioTablet));
         if (shouldTranslateMouseClickToTouch) {
             const bool down = (type == kEventMouseButtonDown);
+            if (down && mKeymap) mKeymap->screenLeft();
             SkinEvent skin_event =
                     createSkinEvent(down ? kEventKeyDown : kEventKeyUp);
             skin_event.u.key.keycode = LINUX_KEY_BACK;
@@ -4832,8 +4833,10 @@ void EmulatorQtWindow::forwardKeyEventToEmulator(SkinEventType type,
     keyData.mod = generateModData(modifiers);
 
     if (type == kEventKeyDown && !event.isAutoRepeat() && keyData.keycode == LINUX_KEY_ESC &&
-        mKeymap && keymapGuestKeyIsBack() && feature_is_enabled(kFeature_QtRawKeyboardInput))
+        mKeymap && keymapGuestKeyIsBack() && feature_is_enabled(kFeature_QtRawKeyboardInput)) {
+        mKeymap->screenLeft();
         mKeymap->recording().navigation("BACK");
+    }
     queueSkinEvent(std::move(skin_event));
 }
 
@@ -5326,6 +5329,7 @@ void EmulatorQtWindow::forwardNativeKey(quint32 scancode, bool newPress) {
         if (newPress && mKeymap && maybeEvent->type == kEventTextInput &&
             maybeEvent->u.text.keycode == LINUX_KEY_ESC && keymapGuestKeyIsBack() &&
             !feature_is_enabled(kFeature_QtRawKeyboardInput)) {
+            mKeymap->screenLeft();
             mKeymap->recording().navigation("BACK");
         }
         queueSkinEvent(std::move(maybeEvent.value()));

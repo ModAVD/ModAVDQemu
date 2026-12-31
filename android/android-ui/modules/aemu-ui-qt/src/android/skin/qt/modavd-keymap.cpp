@@ -894,6 +894,15 @@ void ModavdKeymap::cancel() {
     updateLoopState();
 }
 
+// The title bar takes Android to another screen, which moves no focus. Like a
+// mapped Back or Home, nothing may go on pressing there. A capture goes on and
+// gets the navigation step.
+void ModavdKeymap::screenLeft() {
+    if (mRecording.playing()) mRecording.stop();
+    cancelExcept(-1);
+    updateLoopState();
+}
+
 // A navigation step releases other mapped inputs just like a standalone
 // Back/Home binding, but the initiating press still owns its release.
 void ModavdKeymap::cancelExcept(int keep) {

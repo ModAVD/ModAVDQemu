@@ -1187,9 +1187,13 @@ void ToolWindow::createNextTitleBar(bool volumeShown) {
         auto* host = window->recordingHost();
         if (host && host->recording().playing()) host->recording().stop();
     };
+    const auto left = [window] {
+        if (auto* host = window->recordingHost()) host->screenLeft();
+    };
     connect(bar, &NextTitleBar::appTabActivated, window, interrupt);
     connect(bar, &NextTitleBar::appTabClosed, window, interrupt);
-    connect(bar, &NextTitleBar::quickSettingsRequested, window, interrupt);
+    connect(bar, &NextTitleBar::guestScreenLeft, window, left);
+    connect(bar, &NextTitleBar::quickSettingsRequested, window, left);
     connect(bar, &NextTitleBar::recordingsRequested, window, [window, container] {
         auto* host = window->recordingHost();
         if (!host) return;
@@ -2000,8 +2004,7 @@ void ToolWindow::forwardKeyToEmulator(uint32_t keycode, bool down) {
 #ifdef _WIN32
     if (down && (keycode == LINUX_KEY_HOME || keycode == LINUX_KEY_BACK ||
                  keycode == ANDROID_KEY_ALL_APPS || keycode == ANDROID_KEY_APPSWITCH)) {
-        auto* host = mEmulatorWindow->recordingHost();
-        if (host && host->recording().playing()) host->recording().stop();
+        if (auto* host = mEmulatorWindow->recordingHost()) host->screenLeft();
     }
 #endif
     SkinEvent skin_event = createSkinEvent(down ? kEventKeyDown : kEventKeyUp);

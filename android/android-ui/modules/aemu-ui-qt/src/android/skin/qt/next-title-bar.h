@@ -74,6 +74,8 @@ signals:
     void recordingPauseRequested();
     void recordingFinishRequested();
     void quickSettingsRequested();
+    // The user leaves the app or screen that is in front.
+    void guestScreenLeft();
     void fullScreenToggled();
     void frameRateToggled();
 
@@ -104,6 +106,7 @@ private:
     void layoutTabs(int room);
     void placeTab(Tab* tab, int x, int width);
     const AppTab* activeApp() const;
+    void leaveScreen(bool leaving);
     QString appName(const AppTab& tab) const;
     QIcon instancePicture() const;
     void activate(const QString& id);

@@ -86,6 +86,7 @@ public:
     bool nativePen(Touch phase, bool inContact);
     void cancelNativeTouches(std::optional<quintptr> device = {});
     void inputLost(bool keepRecording = false);
+    void screenLeft();
     Qt::MouseButtons nativeButtons(Qt::MouseButtons buttons) const;
     void guestState(bool running, bool reset);
     void setGuestKeyReplayWindow(int ms) { mGuestKeyReplayMs = ms; }
