@@ -531,14 +531,16 @@ void NextTitleBar::setRotating(bool rotating) {
 }
 
 void NextTitleBar::showRecordingNotice(const QString& text) {
-    // Input is released before showMinimized() changes the window state.
-    // Wait for that transition before starting the notice's four seconds.
+    // Input is released before showMinimized() changes the window state, and
+    // when another program comes to the front. Start the notice's four seconds
+    // when the user is back.
     mPendingRecordingNotice = text;
     QTimer::singleShot(0, this, &NextTitleBar::flushRecordingNotice);
 }
 
 void NextTitleBar::flushRecordingNotice() {
-    if (mPendingRecordingNotice.isEmpty() || !mWindow->isVisible() || mWindow->isMinimized()) return;
+    if (mPendingRecordingNotice.isEmpty() || !mWindow->isVisible() || mWindow->isMinimized() ||
+        !mWindow->isActiveWindow()) return;
     showNotice(std::exchange(mPendingRecordingNotice, QString{}));
 }
 
@@ -1221,6 +1223,7 @@ bool NextTitleBar::eventFilter(QObject* watched, QEvent* event) {
         switch (event->type()) {
             case QEvent::Show:
             case QEvent::WindowStateChange:
+            case QEvent::WindowActivate:
                 flushRecordingNotice();
                 break;
             case QEvent::Resize:

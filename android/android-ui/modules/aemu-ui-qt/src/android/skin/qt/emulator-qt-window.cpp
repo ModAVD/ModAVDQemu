@@ -1399,7 +1399,12 @@ void EmulatorQtWindow::focusOutEvent(QFocusEvent* event) {
     if (mKeymap) {
         const auto* bar = mToolWindow ? mToolWindow->leanTitleBar() : nullptr;
         const auto* focus = QApplication::focusWidget();
-        mKeymap->inputLost(isActiveWindow() && bar && focus && bar->isAncestorOf(focus));
+        // Our own menus take the keyboard only for as long as they are open.
+        // Moving through one with the keys sends another focus-out.
+        const bool menu = event->reason() == Qt::PopupFocusReason ||
+                          QApplication::activePopupWidget();
+        mKeymap->inputLost(isActiveWindow() &&
+                           (menu || (bar && focus && bar->isAncestorOf(focus))));
     }
     for (auto& key : mHeldModifiers) {
         SkinEvent skin_event = createSkinEvent(kEventKeyUp);
@@ -2468,7 +2473,7 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
         auto& view = *mFishtankView;
         const QRect area = view.hitArea(inPixels.mapRect(guestPixels), r,
                 android::lean_title_bar::guestUserRotation(mOrientation));
-        if (area != view.content && view.content.isValid()) invalidateFishtankInput();
+        if (area != view.content && view.content.isValid()) invalidateFishtankInput(true);
         view.content = area;
     }
 #endif
@@ -2490,7 +2495,7 @@ void EmulatorQtWindow::paintEvent(QPaintEvent* event) {
             // painter's rotation a second time, or hit bars around old frames.
             const QRect area = view.hitArea(inPixels.mapRect(guestPixels), r,
                     android::lean_title_bar::guestUserRotation(mOrientation));
-            if (area != view.content && view.content.isValid()) invalidateFishtankInput();
+            if (area != view.content && view.content.isValid()) invalidateFishtankInput(true);
             view.content = area;
         } else
 #endif
@@ -3750,7 +3755,7 @@ void EmulatorQtWindow::slot_setDeviceGeometry(QRect rect,
     if (rect == mDeviceGeometry) return;
 #ifdef _WIN32
     if (mFishtankView) {
-        invalidateFishtankInput();
+        invalidateFishtankInput(true);
         update();
     }
 #endif
@@ -5999,8 +6004,8 @@ void EmulatorQtWindow::cancelUnmappedTouches(std::optional<quintptr> device) {
     });
 }
 
-void EmulatorQtWindow::invalidateFishtankInput() {
-    if (mKeymap) mKeymap->inputLost();
+void EmulatorQtWindow::invalidateFishtankInput(bool keepRecording) {
+    if (mKeymap) mKeymap->inputLost(keepRecording);
     else {
         cancelUnmappedTouches({});
         if (mFishtankView->unmapped.pen(ModavdNativeContacts::Touch::Up, false)) releaseNativePen();
@@ -6027,10 +6032,14 @@ bool EmulatorQtWindow::filterFishtankInput(QEvent* event) {
     switch (event->type()) {
         case QEvent::Hide:
         case QEvent::WindowDeactivate:
-        case QEvent::Resize:
-        case QEvent::ScreenChangeInternal:
             invalidateFishtankInput();
             if (event->type() == QEvent::WindowDeactivate) update();
+            return false;
+        case QEvent::Resize:
+        case QEvent::ScreenChangeInternal:
+            // Only the size of the picture changes. A turned screen reaches
+            // the key mapping as a new viewport and ends the capture there.
+            invalidateFishtankInput(true);
             return false;
         case QEvent::Move:
             guestAreaMoved();

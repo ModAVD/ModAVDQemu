@@ -744,7 +744,11 @@ QString ModavdKeymap::status(bool zh) const {
 
 void ModavdKeymap::viewportChanged(QSize size, int rotation) {
     if (size == mSize && rotation == mRotation) return;
-    cancel();
+    // A window that changes its size drops its surface and gets a new one of
+    // the same viewport. Only another viewport ends a capture.
+    const QSize next = size.isEmpty() ? mSize : size;
+    if (mRecording.captures(next.width(), next.height(), rotation)) inputLost(true);
+    else cancel();
     mSize = size;
     mRotation = rotation;
     mOutput.changed();
@@ -867,22 +871,25 @@ Qt::MouseButtons ModavdKeymap::nativeButtons(Qt::MouseButtons buttons) const {
     return buttons;
 }
 
-void ModavdKeymap::inputLost(bool toTitleBar) {
+void ModavdKeymap::inputLost(bool keepRecording) {
     if (mRecording.playing()) mRecording.stop(ModavdRecording::StopReason::InputLost);
     cancelNativeTouches();
     if (mNative.pen(Touch::Up, false)) {
         if (mGuestRunning) mOutput.nativePenUp();
         else mPendingPenUp = true;
     }
-    // Keyboard navigation to Pause/Finish must release owned inputs without
-    // ending capture. Window deactivation still cancels the recording.
-    if (!toTitleBar) mRecording.stop();
+    // Keyboard navigation to Pause/Finish, a menu of the window and a new
+    // window size must release owned inputs without ending capture. Window
+    // deactivation still cancels the recording.
+    if (!keepRecording) mRecording.stop(ModavdRecording::StopReason::Interrupted);
     cancelExcept(-1);
+    if (keepRecording) mRecording.lift();
     updateLoopState();
 }
 
 void ModavdKeymap::cancel() {
-    mRecording.stop();
+    mRecording.stop(mRecording.playing() ? ModavdRecording::StopReason::Normal
+                                         : ModavdRecording::StopReason::Interrupted);
     cancelExcept(-1);
     updateLoopState();
 }

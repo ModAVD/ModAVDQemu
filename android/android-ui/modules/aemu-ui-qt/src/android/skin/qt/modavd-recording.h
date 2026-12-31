@@ -25,10 +25,15 @@ public:
     }
     bool active() const { return mMode != Idle; }
     bool playing() const { return mMode == Play; }
+    // Whether a capture, paused or not, belongs to this viewport.
+    bool captures(int width, int height, int rotation) const {
+        return mMode == Record && mView["width"] == width && mView["height"] == height &&
+               mView["rotation"] == rotation;
+    }
     bool recording() const { return mMode == Record && !mPaused; }
     bool paused() const { return mPaused; }
     bool limited() const { return mLimited; }
-    enum class StopReason { Normal, Limit, Late, InputLost, NoContact };
+    enum class StopReason { Normal, Limit, Late, InputLost, NoContact, Interrupted };
     StopReason takeStopReason() { return std::exchange(mReason, StopReason::Normal); }
     int stoppedStep() const { return mIndex + 1; }
     int count() const { return playing() ? mIndex : int(mEvents.size()); }
@@ -144,6 +149,12 @@ public:
             } else mTimer.start(std::max(1, maxTime - elapsed()));
         }
         mChanged();
+    }
+
+    // The window took its input away for a moment. The capture goes on, but no
+    // finger may stay down in it: the release may never be seen.
+    void lift() {
+        if (recording()) release(false);
     }
 
     void stop(StopReason reason = StopReason::Normal) {

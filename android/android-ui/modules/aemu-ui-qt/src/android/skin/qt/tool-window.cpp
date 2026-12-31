@@ -1203,6 +1203,7 @@ void ToolWindow::createNextTitleBar(bool volumeShown) {
         auto* host = window->recordingHost();
         if (!host || !host->recording().active()) return;
         const bool capture = !host->recording().playing();
+        host->recording().stop();  // finished, not interrupted
         host->cancel();
         if (capture && !host->recording().draft().isEmpty())
             (new modavd::keymap::RecordingDialog(container, window))->open();
@@ -1235,6 +1236,12 @@ void ToolWindow::createNextTitleBar(bool volumeShown) {
                 case Reason::InputLost:
                     bar->showRecordingNotice(leanText("Playback interrupted at step %1",
                                                       "回放在第 %1 步中断").arg(rec.stoppedStep()));
+                    break;
+                case Reason::Interrupted:
+                    bar->showRecordingNotice(rec.draft().isEmpty()
+                            ? leanText("Recording interrupted", "录制已中断")
+                            : leanText("Recording interrupted. Open Recordings to save.",
+                                       "录制已中断，请打开操作录制保存"));
                     break;
                 case Reason::Normal:
                     break;

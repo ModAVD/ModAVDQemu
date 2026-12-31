@@ -648,7 +648,7 @@ private:
     bool fitsGpuPicture() const;
     void gpuPictureChanged();
     void leaveGpuPicture();
-    void invalidateFishtankInput();
+    void invalidateFishtankInput(bool keepRecording = false);
     void resetFishtankLayout();
     void sampleFishtankLayout();
     bool filterFishtankInput(QEvent* event);
