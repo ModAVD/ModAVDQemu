@@ -45,6 +45,12 @@ public:
         std::shared_ptr<RgbSlots> mapping;
         int64_t ticket = 0;
 
+        // The mapping is let go of during a pause.
+        bool hasPixels() const {
+            return mapping || (width > 0 && height > 0 &&
+                               rgb.size() == static_cast<size_t>(width) * height * 3);
+        }
+
         // setFrame copies the view before the claim is released. Goldfish
         // packs RGB888 tightly, including odd widths.
         template <class Screen>
@@ -153,6 +159,9 @@ public:
     int turns = 0;
     bool sampling = false;
     bool paused = false;
+    // adb is gone: display is the rotation it had last, and nobody can confirm
+    // another one. The picture and the input stay turned by it.
+    bool held = false;
     bool fresh = false;
     int failures = 0;
     QRect content;
@@ -182,6 +191,28 @@ public:
     void turn(int to) {
         display = to;
         settled = -1;
+        held = false;
+    }
+
+    // The observer is gone and last is the rotation to go on with. True when
+    // the picture has to be placed anew; otherwise nothing changes, and a
+    // finger that is down stays down.
+    bool hold(int last) {
+        const bool placed = display == last && fresh;
+        if (!placed) turn(last);
+        held = true;
+        return !placed;
+    }
+
+    // Without an observer the next frame is as good as any: it says how its
+    // own pixels are turned, so what is under a finger is always the place on
+    // the canvas that the finger is sent to.
+    bool holds(uint64_t capture) {
+        if (!held || display < 0 || fresh || !capture || !connected()) {
+            return false;
+        }
+        after = capture;
+        return true;
     }
 
     // Whether the first frame after a pause can be shown at once, and the ones

@@ -2771,15 +2771,21 @@ void EmulatorQtWindow::updateFishtankFrame() {
     const uint64_t previous = view.current.stream;
     if (!view.pending.take(&view.current) || !view.connected()) return;
     if (view.current.stream != previous) resetFishtankLayout();
+    showFishtankFrame();
+}
+
+void EmulatorQtWindow::showFishtankFrame() {
+    auto& view = *mFishtankView;
     if (view.display == kDisplayTurning) return;
     if (view.display >= 0 && !view.accepts(view.current.captured) &&
-        !view.resumes(view.current.captured)) {
+        !view.resumes(view.current.captured) &&
+        !view.holds(view.current.captured)) {
         if (view.needsNewClockSample(fishtank::captureTime())) resetFishtankLayout();
         return;
     }
     if (!takeFishtankFrame()) return;
-    // During adb reconnect, keep presenting at the last applied angle.
-    // Coordinates stay disabled until a new snapshot confirms the viewport.
+    // Before the first snapshot, present at the angle that is applied.
+    // Coordinates stay disabled until the snapshot confirms the viewport.
     const int target = view.display >= 0 ? view.display :
             mFollowGuestRotation ? android::lean_title_bar::guestUserRotation(mOrientation)
                                  : view.attached;
@@ -2890,8 +2896,23 @@ void EmulatorQtWindow::leaveGpuPicture() {
 }
 
 void EmulatorQtWindow::lostGuestRotation(int reason) {
-    if (!mFishtankView || mFishtankView->display == reason) return;
-    mFishtankView->turn(reason);
+    if (!mFishtankView) return;
+    auto& view = *mFishtankView;
+    if (reason == kDisplayDisconnected && mFollowGuestRotation) {
+        if (view.held) return;
+        // The angle is needed to stand the picture upright, not to find the
+        // place under a finger. Go on with the last one: at worst the picture
+        // lies on its side until adb is back.
+        if (view.hold(view.display >= 0 ? view.display :
+                      android::lean_title_bar::guestUserRotation(mOrientation))) {
+            resetFishtankLayout();
+            // A still screen sends no other frame than the one we have.
+            if (view.connected() && view.current.hasPixels()) showFishtankFrame();
+        }
+        return;
+    }
+    if (view.display == reason) return;
+    view.turn(reason);
     resetFishtankLayout();
 }
 
@@ -2904,7 +2925,7 @@ void EmulatorQtWindow::resetFishtankLayout() {
 
 void EmulatorQtWindow::sampleFishtankLayout() {
     auto& view = *mFishtankView;
-    if (!view.connected() || view.display < 0 || view.fresh || view.sampling) return;
+    if (!view.connected() || view.display < 0 || view.held || view.fresh || view.sampling) return;
     auto* adb = getAdbInterface();
     const auto port = adbServerPort();
     if (!adb || adb->serialString().empty() || port.empty()) return;
@@ -6625,7 +6646,11 @@ void EmulatorQtWindow::followGuestRotation(SkinRotation rot) {
 #ifdef _WIN32
     if (mFishtankView) {
         const int display = android::lean_title_bar::guestUserRotation(rot);
-        if (mFishtankView->display != display) {
+        // The observer is back. A picture that is still being placed has to
+        // be confirmed now.
+        const bool returned = std::exchange(mFishtankView->held, false);
+        if (mFishtankView->display != display ||
+            (returned && !mFishtankView->fresh)) {
             mFishtankView->turn(display);
             resetFishtankLayout();
             update();

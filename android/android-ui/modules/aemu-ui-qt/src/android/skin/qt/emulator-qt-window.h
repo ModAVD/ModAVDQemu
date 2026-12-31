@@ -641,6 +641,7 @@ private:
     void releaseNativePen();
     void cancelUnmappedTouches(std::optional<quintptr> device);
     void updateFishtankFrame();
+    void showFishtankFrame();
     void presentFishtankFrame(int turns);
     bool takeFishtankFrame();
     // The guest's picture shown by the graphics card, see WindowsGpuPicture.

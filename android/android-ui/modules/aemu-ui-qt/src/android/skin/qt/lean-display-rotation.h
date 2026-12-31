@@ -24,8 +24,9 @@ class QProcess;
 void limitToStandardHandles(QProcess* process);
 
 // Observe display 0 of the specified guest for the lifetime of owner.
-// A transition holds the picture. A disconnected observer keeps the
-// picture moving at the last angle. Both wait for a snapshot before input.
+// A transition holds the picture and waits for a snapshot before input. A
+// disconnected observer keeps the picture moving at the last angle, and
+// input goes on at that angle; before the first snapshot there is none.
 inline constexpr int kDisplayDisconnected = -1;
 inline constexpr int kDisplayTurning = -2;
 void watchLeanDisplayRotation(QObject* owner, const QString& adb,
